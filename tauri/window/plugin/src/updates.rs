@@ -1,11 +1,16 @@
-//! The Mac app's updates from its releases, as practices' desktop app rule asks: the window asks the releases at launch
-//! and each time it comes forward, at most once an hour, never while an update installs; the app's menu has Check for
-//! Updates…, which shows the result in place and installs the newer version once one is found; and the page is told
-//! where the update stands, as each page loads too, so it can offer Update, a link to `<scheme>://update`.
+//! The app's updates from its releases on the Mac and Windows, as practices' desktop app rule asks: the window asks the
+//! releases at launch and each time it comes forward, at most once an hour, never while an update installs; on the Mac
+//! the app's menu has Check for Updates…, which shows the result in place and installs the newer version once one is
+//! found; and the page is told where the update stands, as each page loads too, so it can offer Update, a link to
+//! `<scheme>://update`, which is the only way in on Windows, where there is no menu bar.
 //!
 //! An app turns this on with `plugins.updater` in its tauri.conf.json, the public key and the releases' address that
-//! `app-kit mac key` prints, and nothing in its shell: the window registers Tauri's updater itself. A build that runs
-//! outside an app bundle, as a dev run does, never asks, since there is no app to put an update in place of.
+//! `app-kit mac key` prints, and nothing in its shell: the window registers Tauri's updater itself. A build that is not
+//! the installed app, as a dev run is, never asks, since there is no installed app to put an update in place of.
+//!
+//! On the Mac the update replaces the app bundle and the app restarts through macOS (relaunch.rs). On Windows Tauri's
+//! updater runs the release's installer in its passive mode, a progress bar only, with `/UPDATE /R`, and ends this copy
+//! itself; the installer opens the app again once it is done.
 //!
 //! Ported from Timescale's shell, where each rule here was learned: an update found is told again to each page that
 //! loads, a later release takes the place of the one found, and nothing is asked while an update installs.
@@ -19,6 +24,7 @@ use tauri::menu::MenuItem;
 use tauri::{AppHandle, Manager, Runtime, Url};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
+#[cfg(target_os = "macos")]
 use crate::relaunch;
 
 /// The host of the link the page opens to install the newer version found, `<scheme>://update`.
@@ -27,6 +33,7 @@ const UPDATE_HOST: &str = "update";
 const UPDATE_FLAG: &str = "__APP_KIT_UPDATE__";
 const UPDATE_EVENT: &str = "app-kit-update";
 /// The menu item Check for Updates…, after About.
+#[cfg(target_os = "macos")]
 pub(crate) const UPDATE_ITEM: &str = "app-kit-check-for-updates";
 /// How often, at most, the window asks the releases when it comes forward.
 const CHECK_EVERY: Duration = Duration::from_secs(60 * 60);
@@ -34,6 +41,22 @@ const CHECK_EVERY: Duration = Duration::from_secs(60 * 60);
 /// Whether the app's tauri.conf.json turns updates on.
 pub(crate) fn configured(config: &tauri::Config) -> bool {
     config.plugins.0.contains_key("updater")
+}
+
+/// Whether the program is the installed app, which an update replaces: on the Mac inside an app bundle, on Windows in the
+/// folder Tauri's installer put it in, which holds the installer's `uninstall.exe` beside it (its NSIS template writes
+/// `$INSTDIR\uninstall.exe` and the program into `$INSTDIR`). A dev run's program is in the build folder, with neither.
+pub(crate) fn installed(program: &Path) -> bool {
+    if cfg!(target_os = "windows") {
+        installed_by_windows_installer(program)
+    } else {
+        in_app_bundle(program)
+    }
+}
+
+/// Whether the program sits beside the `uninstall.exe` Tauri's Windows installer writes into the folder it installs to.
+pub(crate) fn installed_by_windows_installer(program: &Path) -> bool {
+    program.parent().is_some_and(|folder| folder.join("uninstall.exe").is_file())
 }
 
 /// Whether the program is inside an app bundle, `<name>.app/Contents/MacOS/<program>`, which an update replaces. A dev
@@ -101,6 +124,8 @@ fn newly_found(held: Option<&str>, found: &str) -> bool {
 /// Where the menu's update item stands, which its words and whether it can be clicked follow.
 #[derive(Debug, PartialEq)]
 pub(crate) enum UpdateItem<'a> {
+    /// Before anyone has asked; only the Mac's menu bar builds the item.
+    #[cfg(target_os = "macos")]
     Check,
     Checking,
     UpToDate(&'a str, &'a str),
@@ -114,6 +139,7 @@ pub(crate) enum UpdateItem<'a> {
 /// The update item's words, and whether it can be clicked: not while it is checking or installing.
 pub(crate) fn update_item_text(item: UpdateItem) -> (String, bool) {
     match item {
+        #[cfg(target_os = "macos")]
         UpdateItem::Check => ("Check for Updates…".into(), true),
         UpdateItem::Checking => ("Checking for Updates…".into(), false),
         UpdateItem::UpToDate(name, version) => (format!("{name} {version} Is Up to Date"), true),
@@ -129,6 +155,7 @@ pub(crate) fn update_item_text(item: UpdateItem) -> (String, bool) {
 /// builds its own menu.
 pub(crate) struct UpdateMenuItem<R: Runtime>(pub(crate) Mutex<Option<MenuItem<R>>>);
 
+#[cfg(target_os = "macos")]
 pub(crate) fn keep_menu_item<R: Runtime>(app: &AppHandle<R>, item: MenuItem<R>) {
     match app.try_state::<UpdateMenuItem<R>>() {
         Some(kept) => *kept.0.lock().unwrap() = Some(item),
@@ -172,8 +199,8 @@ pub(crate) fn start<R: Runtime>(app: &AppHandle<R>) {
         return;
     }
     let program = std::env::current_exe().ok();
-    if !program.as_deref().is_some_and(in_app_bundle) {
-        log::info!("this build runs outside an app bundle, as a dev run does, so it never asks the releases for updates");
+    if !program.as_deref().is_some_and(installed) {
+        log::info!("this build is not the installed app, as a dev run is not, so it never asks the releases for updates");
         return;
     }
     let app = app.clone();
@@ -295,13 +322,19 @@ pub(crate) fn install_update<R: Runtime>(app: AppHandle<R>) {
     show_update_item(&app, UpdateItem::Installing(&update.version));
     tell_page(&app, UpdateState::Installing);
     tauri::async_runtime::spawn(async move {
+        #[cfg(target_os = "windows")]
+        log::info!("downloading version {}; Windows then runs its installer, this copy ends and the app opens again", update.version);
         match update.download_and_install(|_, _| {}, || {}).await {
+            // On Windows Tauri's updater ends the app once the installer starts, so this is the Mac's alone.
+            #[cfg(target_os = "macos")]
             Ok(()) => {
                 // The app quits and opens again through macOS once it has, so the newer version comes back in front
                 // as itself and in the Dock icon the person pinned (relaunch.rs).
                 log::info!("version {} installed, restarting into it", update.version);
                 relaunch::request(&app, crate::launched_program(&app).as_deref());
             }
+            #[cfg(not(target_os = "macos"))]
+            Ok(()) => log::warn!("version {} installed, but the app did not end for its installer", update.version),
             Err(error) => {
                 log::warn!("version {} could not be installed: {error}", update.version);
                 show_update_item(&app, UpdateItem::Failed(&update.version));
@@ -312,6 +345,7 @@ pub(crate) fn install_update<R: Runtime>(app: AppHandle<R>) {
 }
 
 /// The menu's update item: a version already found is installed; otherwise the releases are asked now.
+#[cfg(target_os = "macos")]
 pub(crate) fn menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
     if id != UPDATE_ITEM {
         return;
@@ -335,6 +369,23 @@ mod tests {
         assert!(!in_app_bundle(Path::new("/work/example/src-tauri/target/debug/example")));
         assert!(!in_app_bundle(Path::new("/work/Contents/MacOS/example")));
         assert!(!in_app_bundle(Path::new("example")));
+    }
+
+    #[test]
+    fn on_windows_only_a_program_beside_the_installers_uninstaller_asks_for_updates() {
+        let folder = std::env::temp_dir().join(format!("app-kit-installed-{}", std::process::id()));
+        let installed = folder.join("Example App");
+        let built = folder.join("src-tauri/target/release");
+        std::fs::create_dir_all(&installed).unwrap();
+        std::fs::create_dir_all(&built).unwrap();
+        std::fs::write(installed.join("uninstall.exe"), b"").unwrap();
+        // A folder named uninstall.exe is not the installer's uninstaller.
+        std::fs::create_dir_all(built.join("bundle/uninstall.exe")).unwrap();
+        assert!(installed_by_windows_installer(&installed.join("example.exe")));
+        assert!(!installed_by_windows_installer(&built.join("example.exe")));
+        assert!(!installed_by_windows_installer(&built.join("bundle/example.exe")));
+        assert!(!installed_by_windows_installer(Path::new("example.exe")));
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

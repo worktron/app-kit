@@ -52,7 +52,7 @@ mod menu_walk;
 mod relaunch;
 #[cfg(target_os = "macos")]
 mod settings;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 mod updates;
 #[cfg(any(target_os = "windows", test))]
 mod windows;
@@ -303,6 +303,7 @@ impl Site {
                 {
                     windows::check_order(app, &for_setup)?;
                     windows::listen(app, &for_setup);
+                    updates::start(app);
                 }
                 Ok(())
             })
@@ -312,6 +313,10 @@ impl Site {
                     log::info!("{}", loaded_line(payload.url()));
                     #[cfg(target_os = "macos")]
                     mac_page_loaded(webview);
+                    #[cfg(target_os = "windows")]
+                    if let Some(script) = updates::page_loaded_script(webview.app_handle()) {
+                        let _ = webview.eval(script);
+                    }
                     // The site's page has loaded and listens for a sign-in, so one kept while the start page waited
                     // for the site is handed to it now.
                     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "windows"))]
@@ -437,7 +442,7 @@ fn navigation<R: Runtime>(webview: &Webview<R>, url: &Url, site: &Site) -> bool 
         restart(webview.app_handle());
         return false;
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     if updates::is_update_link(url, site.scheme.as_deref()) {
         updates::install_update(webview.app_handle().clone());
         return false;
@@ -479,6 +484,9 @@ fn run_event<R: Runtime>(app: &AppHandle<R>, event: &RunEvent, site: &Site) {
         RunEvent::Opened { urls } => opened(app, site, urls),
         #[cfg(target_os = "windows")]
         RunEvent::Ready => windows::launched_with_link(app, site),
+        // Each time the window comes forward it asks the releases for a newer version, at most once an hour.
+        #[cfg(target_os = "windows")]
+        RunEvent::WindowEvent { label, event: tauri::WindowEvent::Focused(true), .. } if on_main(label) => updates::came_forward(app),
         #[cfg(target_os = "macos")]
         RunEvent::WindowEvent { label, event, .. } if on_main(label) => mac_window_event(app, event),
         #[cfg(target_os = "macos")]

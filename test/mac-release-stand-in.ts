@@ -4,7 +4,7 @@
 // (2026-11-05): a repository with no releases, and one gh cannot see, both answer "release not found" and exit 1. stapler's and spctl's are the real
 // ones' shapes on macOS 27 (2026-11-07), spctl's on standard error as it writes them.
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { commit, exit, git, ok, repository, standInRunner } from './testflight-stand-in.ts';
 import type { RunOptions, RunResult } from '../command-line/run.ts';
@@ -52,12 +52,21 @@ export function tauriConfig(change: (config: Record<string, any>) => void = () =
   return JSON.stringify(config, null, 2);
 }
 
-/** An origin, and a checkout of it with the app at `folder` inside (the root by default), on main and up to date. */
-export function macApp(place: string, options: { config?: string; folder?: string; files?: Record<string, string> } = {}) {
+/** The app's own GitHub repository, where its Windows workflow runs, which the checkout's origin is named as. */
+export const APP_REPOSITORY = 'example/example-app';
+
+/**
+ * An origin, and a checkout of it with the app at `folder` inside (the root by default), on main and up to date. With
+ * `windowsWorkflow`, the root package.json names it, and origin is named as the app's GitHub repository, which git
+ * reaches at the origin folder.
+ */
+export function macApp(place: string, options: { config?: string; folder?: string; files?: Record<string, string>; windowsWorkflow?: string } = {}) {
+  const root: Record<string, string> = options.windowsWorkflow ? { 'package.json': JSON.stringify({ name: 'example', 'app-kit': { 'mac-release': '.', 'windows-release': options.windowsWorkflow } }) } : {};
   const seed = repository(join(place, 'seed'), {
     ...options.files,
     [join(options.folder ?? '', 'src-tauri/tauri.conf.json')]: options.config ?? tauriConfig(),
     [join(options.folder ?? '', 'package.json')]: '{"name":"example"}',
+    ...root,
     'README.md': 'the app\n',
     // As every Tauri app ignores its build folder, where the release's build writes.
     '.gitignore': 'target/\n',
@@ -66,8 +75,51 @@ export function macApp(place: string, options: { config?: string; folder?: strin
   git(place, 'clone', '-q', '--bare', seed, origin);
   const checkout = join(place, 'checkout');
   git(place, 'clone', '-q', origin, checkout);
+  if (options.windowsWorkflow) {
+    const github = `https://github.com/${APP_REPOSITORY}.git`;
+    git(checkout, 'config', 'remote.origin.url', github);
+    git(checkout, 'config', `url.${origin}.insteadOf`, github);
+  }
   return { origin, checkout, app: join(checkout, options.folder ?? '') };
 }
+
+/** The bytes of the installer the stand-in Windows run signs. */
+export const INSTALLER = 'stand-in signed Windows installer';
+/** The bytes of the installer the last release holds. */
+export const PREVIOUS_INSTALLER = 'stand-in installer of the last release';
+/** The id GitHub gives the Windows run the release starts. */
+export const WINDOWS_RUN_ID = 4242;
+
+/** What the stand-in Windows run does; by default it builds, signs and reports as the workflow README describes does. */
+export type WindowsWorld = {
+  /** The id of a run of the same version and commit listed before the release starts its own, as an earlier try leaves. */
+  earlierRun?: number;
+  /** Whether GitHub ever lists the run started; true by default. */
+  listed?: boolean;
+  dispatch?: RunResult;
+  /** gh run watch's answer, or what answers it, which may hold it. */
+  watch?: RunResult | (() => Promise<RunResult>);
+  /** Changes made to the report the run writes. */
+  report?: Record<string, unknown>;
+  /** The installers the artifact holds, by name; the one signed installer by default. */
+  installers?: Record<string, string>;
+  /** The version the update key's signature names; the one asked by default. */
+  signerVersion?: string | null;
+  /** Answers gh run cancel; that the cancel was submitted by default. */
+  cancel?: (command: string[]) => RunResult;
+  /** Whether the last release holds an installer to carry; true by default. */
+  previousInstaller?: boolean;
+  /** The id of a run of the same title dispatched from another branch, listed before the release's own. */
+  otherBranchRun?: number;
+  /** Lists other branches' runs even when asked for main's alone, so the release's own check of the branch is what holds. */
+  ignoresBranch?: boolean;
+  /** How many lists after the start fail, as GitHub's API sometimes does, before one answers. */
+  listFailuresAfterStart?: number;
+  /** gh run list's whole answer, in place of the runs above. */
+  listText?: string;
+  /** signature.json's whole text, in place of the report above. */
+  reportText?: string;
+};
 
 /** The `.sig` file Tauri's command-line tool writes, its trusted comment naming `version` when given. */
 export function signatureFile(version: string | null): string {
@@ -119,6 +171,7 @@ export type MacWorld = {
   token?: string;
   /** fleet's worker-run, which runs the menu check on a worker Mac: a pass by default. */
   workerRun?: (command: string[], options: RunOptions) => RunResult | Promise<RunResult>;
+  windows?: WindowsWorld;
 };
 
 /** What the worker door prints of a check that passed, its last line the verdict. */
@@ -131,10 +184,71 @@ export function macRunner(app: string, world: MacWorld = {}) {
   const published: { command: string[]; files: Record<string, string> }[] = [];
   /** The App Store Connect key's file as the build found it, when it was given one. */
   const keyAtBuild: { path: string; text: string; mode: number; folderMode: number }[] = [];
+  /** The version and commit the Windows workflow was started for, once it is. */
+  let dispatched: { version: string; commit: string } | null = null;
+  let listFailures = 0;
+  const windows = world.windows ?? {};
   const stand = standInRunner(async (command, options) => {
     const [program, ...args] = command;
     const words = args.join(' ');
     if (program === 'git') return undefined;
+    const flag = (name: string) => args[args.indexOf(name) + 1]!;
+    if (program === 'gh' && words.startsWith('run list')) {
+      if (windows.listText !== undefined) return ok(windows.listText);
+      if (dispatched && (windows.listFailuresAfterStart ?? 0) > listFailures++) return exit(1, 'HTTP 502: Bad Gateway\n');
+      // gh lists only main's runs when asked for --branch main, as the release asks; a stand-in that ignored it would
+      // hide a release that took another branch's run.
+      const onMain = flag('--branch') === 'main';
+      const head = git(app, 'rev-parse', 'HEAD');
+      const runs = windows.earlierRun ? [{ databaseId: windows.earlierRun, displayTitle: `Windows release 0.1.9 ${head}`, headBranch: 'main' }] : [];
+      if (dispatched && windows.otherBranchRun) {
+        runs.unshift({ databaseId: windows.otherBranchRun, displayTitle: `Windows release ${dispatched.version} ${dispatched.commit}`, headBranch: 'someone-else' });
+      }
+      if (dispatched && windows.listed !== false) runs.push({ databaseId: WINDOWS_RUN_ID, displayTitle: `Windows release ${dispatched.version} ${dispatched.commit}`, headBranch: 'main' });
+      return ok(`${JSON.stringify(onMain && !windows.ignoresBranch ? runs.filter((each) => each.headBranch === 'main') : runs)}\n`);
+    }
+    if (program === 'gh' && words.startsWith('workflow run')) {
+      if (windows.dispatch) return windows.dispatch;
+      const field = (name: string) => args.find((arg) => arg.startsWith(`${name}=`))!.slice(name.length + 1);
+      dispatched = { version: field('version'), commit: field('commit') };
+      return ok();
+    }
+    if (program === 'gh' && words.startsWith('run watch')) {
+      const watch = windows.watch;
+      if (typeof watch === 'function') return watch();
+      return watch ?? ok(`Run Windows release (${WINDOWS_RUN_ID}) completed with 'Success'\n`);
+    }
+    if (program === 'gh' && words.startsWith('run cancel') && windows.cancel) return windows.cancel(command);
+    if (program === 'gh' && words.startsWith('run cancel')) return ok(`Request to cancel workflow ${args[2]} submitted.\n`);
+    if (program === 'gh' && words.startsWith('run download')) {
+      const folder = flag('-D');
+      mkdirSync(folder, { recursive: true });
+      const installers = windows.installers ?? { [`Example App_${dispatched!.version}_x64-setup.exe`]: INSTALLER };
+      for (const [name, bytes] of Object.entries(installers)) writeFileSync(join(folder, name), bytes);
+      const report = {
+        status: 'Valid',
+        subject: 'CN=Example Company, O=Example Company, C=US',
+        sha256: createHash('sha256').update(INSTALLER).digest('hex').toUpperCase(),
+        builtCommit: dispatched!.commit,
+        builtVersion: `${dispatched!.version}.0`,
+        ...windows.report,
+      };
+      writeFileSync(join(folder, 'signature.json'), windows.reportText ?? JSON.stringify(report));
+      return ok();
+    }
+    if (program === 'gh' && words.startsWith('release download')) {
+      if (windows.previousInstaller === false) return exit(1, 'no assets match the file pattern\n');
+      // gh refuses to write over a file already in the folder unless given --clobber or --skip-existing.
+      const to = join(flag('-D'), flag('--pattern'));
+      if (existsSync(to)) return exit(1, `${to} already exists (use \`--clobber\` to overwrite file or \`--skip-existing\` to skip file)\n`);
+      writeFileSync(to, PREVIOUS_INSTALLER);
+      return ok();
+    }
+    if (program === 'bunx' && args[0] === 'tauri' && args[1] === 'signer' && args[2] === 'sign') {
+      const version = windows.signerVersion === undefined ? flag('--app-version') : windows.signerVersion;
+      writeFileSync(`${args.at(-1)}.sig`, signatureFile(version));
+      return ok('Your file was signed successfully\n');
+    }
     if (program === 'security') {
       // The shape security printed on 2026-11-05, hashes cut: a self-signed identity not yet marked trusted is listed
       // with macOS's reason, and only under Matching identities.

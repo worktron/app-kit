@@ -57,7 +57,9 @@ const FILES: Record<string, { mode: string; text: string | Buffer } | { submodul
     text: '<plist><dict><key>com.apple.developer.associated-domains</key><array><string>webcredentials:app.example.com</string></array></dict></plist>\n',
   },
   'bin/run.js': { mode: '100755', text: EVERY_KIND },
-  'package.json': { mode: '100644', text: JSON.stringify({ scripts: { icons: 'app-kit icons --toolbar-color "#333333"' } }) },
+  'package.json': { mode: '100644', text: JSON.stringify({ scripts: { icons: 'app-kit icons --toolbar-color "#333333"' }, 'app-kit': { 'mac-release': '.' } }) },
+  '.github/workflows/windows-release.yml': { mode: '100644', text: 'jobs:\n  build:\n    runs-on: windows-latest\n' },
+  '.github/workflows/test.yml': { mode: '100644', text: 'jobs:\n  test:\n    runs-on: [ "windows-2025" ]\n' },
   // The path rules' edges, each holding every kind of line.
   'node_modules/kit/index.ts': { mode: '100644', text: EVERY_KIND },
   'packages/web/node_modules/kit/index.js': { mode: '100644', text: EVERY_KIND },

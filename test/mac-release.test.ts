@@ -6,13 +6,16 @@ import { afterEach, beforeEach, expect, setDefaultTimeout, test } from 'bun:test
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { assetName, nextVersion, releasesRepository, signedVersion } from '../tauri/mac-release/app.ts';
+import { assetName, nextVersion, releasesRepository, signedVersion, windowsAssetName } from '../tauri/mac-release/app.ts';
+import { githubRepository, readWindowsWorkflow, runTitle } from '../tauri/mac-release/windows-step.ts';
 import { identityName, NOTARY_KEY_FOLDER, release, type ReleaseOptions } from '../tauri/mac-release/release.ts';
 import { USERS } from '../tauri/mac-release/build-paths.ts';
 import { NOTE } from '../tauri/mac-release/menu-check-entry.ts';
 import { LSREGISTER } from '../tauri/built-apps.ts';
 import { MAC_RELEASE_VARIABLE } from '../tauri/window/names.ts';
 import {
+  APP_REPOSITORY,
+  CHECK_PASSED,
   DEVELOPER_ID_IDENTITIES,
   DEVELOPER_ID_NAME,
   FINGERPRINT,
@@ -22,8 +25,11 @@ import {
   landElsewhere,
   macApp,
   macRunner,
+  PREVIOUS_INSTALLER,
+  INSTALLER,
   PRIVATE_KEY,
   REPOSITORY,
+  WINDOWS_RUN_ID,
   releaseNotFound,
   signatureFile,
   tauriConfig,
@@ -718,4 +724,192 @@ test("a Developer ID build holding a path is refused before its notarization is 
   expect(result.failed[0]).toContain('target rustflags');
   expect(result.failed[0]).toContain('[profile.release]');
   expect(result.failed[0]).toContain('CARGO_MANIFEST_DIR');
+});
+
+// The Windows step, for an app whose root package.json names its Windows workflow (tauri/mac-release/windows-step.ts).
+
+const WORKFLOW = 'windows-release.yml';
+const INSTALLER_NAME = 'Example.App_x64-setup.exe';
+const noWait = { wait: () => Promise.resolve() };
+
+/** A release of an app that names its Windows workflow, and the files it published. */
+async function windowsRelease(windows: MacWorld['windows'] = {}, world: MacWorld = {}, overrides: Partial<ReleaseOptions> = {}, where = place.folder) {
+  const { checkout, app } = macApp(where, { windowsWorkflow: WORKFLOW });
+  const head = git(checkout, 'rev-parse', 'HEAD');
+  const result = await runRelease(app, { ...world, windows }, { ...noWait, ...overrides });
+  const files = result.published[0]?.files ?? {};
+  const latest = files['latest.json'] ? (JSON.parse(files['latest.json']) as { version: string; platforms: Record<string, { signature: string; url: string }> }) : null;
+  return { ...result, head, app, files, latest };
+}
+
+/** What every release whose Windows step failed publishes: the Mac, listed alone, and the last release's installer as the download. */
+function expectMacOnly(result: Awaited<ReturnType<typeof windowsRelease>>, why: RegExp) {
+  expect(result.failed).toEqual([]);
+  expect(result.code).toBe(0);
+  expect(Object.keys(result.files)).toEqual(['Example.App.app.tar.gz', 'Example.App.app.tar.gz.sig', INSTALLER_NAME, 'latest.json']);
+  expect(result.files[INSTALLER_NAME]).toBe(PREVIOUS_INSTALLER);
+  expect(Object.keys(result.latest!.platforms)).toEqual(['darwin-aarch64']);
+  expect(result.published[0]!.command).toContain('Example App for Mac 0.1.9');
+  expect(result.printed.at(-2)).toStartWith('published for the Mac only; Windows left out: ');
+  expect(result.printed.at(-2)).toMatch(why);
+  // Still the line the Mac release watcher reads the version from.
+  expect(result.printed.join('\n')).toMatch(/^published .* (\d+\.\d+\.\d+): /m);
+}
+
+test('an app naming its Windows workflow publishes one release with the Mac archive and the signed installer, both in latest.json', async () => {
+  const result = await windowsRelease();
+  expect(result.failed).toEqual([]);
+  expect(result.code).toBe(0);
+
+  const [dispatch] = result.named('workflow run');
+  expect(dispatch!.command).toEqual(['gh', 'workflow', 'run', WORKFLOW, '--repo', APP_REPOSITORY, '--ref', 'main', '-f', 'version=0.1.9', '-f', `commit=${result.head}`]);
+  // Started before the Mac app is built, so the two build at once.
+  expect(result.calls.indexOf(dispatch!)).toBeLessThan(result.calls.indexOf(result.named('tauri build')[0]!));
+  expect(result.named('run watch')[0]!.command.slice(0, 5)).toEqual(['gh', 'run', 'watch', String(WINDOWS_RUN_ID), '--repo']);
+  expect(result.named('run cancel')).toEqual([]);
+
+  expect(Object.keys(result.files)).toEqual(['Example.App.app.tar.gz', 'Example.App.app.tar.gz.sig', INSTALLER_NAME, `${INSTALLER_NAME}.sig`, 'latest.json']);
+  expect(result.files[INSTALLER_NAME]).toBe(INSTALLER);
+  expect(result.published[0]!.command).toContain('Example App for Mac and Windows 0.1.9');
+  expect(result.latest!.version).toBe('0.1.9');
+  expect(result.latest!.platforms['windows-x86_64']).toEqual({
+    signature: signatureFile('0.1.9'),
+    url: `https://github.com/${REPOSITORY}/releases/download/v0.1.9/${INSTALLER_NAME}`,
+  });
+  expect(Object.keys(result.latest!.platforms)).toEqual(['darwin-aarch64', 'windows-x86_64']);
+
+  // The update key signs the installer through the signer's environment alone, and reaches nothing else but the build.
+  const [signer] = result.named('signer sign');
+  expect(signer!.command.slice(0, 6)).toEqual(['bunx', 'tauri', 'signer', 'sign', '--app-version', '0.1.9']);
+  expect(signer!.command.at(-1)).toEndWith(`/${INSTALLER_NAME}`);
+  expect(signer!.options.env?.TAURI_SIGNING_PRIVATE_KEY).toBe(PRIVATE_KEY);
+  for (const call of result.calls.filter((call) => call !== signer && !result.named('tauri build').includes(call))) {
+    expect(call.command.join(' ')).not.toContain(PRIVATE_KEY);
+    expect(Object.values(call.options.env ?? {})).not.toContain(PRIVATE_KEY);
+  }
+  expect(result.printed.at(-2)).toBe(`published Example App 0.1.9: https://github.com/${REPOSITORY}/releases/tag/v0.1.9`);
+});
+
+test('a run an earlier try of the same release left is never taken for the one this release starts', async () => {
+  const result = await windowsRelease({ earlierRun: 17 });
+  expect(result.code).toBe(0);
+  expect(result.named('run watch')[0]!.command[3]).toBe(String(WINDOWS_RUN_ID));
+});
+
+test('a list of runs that fails after the start is asked again, so the run is still found, taken and cancellable', async () => {
+  const result = await windowsRelease({ listFailuresAfterStart: 2 });
+  expect(result.code).toBe(0);
+  expect(result.named('run list')).toHaveLength(4);
+  expect(result.named('run watch').map((call) => call.command[3])).toEqual([String(WINDOWS_RUN_ID)]);
+  expect(result.printed.find((line) => line.startsWith('published for the Mac only'))).toBeUndefined();
+});
+
+test.each([
+  ['lists main alone, as gh does when asked', {}],
+  ['lists every branch, as a gh that ignored the ask would', { ignoresBranch: true }],
+] as const)("a run of the same title started from another branch is never taken, when gh %s", async (_case, listing) => {
+  const result = await windowsRelease({ otherBranchRun: 99, ...listing });
+  expect(result.code).toBe(0);
+  for (const call of result.named('run list')) expect(call.command.join(' ')).toContain('--branch main');
+  expect(result.named('run watch').map((call) => call.command[3])).toEqual([String(WINDOWS_RUN_ID)]);
+  expect(result.named('run download').map((call) => call.command[3])).toEqual([String(WINDOWS_RUN_ID)]);
+});
+
+test.each([
+  ['the report does not call the signature Valid', { report: { status: 'NotSigned' } }, /Windows called the installer's signature "NotSigned", not Valid/],
+  ['the report is of another file', { report: { sha256: '00'.repeat(32) } }, /the report's checksum .* is not the installer's/],
+  ['the installer was built from another commit', { report: { builtCommit: '1'.repeat(40) } }, /the installer was built from "1{40}", not the release's commit/],
+  ['the installer has another version', { report: { builtVersion: '0.1.8.0' } }, /the installer's version is "0.1.8.0", not 0.1.9/],
+  ['the artifact holds two installers', { installers: { 'a-setup.exe': INSTALLER, 'b-setup.exe': INSTALLER } }, /holds 2 installers ending in -setup.exe, not one/],
+  ['the update signature names another version', { signerVersion: '0.1.8' }, /the installer's update signature names version 0.1.8, not 0.1.9/],
+  ['the run failed', { watch: exit(1, "Run Windows release (4242) completed with 'Failure'\n") }, /the Windows run 4242 failed: Run Windows release \(4242\) completed with 'Failure'/],
+  ['the run was not done 40 minutes after it was started', { watch: { ...exit(-1, ''), timedOut: true } }, /the Windows run 4242 was not done 40 minutes after it was started/],
+  ['GitHub never lists the run', { listed: false }, /windows-release.yml was started in example\/example-app, but no run titled/],
+  ['the workflow could not be started', { dispatch: exit(1, 'HTTP 403: Resource not accessible by integration\n') }, /gh could not start windows-release.yml in example\/example-app: HTTP 403/],
+  ["the report is JSON but not an object", { reportText: 'null' }, /the Windows run's signature.json is not an object/],
+  ["gh's list of runs is JSON but not a list", { listText: '{"message":"Not Found"}\n' }, /gh's list of windows-release.yml's runs is not a list/],
+] as const)('when %s, the release publishes for the Mac alone and carries the last installer as its download', async (_case, windows, why) => {
+  const result = await windowsRelease(windows);
+  expectMacOnly(result, why);
+  // A run the release started and did not take its installer from is cancelled.
+  const startedRun = !('dispatch' in windows) && !('listed' in windows) && !('listText' in windows);
+  expect(result.named('run cancel').map((call) => call.command[3])).toEqual(startedRun ? [String(WINDOWS_RUN_ID)] : []);
+});
+
+test('the run is given until 40 minutes after it was started, counted on the release clock', async () => {
+  let clock = DATE.getTime();
+  const result = await windowsRelease({}, { workerRun: () => ((clock += 30 * 60_000), CHECK_PASSED) }, { now: () => new Date(clock) });
+  expect(result.code).toBe(0);
+  expect(result.named('run watch')[0]!.options.timeoutMs).toBe(10 * 60_000);
+
+  const late = await windowsRelease({}, { workerRun: () => ((clock += 45 * 60_000), CHECK_PASSED) }, { now: () => new Date(clock) }, join(place.folder, 'late'));
+  expect(late.named('run watch')).toEqual([]);
+  expectMacOnly(late, /the Windows run 4242 was not done 40 minutes after it was started/);
+});
+
+test("a first release whose Windows step fails publishes the Mac alone, with no installer to carry", async () => {
+  const result = await windowsRelease({ report: { status: 'HashMismatch' } }, { lastRelease: releaseNotFound });
+  expect(result.code).toBe(0);
+  expect(Object.keys(result.files)).toEqual(['Example.App.app.tar.gz', 'Example.App.app.tar.gz.sig', 'latest.json']);
+  expect(result.named('release download')).toEqual([]);
+  expect(Object.keys(result.latest!.platforms)).toEqual(['darwin-aarch64']);
+});
+
+test('a last release with no installer leaves the download out and still publishes the Mac', async () => {
+  const result = await windowsRelease({ report: { status: 'UnknownError' }, previousInstaller: false });
+  expect(result.code).toBe(0);
+  expect(Object.keys(result.files)).toEqual(['Example.App.app.tar.gz', 'Example.App.app.tar.gz.sig', 'latest.json']);
+  expect(result.printed).toContain('v0.1.8 has no Windows installer to carry: no assets match the file pattern');
+});
+
+test('an app that names no Windows workflow has no Windows step', async () => {
+  const { app } = macApp(place.folder);
+  const result = await runRelease(app);
+  expect(result.code).toBe(0);
+  expect(result.calls.filter((call) => call.command[0] === 'gh' && ['workflow', 'run'].includes(call.command[1]!))).toEqual([]);
+  expect(result.named('release download')).toEqual([]);
+  expect(result.printed.join('\n')).not.toContain('Windows');
+});
+
+test('a Mac release that fails after starting the Windows run cancels it and publishes nothing', async () => {
+  const result = await windowsRelease({}, { workerRun: () => exit(5, 'menu check: failed on worker-a: Settings… did not answer\n') });
+  expect(result.code).toBe(5);
+  expect(result.published).toEqual([]);
+  expect(result.named('run watch')).toEqual([]);
+  expect(result.named('run cancel').map((call) => call.command.slice(0, 6))).toEqual([['gh', 'run', 'cancel', String(WINDOWS_RUN_ID), '--repo', APP_REPOSITORY]]);
+});
+
+test('the Windows workflow is read from the root package.json, and the app repository from origin', () => {
+  expect(readWindowsWorkflow(join(place.folder, 'none'))).toBeNull();
+  writeFileSync(join(place.folder, 'package.json'), JSON.stringify({ 'app-kit': { 'windows-release': '../steal.yml' } }));
+  expect(readWindowsWorkflow(place.folder)).toEqual({ problem: expect.stringContaining('not a workflow file') });
+  writeFileSync(join(place.folder, 'package.json'), JSON.stringify({ 'app-kit': { 'windows-release': WORKFLOW } }));
+  expect(readWindowsWorkflow(place.folder)).toBe(WORKFLOW);
+  expect(githubRepository('https://github.com/example/example-app.git')).toBe('example/example-app');
+  expect(githubRepository('git@github.com:example/example-app.git')).toBe('example/example-app');
+  expect(githubRepository('https://github.com/example/example-app')).toBe('example/example-app');
+  expect(githubRepository('/srv/origin.git')).toBeNull();
+  expect(windowsAssetName('Icarus Labs')).toBe('Icarus.Labs_x64-setup.exe');
+  expect(runTitle('0.1.9', 'abc')).toBe('Windows release 0.1.9 abc');
+});
+
+test('a release stopped by a signal while it waits for the Windows run cancels the run', async () => {
+  const { app } = macApp(place.folder, { windowsWorkflow: WORKFLOW });
+  const child = Bun.spawn(['bun', join(import.meta.dir, 'mac-release-child.ts'), app, 'windows'], { stdout: 'pipe', stderr: 'pipe' });
+  const reader = child.stdout.getReader();
+  let said = '';
+  const readLine = async () => {
+    while (!said.includes('\n')) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      said += new TextDecoder().decode(value);
+    }
+    const [line, ...rest] = said.split('\n');
+    said = rest.join('\n');
+    return line;
+  };
+  expect(await readLine()).toBe('waiting');
+  child.kill('SIGTERM');
+  expect(await readLine()).toBe(`cancelled ${WINDOWS_RUN_ID}`);
+  expect(await child.exited).toBe(1);
 });

@@ -454,6 +454,31 @@ const DOWNLOADS: Feature = {
   },
 }
 
+// A Mac app that releases (`"app-kit": { "mac-release": … }` in its root package.json) and builds a Windows installer in
+// a GitHub workflow has the Mac release sign and publish that installer too, so its Windows copies update themselves,
+// once the root package.json names the workflow (README's "Windows releases"). An app with no workflow that runs on
+// Windows is not asked.
+const WINDOWS_RELEASE_KEY = 'windows-release'
+/** The root package.json's `"app-kit"` settings, or none when it is missing or not JSON. */
+function rootAppKit(app: Landed): Record<string, unknown> {
+  if (!app.tracked.includes('package.json')) return {}
+  try {
+    const declared = (JSON.parse(app.show('package.json')) as { 'app-kit'?: unknown })['app-kit']
+    return declared && typeof declared === 'object' ? Object.fromEntries(Object.entries(declared)) : {}
+  } catch {
+    return {}
+  }
+}
+const WINDOWS_UPDATES: Feature = {
+  feature: 'Windows copies updated by the Mac release',
+  readme: 'Windows releases',
+  names: ['mac-release', WINDOWS_RELEASE_KEY],
+  appliesTo: (app) =>
+    typeof rootAppKit(app)['mac-release'] === 'string' &&
+    app.grep('runs-on:[[:space:]]*\\[?[[:space:]]*["\']?windows', [':(glob).github/workflows/*.yml', ':(glob).github/workflows/*.yaml']).length > 0,
+  present: async (app) => has(typeof rootAppKit(app)[WINDOWS_RELEASE_KEY] === 'string'),
+}
+
 // An extension whose toolbar icons are drawn in one colour (--toolbar-color in a package.json script) shows them dark on
 // a dark toolbar unless its worker turns on toolbar-icon.js. The kit's copy of that file defines the function and the
 // copied hidden page imports from it, so what counts is a file that imports it and calls it. Chrome's own Light or Dark
@@ -535,6 +560,7 @@ export const FEATURES: Feature[] = [
   START_PAGE,
   OPEN_AT_LOGIN,
   DOWNLOADS,
+  WINDOWS_UPDATES,
   TOOLBAR_ICON,
 ]
 

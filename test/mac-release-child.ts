@@ -2,17 +2,31 @@
 //   bun test/mac-release-child.ts <app folder>             prints the folder its files go up from, then waits at gh's upload
 //   bun test/mac-release-child.ts <app folder> notarize    prints the folder of the App Store Connect key's file, then
 //                                                          waits in Tauri's build, as it waits on Apple's notarizing
+//   bun test/mac-release-child.ts <app folder> windows     prints "waiting" while it waits for the Windows run, and
+//                                                          "cancelled <id>" when it cancels that run
 // and waits until it is stopped. It is never itself a test.
 import { dirname } from 'node:path';
 import { DEVELOPER_ID_IDENTITIES, macRunner } from './mac-release-stand-in.ts';
 import { release } from '../tauri/mac-release/release.ts';
 
 const [app, mode] = process.argv.slice(2);
-if (!app) throw new Error('usage: <app folder> [notarize]');
+if (!app) throw new Error('usage: <app folder> [notarize|windows]');
 const hold = () => new Promise<never>(() => {});
+const windows = {
+  watch: () => {
+    console.log('waiting');
+    return hold();
+  },
+  cancel: (command: string[]) => {
+    console.log(`cancelled ${command[3]}`);
+    return { code: 0, out: '', stdout: '', stderr: '', timedOut: false };
+  },
+};
 const stand = macRunner(
   app,
-  mode === 'notarize'
+  mode === 'windows'
+    ? { windows }
+    : mode === 'notarize'
     ? {
         identities: DEVELOPER_ID_IDENTITIES,
         build: (_command, options) => {

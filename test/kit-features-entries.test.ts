@@ -369,3 +369,20 @@ test("the toolbar icon hears Chrome's own mode: each page the manifest names loa
   expect(await verdict(TOOLBAR_ICON, { ...base, 'manifest.json': manifest({ optional_host_permissions: ['https://*/*'] }), 'extension/popup.html': tagged })).toBe('lacks');
   expect(await verdict(TOOLBAR_ICON, { ...base, 'manifest.json': manifest({ optional_host_permissions: ['https://*/*'], permissions: ['offscreen', 'scripting'] }), 'extension/popup.html': tagged })).toBe('has');
 });
+
+test('a Mac app that releases and builds for Windows on GitHub names its Windows workflow, and one with no Windows build is not asked', async () => {
+  const WINDOWS = 'Windows copies updated by the Mac release';
+  const workflow = { '.github/workflows/windows-release.yml': 'name: Windows release\njobs:\n  build:\n    runs-on: windows-latest\n' };
+  const root = (appKit: Record<string, string>) => ({ 'package.json': JSON.stringify({ name: 'example', 'app-kit': appKit }) });
+  // Mythic's repository, before and after.
+  expect(await verdict(WINDOWS, { ...workflow, ...root({ 'mac-release': '.' }) })).toBe('lacks');
+  expect(await verdict(WINDOWS, { ...workflow, ...root({ 'mac-release': '.', 'windows-release': 'windows-release.yml' }) })).toBe('has');
+  // A runner named in a list, in a folder under desktop/.
+  expect(await verdict(WINDOWS, { '.github/workflows/build.yaml': 'jobs:\n  build:\n    runs-on: [ "windows-2025" ]\n', ...root({ 'mac-release': 'desktop' }) })).toBe('lacks');
+  // A Mac app with workflows that run on Linux alone.
+  expect(await verdict(WINDOWS, { '.github/workflows/test.yml': 'jobs:\n  test:\n    runs-on: ubuntu-latest\n', ...root({ 'mac-release': '.' }) })).toBe('not asked');
+  // A Windows build in an app that makes no Mac release.
+  expect(await verdict(WINDOWS, { ...workflow, ...root({}) })).toBe('not asked');
+  // A root package.json that is not JSON says nothing.
+  expect(await verdict(WINDOWS, { ...workflow, 'package.json': '{ "app-kit": ' })).toBe('not asked');
+});

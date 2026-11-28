@@ -1,7 +1,7 @@
 /*
  * What `app-kit mac release` and `app-kit mac key` read from a Tauri app and work out from it, with no programs run:
  * the app's settings in src-tauri/tauri.conf.json, the 1Password item its update key lives in, the releases repository
- * its updater asks, the next version, the name its update archive is published under, and the version an update's
+ * its updater asks, the next version, the names its update archive and Windows installer are published under, and the version an update's
  * signature was made for.
  */
 import { existsSync, readFileSync } from 'node:fs';
@@ -111,8 +111,16 @@ export function nextVersion(lastRelease: string | null, configVersion: string): 
  * other characters in an asset's name, and the address in latest.json must match). tauri-action names its assets so.
  */
 export function assetName(productName: string): string {
-  const safe = productName.replace(/[^A-Za-z0-9_-]+/g, '.').replace(/^\.+|\.+$/g, '');
-  return `${safe || 'app'}.app.tar.gz`;
+  return `${safeName(productName)}.app.tar.gz`;
+}
+
+/** The Windows installer's name beside it, with no version, so a website's download link always reaches the newest. */
+export function windowsAssetName(productName: string): string {
+  return `${safeName(productName)}_x64-setup.exe`;
+}
+
+function safeName(productName: string): string {
+  return productName.replace(/[^A-Za-z0-9_-]+/g, '.').replace(/^\.+|\.+$/g, '') || 'app';
 }
 
 /**
@@ -126,12 +134,14 @@ export function signedVersion(sig: string): string | null {
   return comment?.slice('trusted comment: '.length).split('\t').find((field) => field.startsWith('version:'))?.slice('version:'.length) ?? null;
 }
 
-/** latest.json, which the installed app's updater reads: the version, when, and the signed archive for Apple silicon. */
-export function latestJson(release: { version: string; date: Date; signature: string; url: string }): string {
-  const latest = {
-    version: release.version,
-    pub_date: release.date.toISOString().replace(/\.\d{3}Z$/, 'Z'),
-    platforms: { 'darwin-aarch64': { signature: release.signature, url: release.url } },
-  };
+/**
+ * latest.json, which the installed app's updater reads: the version, when, the signed archive for Apple silicon, and the
+ * signed Windows installer when this release built one. It holds one version for every platform, so an installer from
+ * an earlier release is never listed in it.
+ */
+export function latestJson(release: { version: string; date: Date; signature: string; url: string; windows?: { signature: string; url: string } }): string {
+  const platforms: Record<string, { signature: string; url: string }> = { 'darwin-aarch64': { signature: release.signature, url: release.url } };
+  if (release.windows) platforms['windows-x86_64'] = release.windows;
+  const latest = { version: release.version, pub_date: release.date.toISOString().replace(/\.\d{3}Z$/, 'Z'), platforms };
   return `${JSON.stringify(latest, null, 2)}\n`;
 }

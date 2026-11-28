@@ -43,7 +43,13 @@
  * left in the watcher's folder took links meant for the installed app; and the release starts by deleting Xcode's build
  * folders of Tauri checkouts that are gone (../built-apps.ts). The update archive and its signature stay.
  *
- * The update key reaches only Tauri's build, through its environment, never a command line or a file. The App Store
+ * An app whose root package.json names its Windows workflow also gets its signed Windows installer in the same release
+ * (windows-step.ts says what is checked): the workflow is started once the version is known, and its installer is
+ * taken once the Mac app has passed its menu check, its update signed here, and latest.json lists both platforms. When
+ * the Windows step fails, the release is still published for the Mac, which latest.json then lists alone, and carries
+ * the previous release's installer as the download, never as an update; the run is cancelled when the release stops.
+ *
+ * The update key reaches only Tauri's build and the signing of the Windows installer, through their environment, never a command line or a file. The App Store
  * Connect key is the one exception: Tauri reads it only from a file, so it is written readable by this user alone into
  * a folder of its own, named for this process, removed however the build ends; a release that notarizes also removes
  * such folders of releases no longer running, which a hard kill left. Exit codes: 0 published; 3 the app did not
@@ -54,7 +60,8 @@ import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { assetName, keyItem, latestJson, moveCommand, nextVersion, readConfig, releasesRepository, signedVersion, VAULT } from './app.ts';
+import { assetName, keyItem, latestJson, moveCommand, nextVersion, readConfig, releasesRepository, signedVersion, VAULT, windowsAssetName } from './app.ts';
+import { cancelWindowsRun, collectWindowsRun, githubRepository, readWindowsWorkflow, startWindowsRun, type WindowsRun } from './windows-step.ts';
 import { itemFields, KEYCHAIN_SERVICE, lastLine, notFound, readItem, readKey } from '../testflight/key.ts';
 import { compileFailed } from '../testflight/upload.ts';
 import { buildEnv, type Env } from '../build-env.ts';
@@ -78,7 +85,7 @@ export type ReleaseOptions = {
   fail?: (line: string) => void;
   /** The build's own output as it comes. */
   output?: (chunk: string) => void;
-  /** Waits between asks for a free worker Mac for the menu check; tests pass one that moves a clock. */
+  /** Waits between asks for a free worker Mac for the menu check, and for GitHub to list the Windows run; tests pass one that moves a clock. */
   wait?: (ms: number) => Promise<void>;
 };
 
@@ -154,7 +161,10 @@ export async function release(options: ReleaseOptions): Promise<0 | 1 | 3 | 4 | 
   /** The apps unpacked to check the archive, inside a folder of `folders`, for macOS to forget once it is removed. */
   const checkCopies = new Set<string>();
   const build: BuildStarted = { started: false };
+  /** The Windows run this release started, until its installer is taken: cancelled however the release ends before then. */
+  const windows: WindowsHolder = { run: null };
   const run = options.run ?? runCommand;
+  const env = options.env ?? process.env;
   const home = (options.env ?? process.env).HOME || homedir();
   const output = options.output ?? ((chunk: string) => void process.stdout.write(chunk));
   const remove = () => {
@@ -167,24 +177,34 @@ export async function release(options: ReleaseOptions): Promise<0 | 1 | 3 | 4 | 
     // After the build is stopped for good, so it cannot write the app again.
     stopRunning('SIGKILL');
     removeAppsNow([...(build.started ? macApps(options.cwd) : []), ...checkCopies]);
-    process.exit(1);
+    if (!windows.run) process.exit(1);
+    void cancelWindowsRun({ run, env }, windows.run).finally(() => process.exit(1));
   };
   for (const signal of STOP_SIGNALS) process.on(signal, onSignal);
   try {
     await sweepGoneCheckouts(home, run, output);
-    return await releaseSteps(options, folders, checkCopies, build);
+    return await releaseSteps(options, folders, checkCopies, build, windows);
   } finally {
     for (const signal of STOP_SIGNALS) process.off(signal, onSignal);
+    if (windows.run) await cancelWindowsRun({ run, env }, windows.run);
     remove();
     await removeApps([...(build.started ? macApps(options.cwd) : []), ...checkCopies], run, output);
   }
 }
 
+type WindowsHolder = { run: WindowsRun | null };
+
 /**
  * The steps; every folder made goes into `folders`, which `release` removes however the steps end, and every app
  * unpacked to check goes into `checkCopies`.
  */
-async function releaseSteps(options: ReleaseOptions, folders: Set<string>, checkCopies: Set<string>, started: BuildStarted): Promise<0 | 1 | 3 | 4 | 5> {
+async function releaseSteps(
+  options: ReleaseOptions,
+  folders: Set<string>,
+  checkCopies: Set<string>,
+  started: BuildStarted,
+  windows: WindowsHolder,
+): Promise<0 | 1 | 3 | 4 | 5> {
   const madeFolder = (prefix: string) => {
     const folder = mkdtempSync(join(tmpdir(), prefix));
     folders.add(folder);
@@ -300,6 +320,27 @@ async function releaseSteps(options: ReleaseOptions, folders: Set<string>, check
   if (!key['private key'] || !key['public key']) return fail(`the 1Password item "${item}" has no "private key" or no "public key"`);
   if (key['public key'] !== config.pubkey) {
     return fail(`the public key in "${item}" is not tauri.conf.json's plugins.updater.pubkey, so every installed copy would refuse this release`);
+  }
+
+  const now = options.now ?? (() => new Date());
+  const wait = options.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  /** Why this release has no Windows installer of its own, once the Windows step has failed. */
+  let windowsLeftOut: string | null = null;
+  const workflow = readWindowsWorkflow(buildFolders.checkout);
+  if (workflow !== null) {
+    const appRepository = githubRepository((await git('config', '--get', 'remote.origin.url')).out);
+    if (typeof workflow !== 'string') windowsLeftOut = workflow.problem;
+    else if (!appRepository) windowsLeftOut = `origin is not a GitHub repository, so ${workflow} cannot be started`;
+    else {
+      print(`starting ${workflow} in ${appRepository}, which builds and signs the Windows installer of ${version} from ${short}`);
+      const startedRun = await startWindowsRun({ run, env, now, wait }, { repository: appRepository, workflow, version, commit: before.head });
+      if ('failed' in startedRun) windowsLeftOut = startedRun.failed;
+      else {
+        windows.run = startedRun.ok;
+        print(`the Windows installer is building: https://github.com/${appRepository}/actions/runs/${startedRun.ok.id}`);
+      }
+    }
+    if (windowsLeftOut) print(`Windows left out: ${windowsLeftOut}`);
   }
 
   let notary: { keyId: string; issuerId: string; privateKey: string } | null = null;
@@ -419,11 +460,41 @@ async function releaseSteps(options: ReleaseOptions, folders: Set<string>, check
   }
   if (checked.code !== 0) return fail(checked.line);
   print(checked.line);
-  const url = `https://github.com/${repository}/releases/download/v${version}/${name}`;
-  writeFileSync(join(folder, 'latest.json'), latestJson({ version, date: (options.now ?? (() => new Date()))(), signature, url }));
+  const download = (asset: string) => `https://github.com/${repository}/releases/download/v${version}/${asset}`;
+  const assets = [join(folder, name), join(folder, `${name}.sig`)];
+  let windowsUpdate: { signature: string; url: string } | undefined;
+  const installerName = windowsAssetName(config.productName);
+  if (windows.run) {
+    print(`waiting for the Windows installer: https://github.com/${windows.run.repository}/actions/runs/${windows.run.id}`);
+    const collected = await collectWindowsRun(
+      { run, env, now, wait, cwd },
+      windows.run,
+      { version, commit: before.head, productName: config.productName, folder, key: { privateKey: key['private key'], password: key.password ?? '' } },
+    );
+    if ('failed' in collected) {
+      windowsLeftOut = collected.failed;
+      print(`Windows left out: ${windowsLeftOut}`);
+    } else {
+      windows.run = null;
+      assets.push(collected.ok.installer, `${collected.ok.installer}.sig`);
+      windowsUpdate = { signature: collected.ok.signature, url: download(installerName) };
+      print(`the Windows installer's signature is Valid by Windows' own check, and its update is signed by the update key`);
+    }
+  }
+  if (windowsLeftOut && lastTag) {
+    // The previous installer stays the download, under the same name, and is never listed as this version's update.
+    const carried = await run(['gh', 'release', 'download', lastTag, '--repo', repository, '--pattern', installerName, '-D', folder], { env });
+    if (carried.code === 0 && existsSync(join(folder, installerName))) {
+      assets.push(join(folder, installerName));
+      print(`the release carries ${lastTag}'s Windows installer as its download; Windows copies stay where they are until a release builds one`);
+    } else {
+      print(`${lastTag} has no Windows installer to carry: ${lastLine(carried.out)}`);
+    }
+  }
+  writeFileSync(join(folder, 'latest.json'), latestJson({ version, date: now(), signature, url: download(name), windows: windowsUpdate }));
+  assets.push(join(folder, 'latest.json'));
   // gh makes a draft, uploads to it and only then publishes it as the latest, so no installed copy sees half a release.
-  const title = `${config.productName} for Mac ${version}`;
-  const assets = [join(folder, name), join(folder, `${name}.sig`), join(folder, 'latest.json')];
+  const title = `${config.productName} for ${windowsUpdate ? 'Mac and Windows' : 'Mac'} ${version}`;
   const published = await run(
     ['gh', 'release', 'create', `v${version}`, '--repo', repository, '--latest', '--title', title, '--notes', `${title}, built from ${short} (${before.head}).`, ...assets],
     { env },
@@ -434,6 +505,7 @@ async function releaseSteps(options: ReleaseOptions, folders: Set<string>, check
     );
   }
   print(`published ${config.productName} ${version}: https://github.com/${repository}/releases/tag/v${version}`);
+  if (windowsLeftOut) print(`published for the Mac only; Windows left out: ${windowsLeftOut}`);
   print('installed copies offer it the next time their window comes forward, or at Check for Updates…');
   return 0;
 }
