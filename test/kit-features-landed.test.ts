@@ -41,6 +41,7 @@ const EVERY_KIND = [
   "import Anthropic from '@anthropic-ai/sdk';",
   "import { AppearanceSetting, lookTheme, TextSizeSetting } from 'app-kit/web';",
   "const theme = lookTheme({ name: 'plain' });",
+  'const shown = `${minutes}m ago`;',
 ].join('\n');
 
 const RUST = 'let menu = AppMenu::new(app)?;\nlet url = WebviewUrl::External(site);\napp.settings_window()?;\n';
@@ -74,6 +75,7 @@ const FILES: Record<string, { mode: string; text: string | Buffer } | { submodul
   'client/src/App.spec.ts': { mode: '100644', text: EVERY_KIND },
   'client/src/types.test.d/index.ts': { mode: '100644', text: EVERY_KIND },
   'test/helpers.ts': { mode: '100644', text: EVERY_KIND },
+  'scripts/doctor.ts': { mode: '100644', text: EVERY_KIND },
   'server/tests/db.ts': { mode: '100644', text: EVERY_KIND },
   'e2e/sign-in.ts': { mode: '100644', text: EVERY_KIND },
   'extension/background.ts': { mode: '100644', text: EVERY_KIND },

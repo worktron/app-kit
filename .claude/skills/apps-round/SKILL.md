@@ -30,7 +30,7 @@ A checkout whose landed tree could not be read is in the output's unread list wi
 
 ## 2. Review the apps against the kit, when the owner asks
 
-Only when the owner asks for it: the review finds code an app writes for itself that a kit piece does, its own "how long ago", its own server start, its own icon script. The kit's pieces are the tables in README.md, one per folder.
+Only when the owner asks for it: the review finds code an app writes for itself that a kit piece does, its own server start, its own icon script. Its own "how long ago" is already in `lacks`, with where, from scripts/kit-features.ts. The kit's pieces are the tables in README.md, one per folder.
 
 - With no `last.json`, review every app against every piece.
 - Otherwise review only apps whose tags changed since `last.json`, against every piece, and every app against the pieces named in CHANGES.md entries newer than `last.json`'s `newest`.

@@ -1,6 +1,7 @@
 // The kit's features an app should have once it takes the piece they belong to, for the apps report
 // (.claude/skills/apps-round): each says which apps it is for and what in their landed code shows it, so an app that
-// took a version but never turned an option on is found, as Argon was with one-tap iPhone sign-in. A change that adds a
+// took a version but never turned an option on is found, as Argon was with one-tap iPhone sign-in, and so is an app that
+// wrote its own copy of a kit piece, named with where its copy is, as Checkpoint's "how long ago" was. A change that adds a
 // piece or option apps should have adds its entry here (AGENTS.md). test/kit-features.test.ts holds every entry to the
 // kit's own names, so a rename fails the kit's tests rather than finding every app lacking or none.
 //
@@ -21,7 +22,8 @@ export type Landed = {
 /** What Apple's servers answer for a site's association file: its status and body, or why there is no answer. */
 export type AppleLookup = (host: string) => Promise<{ status: number; body: string } | { failed: string }>
 
-export type Verdict = 'has' | 'lacks' | { unknown: string }
+/** `{ lacks }` is lacking with where, as an entry that finds the app's own copy of a kit piece says. */
+export type Verdict = 'has' | 'lacks' | { lacks: string } | { unknown: string }
 
 export type Feature = {
   /** What the app has, in the words the report's page and an upgrade brief show. */
@@ -611,6 +613,37 @@ function toolbarIconWired(app: Landed, folder: string, manifest: ExtensionManife
   return loadsScript && (!reachesWebsites || (manifest.permissions ?? []).includes('scripting'))
 }
 
+// An app writing its own "how long ago", where the kit's age writes the words every app uses: an interpolated count of
+// minutes or hours before "ago", the units age writes, or a relative-time library. Seconds alone, which age calls "just
+// now", days and weeks on a scale of the app's own (Friends and Family's "last in touch 3 weeks ago"), and times ahead
+// are not copies of it. A log line, a script of the app's own developer and a test are not what a person reads.
+// Checkpoint's "Due 9:30 PM yesterday, 3 hours ago" differs on purpose, so the line names where the app's own words are,
+// for its thread to switch those the kit's fit.
+const OWN_AGO = [
+  '\\}[[:space:]]*(m|min|mins|minutes?|h|hr|hrs|hours?)[[:space:]]+ago([^[:alnum:]_]|$)',
+  'dayjs/plugin/relativeTime',
+  'RelativeTimeFormat',
+  'formatDistanceToNow',
+  'from[[:space:]]*[\'"](timeago\\.js|javascript-time-ago|react-timeago)[\'"]',
+].join('|')
+const LOG_LINE = /console\.|\blog\(|\bprint\(|logger\./
+const AGE_SHIPPED = [...SHIPPED, ':(exclude,glob)**/scripts/**']
+/** The files the app ships that write their own "how long ago". */
+function ownAges(app: Landed): string[] {
+  const line = ereToRegExp(OWN_AGO)
+  return app.grep(OWN_AGO, AGE_SHIPPED).filter((path) => app.show(path).split('\n').some((each) => line.test(each) && !LOG_LINE.test(each)))
+}
+/** Where, naming three files and how many more. */
+const where = (paths: string[]) => `its own in ${paths.slice(0, 3).join(', ')}${paths.length > 3 ? ` and ${paths.length - 3} more` : ''}`
+const AGE: Feature = {
+  feature: "how long ago in the kit's words",
+  readme: 'web/: the web client kit',
+  names: ['app-kit/web/age', 'age'],
+  // Only an app with its own is asked: one with none, on the kit's age or showing no ages, has nothing to show.
+  appliesTo: (app) => ownAges(app).length > 0,
+  present: async (app) => ({ lacks: where(ownAges(app)) }),
+}
+
 export const FEATURES: Feature[] = [
   ONE_TAP,
   HOSTED_SIGN_IN,
@@ -636,6 +669,7 @@ export const FEATURES: Feature[] = [
   FIND,
   WINDOWS_UPDATES,
   TOOLBAR_ICON,
+  AGE,
 ]
 
 /**
@@ -843,7 +877,9 @@ export async function featuresOf(app: Landed, apple: AppleLookup): Promise<{ lac
     if (!entry.appliesTo(app)) continue
     const verdict = await entry.present(app, apple)
     if (verdict === 'lacks') lacks.push(entry.feature)
-    else if (verdict !== 'has') unknown.push(`${entry.feature}: ${verdict.unknown}`)
+    else if (verdict === 'has') continue
+    else if ('lacks' in verdict) lacks.push(`${entry.feature} (${verdict.lacks})`)
+    else unknown.push(`${entry.feature}: ${verdict.unknown}`)
   }
   return { lacks, unknown }
 }

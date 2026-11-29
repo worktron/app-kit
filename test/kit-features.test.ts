@@ -131,6 +131,11 @@ test('an iPhone app laid out as Urge Surfer, taking no iPhone sign-in, is not as
   expect(await featuresOf(urgeSurfer, appleAnswering({}))).toEqual({ lacks: [], unknown: [] });
 });
 
+test("an app's own copy of a kit piece is listed with where it is", async () => {
+  const own = app('own-age', { 'client/src/format.ts': 'export const ago = (minutes: number) => `${minutes}m ago`;\n' });
+  expect(await featuresOf(own, appleAnswering({}))).toEqual({ lacks: ["how long ago in the kit's words (its own in client/src/format.ts)"], unknown: [] });
+});
+
 test("every feature names a README heading and only names the kit still has, so a rename fails here", () => {
   const readme = readFileSync(join(kit, 'README.md'), 'utf8');
   const exports = (JSON.parse(readFileSync(join(kit, 'package.json'), 'utf8')) as { exports: Record<string, string> }).exports;

@@ -449,6 +449,36 @@ test("the toolbar icon hears Chrome's own mode: each page the manifest names loa
   expect(await verdict(TOOLBAR_ICON, { ...base, 'manifest.json': manifest({ optional_host_permissions: ['https://*/*'], permissions: ['offscreen', 'scripting'] }), 'extension/popup.html': tagged })).toBe('has');
 });
 
+test("an app writing its own how long ago is told where, to use the kit's age; other scales, logs and scripts are not copies", async () => {
+  const AGE = "how long ago in the kit's words";
+  const own = (paths: string) => ({ lacks: `its own in ${paths}` });
+  // Mosquito's and Perf Buddy's shapes, the second with seconds first, and Checkpoint's words in full.
+  const minutes = 'function minutesAgo(at: number) {\n  const minutes = Math.round((Date.now() - at) / 60_000);\n  if (minutes < 60) return `${minutes}m ago`;\n';
+  expect(await verdict(AGE, { 'client/src/Laundry.tsx': minutes })).toEqual(own('client/src/Laundry.tsx'));
+  const perfBuddy = 'function timeAgo(date: Date) {\n  if (seconds < 60) return `${seconds}s ago`;\n  if (minutes < 60) return `${minutes}m ago`;\n  return `${Math.floor(minutes / 60)}h ago`;\n}\n';
+  expect(await verdict(AGE, { 'apps/client/src/pages/Dashboard.tsx': perfBuddy })).toEqual(own('apps/client/src/pages/Dashboard.tsx'));
+  const checkpoint = "  if (minutes < 60) return minutes === 1 ? '1 minute ago' : `${minutes} minutes ago`;\n";
+  expect(await verdict(AGE, { 'client/src/format.ts': checkpoint })).toEqual(own('client/src/format.ts'));
+  // A relative-time library, as metamax's dayjs plugin.
+  expect(await verdict(AGE, { 'client/src/Page.tsx': "import relativeTime from 'dayjs/plugin/relativeTime'\ndayjs.extend(relativeTime)\n" })).toEqual(own('client/src/Page.tsx'));
+  expect(await verdict(AGE, { 'src/when.ts': "const words = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });\n" })).toEqual(own('src/when.ts'));
+  // Three files named, then how many more.
+  const four = Object.fromEntries(['a', 'b', 'c', 'd'].map((name) => [`src/${name}.ts`, minutes]));
+  expect(await verdict(AGE, four)).toEqual(own('src/a.ts, src/b.ts, src/c.ts and 1 more'));
+  // The kit's age alone has nothing to show.
+  expect(await verdict(AGE, { 'src/Row.tsx': "import { age, useNow } from 'app-kit/web';\nconst text = age(at, now);\n" })).toBe('not asked');
+  // A log line, seconds alone, a scale of the app's own, a time ahead, a developer's script and a test.
+  const notCopies = {
+    'server/scheduler.ts': 'console.log(`[triage] a conversation went quiet ${QUIET_MS / 60000}m ago; reading it`);\n',
+    'src/Debug.tsx': '<span>{Math.round(s.ageMs / 1000)}s ago</span>\n',
+    'client/src/words.ts': 'if (days < 60) return `${Math.floor(days / 7)} weeks ago`\nif (days < 14) return `${days} days ago`\n',
+    'client/src/lib/horizons.ts': 'return `in ${days} days`;\n',
+    'scripts/doctor.ts': 'ok(`git: clean tree (last commit ${lastCommitH.toFixed(0)}h ago)`);\n',
+    'client/src/format.test.ts': 'expect(text).toBe(`${minutes}m ago`);\n',
+  };
+  expect(await verdict(AGE, notCopies)).toBe('not asked');
+});
+
 test('a Mac app that releases and builds for Windows on GitHub names its Windows workflow, and one with no Windows build is not asked', async () => {
   const WINDOWS = 'Windows copies updated by the Mac release';
   const workflow = { '.github/workflows/windows-release.yml': 'name: Windows release\njobs:\n  build:\n    runs-on: windows-latest\n' };
