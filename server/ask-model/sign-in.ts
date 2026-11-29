@@ -48,8 +48,16 @@ export function signInEnv(env: Record<string, string | undefined>, maxTokens: nu
   return out;
 }
 
+/** Claude Code never started, so nothing reached Claude; a runner throws it so the day's limit holds nothing for the call. */
+export class NotStarted extends Error {}
+
 export const spawnRunner: Runner = async (cmd, stdin, env, timeoutMs) => {
-  const child = Bun.spawn({ cmd, env, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' });
+  let child;
+  try {
+    child = Bun.spawn({ cmd, env, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' });
+  } catch (error) {
+    throw new NotStarted(error instanceof Error ? error.message : String(error));
+  }
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;

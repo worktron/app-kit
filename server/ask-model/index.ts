@@ -10,10 +10,10 @@ import { homedir } from 'node:os';
 import { RAILWAY_NAMES } from '../../authentication/server-sign-in/hosted';
 import { apiAnswerOf, inputTokens, sdkClient, type ApiClient, type ApiRequest } from './api-key';
 import { MODELS, dollarsFor, type ModelName } from './models';
-import { signInAnswerOf, signInCommand, signInEnv, spawnRunner, type Runner, type SignInRequest } from './sign-in';
+import { NotStarted, signInAnswerOf, signInCommand, signInEnv, spawnRunner, type Runner, type SignInRequest } from './sign-in';
 
 export { MODELS, dollarsFor, type Model, type ModelName } from './models';
-export { SIGN_IN_ENV, signInCommand, signInEnv, type Runner, type RunResult } from './sign-in';
+export { NotStarted, SIGN_IN_ENV, signInCommand, signInEnv, type Runner, type RunResult } from './sign-in';
 export type { ApiClient, ApiMessage, ApiRequest } from './api-key';
 
 export type Question = {
@@ -246,9 +246,14 @@ export async function askModel(question: Question, options: AskOptions = {}): Pr
     try {
       run = await inSlot(options.slots ?? slotsHere, () => runner(signInCommand(request), question.user, signInEnv(env, question.maxTokens), timeoutMs));
     } catch (error) {
-      // Claude Code did not start (gone from the PATH, or it closed its input at once): nothing reached Claude.
-      settle(0);
-      return refuse('failed', `Claude gave no answer through the sign-in: Claude Code did not run: ${error instanceof Error ? error.message : String(error)}.`);
+      const why = error instanceof Error ? error.message : String(error);
+      // Claude Code that never started sent nothing, so it holds nothing; one that stopped part way may have been billed,
+      // so it keeps the most it could cost, as any failed call does.
+      if (error instanceof NotStarted) {
+        settle(0);
+        return refuse('failed', `Claude gave no answer through the sign-in: Claude Code did not start: ${why}.`);
+      }
+      return refuse('failed', `Claude gave no answer through the sign-in: Claude Code stopped: ${why}.`);
     }
     const got = signInAnswerOf(run, request, timeoutMs);
     if ('why' in got) return refuse('failed', `Claude gave no answer through the sign-in: ${got.why}.`);

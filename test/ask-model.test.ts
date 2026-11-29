@@ -3,8 +3,9 @@
 // the API client are stand-ins: no test here calls a model.
 import { describe, expect, test } from 'bun:test';
 import type Anthropic from '@anthropic-ai/sdk';
+import { spawnRunner } from '../server/ask-model/sign-in.ts';
 import {
-  DAILY_DOLLARS, MODELS, NoAnswer, SIGN_IN_ENV, askModel, dollarsFor, modelWay, money,
+  DAILY_DOLLARS, MODELS, NoAnswer, NotStarted, SIGN_IN_ENV, askModel, dollarsFor, modelWay, money,
   type ApiClient, type ApiMessage, type ApiRequest, type AskOptions, type Question, type RunResult, type Runner, type Slots, type Spend,
 } from '../server/ask-model/index.ts';
 
@@ -167,13 +168,26 @@ describe('the sign-in way', () => {
   });
 
   test('Claude Code that does not start is a NoAnswer with its line, and holds nothing against the day', async () => {
-    const runner: Runner = async () => { throw new Error('Executable not found in $PATH: "claude"'); };
+    const runner: Runner = async () => { throw new NotStarted('Executable not found in $PATH: "claude"'); };
     const { options, spend, lines } = setup({ env: { ...MAC_DEV, ASK_MODEL_WAY: 'sign-in' }, runner });
     const error = await noAnswer(askModel(question, options));
     expect(error.reason).toBe('failed');
-    expect(error.message).toBe('Claude gave no answer through the sign-in: Claude Code did not run: Executable not found in $PATH: "claude".');
+    expect(error.message).toBe('Claude gave no answer through the sign-in: Claude Code did not start: Executable not found in $PATH: "claude".');
     expect(lines).toEqual([`[ask-model] rank the projects: no answer, failed: ${error.message}`]);
     expect(spend.dollars).toBe(0);
+  });
+
+  test('Claude Code that stops part way may have been billed, so it keeps the most it could cost', async () => {
+    const runner: Runner = async () => { throw new Error('Broken pipe'); };
+    const { options, spend } = setup({ env: { ...MAC_DEV, ASK_MODEL_WAY: 'sign-in' }, runner });
+    const error = await noAnswer(askModel(question, options));
+    expect(error.message).toBe('Claude gave no answer through the sign-in: Claude Code stopped: Broken pipe.');
+    expect(spend.dollars).toBeGreaterThan(0);
+  });
+
+  test('the real runner says Claude Code did not start when it is not there', async () => {
+    const missing = spawnRunner(['/nonexistent/claude-for-this-test'], '', {}, 5000);
+    await expect(missing).rejects.toBeInstanceOf(NotStarted);
   });
 
   test('runs two at once in a server and queues the rest', async () => {
