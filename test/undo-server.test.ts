@@ -1,0 +1,242 @@
+// The undo piece's server half (web/undo/server.ts) on Postgres (PGlite in memory, migrated from the fixture's
+// drizzle-kit migration): who may undo, what an undo and the clock each do, and that they never both act on one act.
+import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { and, eq, isNotNull, sql } from 'drizzle-orm';
+import { Hono } from 'hono';
+import { join } from 'path';
+import { closeTestDbs, openTestDb, type Db } from '../server/postgres';
+import { undoable, type Undo } from '../web/undo/server';
+import * as schema from './fixtures/undo/schema';
+
+const { tasks, undoActs } = schema;
+type TestDb = Db<typeof schema>;
+
+let db: TestDb;
+let undo: Undo<TestDb>;
+let lines: string[];
+
+function withKinds(database: TestDb) {
+  return undoable({
+    db: database,
+    print: (line) => lines.push(line),
+    kinds: {
+      'remove-task': {
+        undo: async (tx, act) => {
+          const back = await tx
+            .update(tasks)
+            .set({ removedAt: null })
+            .where(and(eq(tasks.id, act.itemId), isNotNull(tasks.removedAt)))
+            .returning();
+          return back.length > 0 ? 'undone' : 'changed';
+        },
+        finish: (tx, act) => tx.delete(tasks).where(and(eq(tasks.id, act.itemId), isNotNull(tasks.removedAt))),
+      },
+      'mark-done': {
+        keepMs: 2_000,
+        undo: async (tx, act) => {
+          const { status } = act.before as { status: string };
+          const back = await tx
+            .update(tasks)
+            .set({ status })
+            .where(and(eq(tasks.id, act.itemId), eq(tasks.status, 'done')))
+            .returning();
+          return back.length > 0 ? 'undone' : 'changed';
+        },
+      },
+    },
+  });
+}
+
+beforeEach(async () => {
+  lines = [];
+  db = await openTestDb({ schema, migrationsFolder: join(import.meta.dir, 'fixtures/undo/drizzle') });
+  undo = withKinds(db);
+  await db.insert(tasks).values([
+    { id: 'task-1', personId: 'pat', title: 'Dish soap' },
+    { id: 'task-2', personId: 'pat', title: 'Bananas' },
+    { id: 'task-3', personId: 'sam', title: 'Coffee filters' },
+  ]);
+});
+
+afterEach(async () => {
+  await undo.stop();
+  await closeTestDbs();
+});
+
+/** The app's removal: soft-removes the task and records the act, in one transaction. */
+const remove = (taskId: string, actId: string, personId = 'pat') =>
+  db.transaction(async (tx) => {
+    await tx.update(tasks).set({ removedAt: sql`now()` }).where(eq(tasks.id, taskId));
+    return undo.record(tx, { id: actId, personId, kind: 'remove-task', itemId: taskId, words: `Removed ${taskId}.` });
+  });
+
+const task = async (id: string) => (await db.select().from(tasks).where(eq(tasks.id, id)))[0];
+const acts = () => db.select().from(undoActs);
+/** Moves every act's end into the past, as ten minutes passing would. */
+const timePasses = () => db.update(undoActs).set({ endsAt: sql`now() - interval '1 second'` });
+
+test('a removal undone puts the item back, and a second undo answers undone and changes nothing', async () => {
+  const recorded = await remove('task-1', 'act-1');
+  expect(recorded).toMatchObject({ id: 'act-1', kind: 'remove-task', itemId: 'task-1', words: 'Removed task-1.' });
+  expect((await task('task-1'))!.removedAt).not.toBeNull();
+
+  expect(await undo.undo('act-1', 'pat')).toBe('undone');
+  expect((await task('task-1'))!.removedAt).toBeNull();
+
+  // The task is removed again by another act; repeating the first undo must not touch it.
+  await remove('task-1', 'act-2');
+  expect(await undo.undo('act-1', 'pat')).toBe('undone');
+  expect((await task('task-1'))!.removedAt).not.toBeNull();
+});
+
+test('an act stays undoable for ten minutes unless its kind sets its own time', async () => {
+  const removed = await remove('task-1', 'act-1');
+  const minutes = (Date.parse(removed.endsAt) - Date.now()) / 60_000;
+  expect(minutes).toBeGreaterThan(9.9);
+  expect(minutes).toBeLessThanOrEqual(10);
+
+  const marked = await undo.record(db, { id: 'act-2', personId: 'pat', kind: 'mark-done', itemId: 'task-2', words: 'Marked Bananas done.', before: { status: 'open' } });
+  expect(Date.parse(marked.endsAt) - Date.now()).toBeLessThanOrEqual(2_000);
+});
+
+test("another person's act is not theirs to undo, and nothing changes", async () => {
+  await remove('task-1', 'act-1');
+  expect(await undo.undo('act-1', 'sam')).toBeNull();
+  expect((await task('task-1'))!.removedAt).not.toBeNull();
+  expect(await undo.undo('no-such-act', 'pat')).toBeNull();
+});
+
+test('the same act sent twice is recorded once; an id that is already another act refuses, and the removal rolls back', async () => {
+  await remove('task-1', 'act-1');
+  await remove('task-1', 'act-1');
+  expect(await acts()).toHaveLength(1);
+
+  await expect(remove('task-3', 'act-1', 'sam')).rejects.toThrow('belongs to another act');
+  expect((await task('task-3'))!.removedAt).toBeNull();
+  expect(await acts()).toHaveLength(1);
+  await expect(remove('task-2', 'act-1')).rejects.toThrow('belongs to another act');
+  expect((await task('task-2'))!.removedAt).toBeNull();
+});
+
+test('a change undone writes back what it replaced; one changed since answers changed, leaves the item, and is forgotten', async () => {
+  const mark = (actId: string) =>
+    db.transaction(async (tx) => {
+      const [before] = await tx.select({ status: tasks.status }).from(tasks).where(eq(tasks.id, 'task-2'));
+      await tx.update(tasks).set({ status: 'done' }).where(eq(tasks.id, 'task-2'));
+      return undo.record(tx, { id: actId, personId: 'pat', kind: 'mark-done', itemId: 'task-2', words: 'Marked Bananas done.', before });
+    });
+  await mark('act-1');
+  expect(await undo.undo('act-1', 'pat')).toBe('undone');
+  expect((await task('task-2'))!.status).toBe('open');
+
+  await mark('act-2');
+  // Another device moved it on since.
+  await db.update(tasks).set({ status: 'archived' }).where(eq(tasks.id, 'task-2'));
+  expect(await undo.undo('act-2', 'pat')).toBe('changed');
+  expect((await task('task-2'))!.status).toBe('archived');
+  expect(await acts()).toHaveLength(1);
+  expect(await undo.undo('act-2', 'pat')).toBeNull();
+});
+
+test('once the time is up an undo answers ended, and the clock finishes the item for good and forgets the act', async () => {
+  await remove('task-1', 'act-1');
+  await timePasses();
+  expect(await undo.undo('act-1', 'pat')).toBe('ended');
+  expect((await task('task-1'))!.removedAt).not.toBeNull();
+
+  expect(await undo.finishEnded()).toBe(1);
+  expect(await task('task-1')).toBeUndefined();
+  expect(await acts()).toEqual([]);
+  expect(lines).toContain('undo: finished 1 act whose time was up');
+  // After the clock, the act is gone: the route's 404, which the line takes as ended.
+  expect(await undo.undo('act-1', 'pat')).toBeNull();
+});
+
+test('an act undone before its time is up is forgotten at the end without its last step, and its item stays', async () => {
+  await remove('task-1', 'act-1');
+  expect(await undo.undo('act-1', 'pat')).toBe('undone');
+  await timePasses();
+  expect(await undo.finishEnded()).toBe(0);
+  expect(await task('task-1')).toMatchObject({ id: 'task-1', removedAt: null });
+  expect(await acts()).toEqual([]);
+});
+
+test('the clock finishes only acts whose time is up, and a finish that fails leaves its act for the next run', async () => {
+  await remove('task-1', 'act-1');
+  await timePasses();
+  await remove('task-2', 'act-2');
+  expect(await undo.finishEnded()).toBe(1);
+  expect(await task('task-1')).toBeUndefined();
+  expect((await task('task-2'))!.removedAt).not.toBeNull();
+  expect((await acts()).map((act) => act.id)).toEqual(['act-2']);
+
+  const failing = undoable({
+    db,
+    print: (line) => lines.push(line),
+    kinds: { 'remove-task': { undo: async () => 'undone', finish: async () => Promise.reject(new Error('the disk is full')) } },
+  });
+  try {
+    await timePasses();
+    expect(await failing.finishEnded()).toBe(0);
+    expect(lines.some((line) => line.startsWith('undo: finishing act act-2 failed: Error: the disk is full'))).toBe(true);
+    expect((await acts()).map((act) => act.id)).toEqual(['act-2']);
+    expect((await task('task-2'))!.removedAt).not.toBeNull();
+  } finally {
+    await failing.stop();
+  }
+});
+
+test('an undo and the clock on one act: whichever claims it first wins, and the other does nothing', async () => {
+  // The clock first: the undo that follows finds the act gone, and the item stays deleted, never half put back.
+  await remove('task-1', 'act-1');
+  await timePasses();
+  await undo.finishEnded();
+  expect(await undo.undo('act-1', 'pat')).toBeNull();
+  expect(await task('task-1')).toBeUndefined();
+
+  // The undo first: the clock that follows never runs the last step on the item put back.
+  await remove('task-2', 'act-2');
+  expect(await undo.undo('act-2', 'pat')).toBe('undone');
+  await timePasses();
+  expect(await undo.finishEnded()).toBe(0);
+  expect(await task('task-2')).toMatchObject({ removedAt: null });
+});
+
+test("a person's open acts are theirs, still undoable, and of the kind asked for", async () => {
+  await remove('task-1', 'act-1');
+  await remove('task-2', 'act-2');
+  await remove('task-3', 'act-3', 'sam');
+  await undo.undo('act-2', 'pat');
+  await undo.record(db, { id: 'act-4', personId: 'pat', kind: 'mark-done', itemId: 'task-2', words: 'Marked Bananas done.', before: { status: 'open' } });
+  expect((await undo.open('pat', 'remove-task')).map((act) => act.id)).toEqual(['act-1']);
+  expect((await undo.open('pat')).map((act) => act.id)).toEqual(['act-1', 'act-4']);
+  expect(await undo.open('sam', 'remove-task')).toEqual([expect.objectContaining({ id: 'act-3', itemId: 'task-3', words: 'Removed task-3.' })]);
+});
+
+test('the route answers undone, changed, ended, missing and signed out with their statuses', async () => {
+  const app = new Hono();
+  app.route('/api/undo', undo.routes((c) => c.req.header('x-person')));
+  const post = async (id: string, person?: string) => {
+    const res = await app.request(`/api/undo/${id}`, { method: 'POST', headers: person ? { 'x-person': person } : {} });
+    return { status: res.status, body: (await res.json()) as unknown };
+  };
+
+  await remove('task-1', 'act-1');
+  expect(await post('act-1')).toEqual({ status: 401, body: { error: 'Sign in to undo.' } });
+  expect(await post('act-1', 'sam')).toEqual({ status: 404, body: { error: 'There is nothing to undo by that id.' } });
+  expect(await post('act-1', 'pat')).toEqual({ status: 200, body: { state: 'undone' } });
+
+  await remove('task-2', 'act-2');
+  await db.update(tasks).set({ removedAt: null }).where(eq(tasks.id, 'task-2'));
+  expect(await post('act-2', 'pat')).toEqual({ status: 409, body: { state: 'changed', error: 'Not undone: it was changed since.' } });
+
+  await remove('task-1', 'act-3');
+  await timePasses();
+  expect(await post('act-3', 'pat')).toEqual({ status: 410, body: { state: 'ended', error: 'It can no longer be undone.' } });
+});
+
+test('the server half refuses no kinds, an unknown kind, and a time that is not above zero', async () => {
+  expect(() => undoable({ db, kinds: {} })).toThrow('give at least one kind');
+  expect(() => undoable({ db, kinds: { 'remove-task': { keepMs: 0, undo: async () => 'undone' } } })).toThrow("remove-task's keepMs must be above 0");
+  await expect(undo.record(db, { id: 'act-9', personId: 'pat', kind: 'archive', itemId: 'task-1', words: 'Archived.' })).rejects.toThrow('no kind of act named "archive"');
+});

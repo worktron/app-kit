@@ -16,6 +16,8 @@
     "./web/push/server": "./web/push/server.ts",
     "./web/push/vite": "./web/push/vite.js",
     "./web/push/worker.js": "./web/push/worker.js",
+    "./web/undo/server": "./web/undo/server.ts",
+    "./web/undo/table": "./web/undo/table.ts",
     "./look": "./look/index.ts",
     "./authentication/clerk": "./authentication/clerk/index.tsx",
     "./authentication/clerk/server": "./authentication/clerk/server.ts",

@@ -31,6 +31,8 @@ export {
   type HoverIntentOptions,
 } from './hover-intent';
 export { RowLink, NavigateProvider, opensElsewhere, type Navigate } from './RowLink';
+export { UndoRow, type UndoRowProps, type UndoLineAct } from './undo/UndoRow';
+export { UNDO_PATH, UNDO_KEEP_MS, UNDO_WORDS, type UndoState } from './undo/names';
 export { NewBuildLine, ConnectionLine, unreachableMessage } from './lines';
 export { AccountMenu, type AccountMenuItem, type AccountMenuProps } from './AccountMenu';
 export {

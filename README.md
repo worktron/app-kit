@@ -876,6 +876,133 @@ It goes in Apple's declarative form, which Safari on iOS 18.4 and later shows wi
 - With the app already open in the background on an iPhone, a tap on a notification can bring the app forward without opening the notification's page (WebKit bug 282935, still open on iOS 27). A tap with the app closed opens its page.
 - Safari never says when it drops a subscription, and no browser sends the server a new one by itself. The check-in at each start is how the server learns, so a phone that never opens the app is never heard from again.
 
+### Undo after a removal or a change
+
+A removed or changed item leaves one line in its own slot, at the height its row had: what happened, in the row's quiet tone, and Undo (the Undo Row Studies page, https://share.worktron.com/1FJerlzg8s6SMah0, option A). Nothing below it moves. The server keeps what it needs to put the item back for ten minutes unless the app sets its own time, so the line comes back in the same slot after a reload and Undo still works; once the time is up a clock in the server finishes the act for good, such as deleting the removed item, and the line says it can no longer be undone. Two halves: `UndoRow` in `app-kit/web`, and `undoable` in `app-kit/web/undo/server`, with its table in `app-kit/web/undo/table`.
+
+The removal or change is written at once, never held back in the page, since a held-back write is lost or forced through by a reload. A removal is a soft one, a column the app's own table keeps; the kit's record says who did what to which item, its words, until when, and, for a change, what it replaced. Each kind of act names how it is undone and how it is finished; the kit decides who may undo it and until when, and runs each in one transaction.
+
+```ts
+// The app's schema, with the kit's undo table beside its own.
+import { pgTable, text, timestamp } from 'drizzle-orm/pg-core';
+export { undoActs } from 'app-kit/web/undo/table';
+
+export const tasks = pgTable('tasks', {
+  id: text('id').primaryKey(),
+  personId: text('person_id').notNull(),
+  title: text('title').notNull(),
+  status: text('status').notNull().default('open'),
+  removedAt: timestamp('removed_at', { withTimezone: true }),
+});
+```
+
+`bunx drizzle-kit generate` then writes the table into the app's own migrations, and `openDb` runs them, as any table of the app's.
+
+```ts
+// The undo server half: how each kind of act is undone, and finished once its time is up.
+import { and, eq, isNotNull } from 'drizzle-orm';
+import { undoable } from 'app-kit/web/undo/server';
+import { db } from './db';
+import { tasks } from './schema';
+
+export const undo = undoable({
+  db,
+  kinds: {
+    'remove-task': {
+      undo: async (tx, act) => {
+        const back = await tx.update(tasks).set({ removedAt: null }).where(and(eq(tasks.id, act.itemId), isNotNull(tasks.removedAt))).returning();
+        return back.length > 0 ? 'undone' : 'changed';
+      },
+      finish: (tx, act) => tx.delete(tasks).where(and(eq(tasks.id, act.itemId), isNotNull(tasks.removedAt))),
+    },
+    'mark-done': {
+      keepMs: 60 * 60_000,
+      undo: async (tx, act) => {
+        const { status } = act.before as { status: string };
+        const back = await tx.update(tasks).set({ status }).where(and(eq(tasks.id, act.itemId), eq(tasks.status, 'done'))).returning();
+        return back.length > 0 ? 'undone' : 'changed';
+      },
+    },
+  },
+});
+```
+
+```ts
+// The app's routes: each removal or change records its act in the same transaction, and the list sends the open acts.
+import { Hono } from 'hono';
+import { and, eq, isNull, sql } from 'drizzle-orm';
+import { UNDO_PATH } from 'app-kit/web/undo/server';
+import { db } from './db';
+import { tasks } from './schema';
+import { personOf } from './sign-in';
+import { undo } from './undo';
+
+export const api = new Hono();
+
+api.get('/api/tasks', async (c) => {
+  const personId = personOf(c);
+  const open = new Map((await undo.open(personId, 'remove-task')).map((act) => [act.itemId, act]));
+  const rows = await db.select().from(tasks).where(eq(tasks.personId, personId));
+  return c.json(rows.filter((row) => !row.removedAt || open.has(row.id)).map((row) => ({ ...row, removed: open.get(row.id) ?? null })));
+});
+
+api.delete('/api/tasks/:id', async (c) => {
+  const personId = personOf(c);
+  const { act } = await c.req.json<{ act: string }>();
+  const recorded = await db.transaction(async (tx) => {
+    const [task] = await tx.select().from(tasks).where(and(eq(tasks.id, c.req.param('id')), eq(tasks.personId, personId)));
+    if (!task) return null;
+    await tx.update(tasks).set({ removedAt: sql`now()` }).where(and(eq(tasks.id, task.id), isNull(tasks.removedAt)));
+    return undo.record(tx, { id: act, personId, kind: 'remove-task', itemId: task.id, words: `Removed ${task.title}.` });
+  });
+  return recorded ? c.json(recorded) : c.json({ error: 'There is no such task.' }, 404);
+});
+
+api.post('/api/tasks/:id/done', async (c) => {
+  const personId = personOf(c);
+  const { act } = await c.req.json<{ act: string }>();
+  const recorded = await db.transaction(async (tx) => {
+    const [task] = await tx.select().from(tasks).where(and(eq(tasks.id, c.req.param('id')), eq(tasks.personId, personId)));
+    if (!task) return null;
+    await tx.update(tasks).set({ status: 'done' }).where(eq(tasks.id, task.id));
+    return undo.record(tx, { id: act, personId, kind: 'mark-done', itemId: task.id, words: `Marked ${task.title} done.`, before: { status: task.status } });
+  });
+  return recorded ? c.json(recorded) : c.json({ error: 'There is no such task.' }, 404);
+});
+
+api.route(UNDO_PATH, undo.routes(personOf));
+```
+
+The server's `listen` stops its clock with the database: `onStop: async () => { await undo.stop(); await db.close(); }`.
+
+The page draws the line in the slot, with the row's height and whether the keyboard was on it read as it goes:
+
+```tsx
+const remove = (task: Task) => (event: MouseEvent<HTMLButtonElement>) => {
+  const row = event.currentTarget.closest('li')!;
+  const act = { id: crypto.randomUUID(), words: `Removed ${task.title}.` };
+  const pending = request(`/api/tasks/${task.id}`, { method: 'DELETE', body: JSON.stringify({ act: act.id }) });
+  setRemoved({ ...removed, [task.id]: { act, pending, height: row.offsetHeight, takeFocus: row.contains(document.activeElement) } });
+};
+
+// In the list, in the task's own slot: the line just drawn, or the one the list route sent after a reload.
+removed[task.id] ? <UndoRow {...removed[task.id]} onUndone={reload} />
+  : task.removed ? <UndoRow act={task.removed} onUndone={reload} />
+  : <TaskRow task={task} onRemove={remove(task)} />
+```
+
+- **The line.** "Removed Dish soap." and Undo, a word in the accent, in a `ListItem` (`component` for another element, `sx` for the app's own row shape over the kit's). Given `height`, it holds that height and drops the kit's own padding, so a row shorter than the kit's 48 pixels stays its height. Its words come from the app, and the server's record keeps them, so the line after a reload says the same; the kit adds the rest, from `UNDO_WORDS`, so every app says the same thing.
+- **Undo.** It waits for `pending`, the removal still on its way, since an undo that arrives first finds nothing; a removal that failed left nothing to undo, so the line hands the row back without asking. It then sends `POST /api/undo/<act id>` through `request` and says Undoing… until the answer: undone calls `onUndone`, for the app to draw its row again; the server not answering says so with Try again; an item changed since (another device put it back, or changed it again) says "Not undone: it was changed since." with no Undo.
+- **The keyboard.** The line takes the keyboard, onto Undo, only when `takeFocus` says the removed row had it, so Enter puts it back; never after a reload, and never from anywhere else. Undo's accessible description is the line's words. The kit takes no key: ⌘Z is the browser's own undo in text fields. An app with keys of its own calls `undo.undo` through its route.
+- **The end.** Once `endsAt` passes, the line says "… It can no longer be undone." and loses Undo, but only once the pointer and the keyboard have left it, so nothing changes under either. It marks itself `data-undo-due="true"` then, for a test to wait on. The next load leaves the line out.
+- **The route's answers.** 200 `{ state: 'undone' }`, also for an act already undone; 409 `changed`; 410 `ended`, before the clock has finished it; 404 for an act that is not there or is another person's, which the line takes as ended too, since the clock deletes an act once it has finished it; 401 when `personOf` gives no one.
+- **The record.** `record(tx, { id, personId, kind, itemId, words, before })` runs inside the app's own transaction. The id is the page's, so a removal sent twice records one act; the same id for another person, kind or item throws, so the app's write rolls back rather than leave an item removed that nothing can undo or finish. `open(personId, kind?)` lists a person's acts still undoable, oldest first, as `{ id, kind, itemId, words, endsAt }`.
+- **The clock.** `undoable` starts it at once, every minute (`clockMs`), so there is no step to forget. Each run finishes every act whose time is up with its kind's `finish`, each in its own transaction, and forgets the acts already undone without it; a `finish` that throws is logged and left for the next run. It logs `undo: finished 3 acts whose time was up`. An undo and the clock never both act on one act: each claims it with one conditional write first, the undo setting `undone_at` only while it is unset and the time is not up, the clock deleting the record only while `undone_at` is unset and the time is up, and Postgres holds the row until that transaction ends, so whichever comes second finds nothing to do.
+- **What `finish` checks.** That the item is still removed, as the example's `isNotNull(tasks.removedAt)` does: it may have been put back another way since.
+- **What it does not do.** No trash screen of things removed earlier, no step history with redo (an editor's ⌘Z), and nothing in another service, such as an email archived in Gmail, whose way back stays the app's own.
+
+`test/undo-server.test.ts` holds the server half on Postgres, `test/undo-readme.test.ts` runs the three blocks above as they are, `test/undo-row.test.tsx` the line, and `web/e2e/undo.e2e.ts` a grocery list in the fixture (`undo.html`) in Chromium. Needs `hono` and the Postgres piece's drizzle-orm.
+
 ## extension/: the extension kit
 
 `app-kit/extension`: what every browser extension of ours ships with. `rules/extensions.md` is its list. The worker files are plain JavaScript Chrome loads with no build step; the rest is TypeScript run by Bun on the Mac.

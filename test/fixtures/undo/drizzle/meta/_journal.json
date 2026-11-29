@@ -1,0 +1,13 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1795990802076,
+      "tag": "0000_create_tasks_and_undo_acts",
+      "breakpoints": true
+    }
+  ]
+}
