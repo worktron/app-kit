@@ -9,6 +9,7 @@ import type { InputLabelOwnProps } from '@mui/material/InputLabel';
 import { createTheme, type CssVarsTheme, type Theme, type ThemeOptions } from '@mui/material/styles';
 import { BOOK_SIZES, CONSOLE, CONSOLE_SIZES, FONTS, PLAIN_SIZES, plainColors, type Colors, type Look, type PlainChoices, type Role } from '../look';
 import { rem } from './fields';
+import { SCHEME_ATTRIBUTE } from './first-paint.js';
 
 type Options = Record<string, unknown>;
 
@@ -95,7 +96,9 @@ function plainOptions(choices: PlainChoices): Options {
   const size = PLAIN_SIZES;
   const line = `${size.line}px solid var(--mui-palette-divider)`;
   return {
-    cssVariables: true,
+    // Dark is chosen by the mark on the page's root that MUI sets from the stored mode and the first frame sets before it,
+    // rather than by the device's setting alone, so a choice of Light or Dark wins (AppearanceSetting).
+    cssVariables: { colorSchemeSelector: SCHEME_ATTRIBUTE },
     colorSchemes: { light: { palette: palette(light) }, dark: { palette: palette(dark) } },
     typography: {
       fontFamily: FONTS.plain,
@@ -273,7 +276,9 @@ function consoleOptions(): Options {
   const line = 'var(--mui-palette-divider)';
   const surface = 'var(--mui-palette-background-paper)';
   return {
-    cssVariables: true,
+    // Dark is chosen by the mark on the page's root that MUI sets from the stored mode and the first frame sets before it,
+    // rather than by the device's setting alone, so a choice of Light or Dark wins (AppearanceSetting).
+    cssVariables: { colorSchemeSelector: SCHEME_ATTRIBUTE },
     colorSchemes: { light: { palette: palette(CONSOLE.light) }, dark: { palette: palette(CONSOLE.dark) } },
     typography: {
       fontFamily: mono,

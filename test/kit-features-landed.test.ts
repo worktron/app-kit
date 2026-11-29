@@ -39,6 +39,8 @@ const EVERY_KIND = [
   "import { UpdateLine } from 'app-kit/tauri/window';",
   "window.history.pushState(null, '', href);",
   "import Anthropic from '@anthropic-ai/sdk';",
+  "import { AppearanceSetting, lookTheme, TextSizeSetting } from 'app-kit/web';",
+  "const theme = lookTheme({ name: 'plain' });",
 ].join('\n');
 
 const RUST = 'let menu = AppMenu::new(app)?;\nlet url = WebviewUrl::External(site);\napp.settings_window()?;\n';

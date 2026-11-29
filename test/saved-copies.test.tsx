@@ -6,6 +6,7 @@ import { ErrorBoundary } from '../web/ErrorBoundary';
 import { savedCopies, thisBuild, useSavedCopy, useSaveAfterDraw, useScreenData, type CopyStore, type SavedCopies, type SavedCopy } from '../web/saved-copies';
 import { SignInGate } from '../web/sign-in/SignInGate';
 import { standInSignIn } from '../authentication/stand-in';
+import { pageRuns } from './dom';
 
 const realFetch = globalThis.fetch;
 const quiet = console.error;
@@ -38,7 +39,7 @@ afterEach(() => {
   globalThis.fetch = realFetch;
   console.error = quiet;
   resetConnection();
-  document.head.innerHTML = '';
+  pageRuns(null);
 });
 
 type Shelf = { items: string[] };
@@ -146,9 +147,9 @@ test('on the dev server, which has no build to tell code apart, nothing is kept 
 });
 
 test('the build is the built entry this page runs, and none on the dev server', () => {
-  document.head.innerHTML = '<script type="module" src="/assets/index-Ab12.js"></script>';
+  pageRuns('/assets/index-Ab12.js');
   expect(thisBuild()).toBe('index-Ab12');
-  document.head.innerHTML = '<script type="module" src="/src/main.tsx"></script>';
+  pageRuns('/src/main.tsx');
   expect(thisBuild()).toBeNull();
 });
 

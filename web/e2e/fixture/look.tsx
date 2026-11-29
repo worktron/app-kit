@@ -2,16 +2,16 @@ import { StrictMode, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Autocomplete, Box, Button, CssBaseline, List, ListItem, ListItemText, MenuItem, Select, Switch, TextField, Typography } from '@mui/material';
 import { ThemeProvider } from '@mui/material/styles';
-import { fieldsNeverZoom, followTextSize, lookTheme, TextSizeSetting } from '../..';
+import { AppearanceSetting, fieldsNeverZoom, followTextSize, lookTheme, TextSizeSetting } from '../..';
 import { UPDATE_FLAG, UpdateLine } from '../../../tauri/window';
 
 // The kit's MUI themes drawn on a settings page, the Plain Look Studies page's General and Profiles tabs as a web page
 // draws them: section labels, rows between hairlines, status in colored words, a switch, a menu that reads as text, a
-// field, actions as words and a removal in the error color, the kit's Text size row, labeled fields of each kind, once
+// field, actions as words and a removal in the error color, the kit's Appearance and Text size rows, labeled fields of each kind, once
 // empty and once filled, a button naming a long account, and the build at the foot.
 // ?look=console draws the console theme. ?fields=never-zoom builds the plain theme as an app that turns on fields that
-// never zoom builds it: the setting spread into its components, then its own outlined field padding after it. Both follow the system's light or dark setting, which the test sets, and the
-// page's text follows the size chosen in the Text size row.
+// never zoom builds it: the setting spread into its components, then its own outlined field padding after it. Both follow the system's light or dark setting, which the test sets, unless the
+// Appearance row chose one, and the page's text follows the size chosen in the Text size row.
 
 const search = new URLSearchParams(location.search);
 const look = search.get('look') === 'console' ? 'console' : 'plain';
@@ -88,6 +88,7 @@ function Settings() {
         Display
       </Typography>
       <List disablePadding sx={{ borderTop: 1, borderColor: 'divider' }}>
+        <AppearanceSetting />
         <TextSizeSetting />
       </List>
       <Typography variant="overline" component="h2" sx={{ display: 'block', mt: 3, mb: 1 }}>

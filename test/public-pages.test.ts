@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { plainColors } from '../look';
 
 // As Vite builds an app's index page: its code and what asks for it early, its stylesheet, the first frame's inline
 // script, and the wordmark it shows until the app draws.
@@ -69,7 +70,10 @@ describe('writePublicPages', () => {
 
   test("the theme's styles are written beside the words, with both color schemes, so dark mode needs no script", () => {
     expect(privacy).toContain('<style data-emotion=');
-    expect(privacy).toContain('prefers-color-scheme: dark');
+    // Dark under the page's scheme mark, which a script sets from the chosen mode, and again under the device's dark
+    // setting for a page no script has marked.
+    expect(privacy).toMatch(new RegExp(`\\[data-scheme="dark"\\]\\{[^}]*--mui-palette-background-default:${plainColors().dark.bg}`));
+    expect(privacy).toMatch(new RegExp(`@media \\(prefers-color-scheme: dark\\) \\{ :root:not\\(\\[data-scheme\\]\\) \\{ [^}]*--mui-palette-background-default:${plainColors().dark.bg}`));
     expect(privacy).toContain(':root { --shop-line: #ddd; }');
   });
 

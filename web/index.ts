@@ -7,6 +7,7 @@ export { chooseTextSize, followTextSize, TEXT_SIZES, useTextScale, useTextSize, 
 export { FIELD_FONT_SIZE, fieldsNeverZoom, rem } from './fields';
 export { waitForFonts, FONT_WAIT_MS } from './fonts';
 export { bookTitle, colorVariables, lookTheme, readingText } from './theme';
+export { AppearanceSetting } from './AppearanceSetting';
 export { TextSizeSetting } from './TextSizeSetting';
 export { isAndroidApp, isInstalledApp, isIphoneApp, isTauriApp } from './installed-app';
 export { startWebPush, turnOffWebPush, turnOnWebPush, webPushState, WORKER_ADDRESS, type WebPushOptions, type WebPushState, type WebPushSubscription } from './push/page';

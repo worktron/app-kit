@@ -76,6 +76,8 @@ test('an app is read as it landed on origin: the oldest tag it names, the lock c
   writeFileSync(join(seed, 'client/bun.lock'), '"app-kit": ["app-kit@github:worktron/app-kit#aaaaaaa", {}],\n');
   writeFileSync(join(seed, 'server/package.json'), JSON.stringify({ dependencies: { 'app-kit': 'github:worktron/app-kit#v0.10.0' } }));
   writeFileSync(join(seed, 'bun.lock'), '"app-kit": ["app-kit@github:worktron/app-kit#ccccccc", {}],\n');
+  // Two font sizes in pixels on a screen, and one in the theme's base, which MUI turns into rem.
+  writeFileSync(join(seed, 'client/App.tsx'), "const title = { fontSize: 13 };\nconst note = { fontSize: '11px' };\nconst theme = createTheme({ typography: { fontSize: 14 } });\n");
   mkdirSync(join(seed, '.claude/plans'), { recursive: true });
   writeFileSync(join(seed, '.claude/plans/backlog.md'), `# Backlog\n\n## ${UPDATE_TICKET} · Bring it up to the newest app-kit\n\nGoal: x\n`);
   git(seed, 'add', '-A');
@@ -111,6 +113,7 @@ test('an app is read as it landed on origin: the oldest tag it names, the lock c
     // It takes no piece a feature belongs to (test/kit-features.test.ts reads those).
     lacks: [],
     unknown: [],
+    pixelFontSizes: { count: 2, most: 'client/App.tsx' },
     fetched: 'not fetched',
   });
   // The round's instructions name the reader's fields, so each one they name is one the reader gives, and each one the
@@ -120,7 +123,7 @@ test('an app is read as it landed on origin: the oldest tag it names, the lock c
   const named = [...described.matchAll(/`([a-z][A-Za-z]*(?:\.[a-zA-Z]+)?)`/g)].map((match) => match[1]);
   const read = await readApp(app, tags, CHANGES, false, neverApple);
   if (!read || 'unread' in read) throw new Error('the app should be read');
-  const keys = new Set([...Object.keys(read), ...Object.keys(read.installs[0]), ...Object.keys(read.installs[0].locked!), ...Object.keys(read.changes[0])]);
+  const keys = new Set([...Object.keys(read), ...Object.keys(read.installs[0]), ...Object.keys(read.installs[0].locked!), ...Object.keys(read.changes[0]), ...Object.keys(read.pixelFontSizes)]);
   for (const name of named) for (const part of name.split('.')) expect(keys).toContain(part);
   for (const key of Object.keys(read).filter((key) => key !== 'project')) expect(named.map((name) => name.split('.')[0])).toContain(key);
   expect(skill).toContain('bun scripts/apps.ts "$WORKSPACE"');

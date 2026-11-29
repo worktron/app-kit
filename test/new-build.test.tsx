@@ -2,6 +2,7 @@ import { afterEach, expect, mock, test } from 'bun:test';
 import { cleanup, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { NewBuildLine } from '../web/lines';
 import { builtEntry, forgetNewBuild, holdNewBuild, isNewBuild, loadWaitingBuild, lookForNewBuild, runningEntry, unsavedInput, useNewBuild, watchChoices } from '../web/new-build';
+import { pageRuns } from './dom';
 
 const realFetch = globalThis.fetch;
 
@@ -10,7 +11,7 @@ afterEach(() => {
   forgetNewBuild();
   globalThis.fetch = realFetch;
   document.body.innerHTML = '';
-  document.head.innerHTML = '';
+  pageRuns(null);
 });
 
 test('the built entry is the module script under /assets an index page names', () => {
@@ -20,9 +21,9 @@ test('the built entry is the module script under /assets an index page names', (
 });
 
 test('the running entry is read from the page itself', () => {
-  document.head.innerHTML = '<script type="module" src="/assets/index-Ab12.js"></script>';
+  pageRuns('/assets/index-Ab12.js');
   expect(runningEntry()).toBe('/assets/index-Ab12.js');
-  document.head.innerHTML = '<script type="module" src="/src/main.tsx"></script>';
+  pageRuns('/src/main.tsx');
   expect(runningEntry()).toBeNull();
 });
 
@@ -63,7 +64,7 @@ test('a choice the person changed holds back the reload, and one only shown does
 });
 
 test('a pull to refresh looks for a newer build at once, without the minute between looks', async () => {
-  document.head.innerHTML = '<script type="module" src="/assets/index-a.js"></script>';
+  pageRuns('/assets/index-a.js');
   const looked = mock(async () => new Response('<script type="module" src="/assets/index-b.js"></script>'));
   globalThis.fetch = looked as unknown as typeof fetch;
   const { result } = renderHook(() => useNewBuild());
@@ -76,7 +77,7 @@ test('a pull to refresh looks for a newer build at once, without the minute betw
 });
 
 test('a hidden page with a newer build reloads by itself, but never over typed text', async () => {
-  document.head.innerHTML = '<script type="module" src="/assets/index-a.js"></script>';
+  pageRuns('/assets/index-a.js');
   globalThis.fetch = mock(async () => new Response('<script type="module" src="/assets/index-b.js"></script>')) as unknown as typeof fetch;
   const reload = mock(() => {});
   Object.defineProperty(window.location, 'reload', { value: reload, configurable: true });
@@ -100,7 +101,7 @@ test('a hidden page with a newer build reloads by itself, but never over typed t
 });
 
 test('an app whose view a reload would lose turns the reload by itself off, and keeps the line', async () => {
-  document.head.innerHTML = '<script type="module" src="/assets/index-a.js"></script>';
+  pageRuns('/assets/index-a.js');
   globalThis.fetch = mock(async () => new Response('<script type="module" src="/assets/index-b.js"></script>')) as unknown as typeof fetch;
   const reload = mock(() => {});
   Object.defineProperty(window.location, 'reload', { value: reload, configurable: true });
@@ -123,7 +124,7 @@ test('an app whose view a reload would lose turns the reload by itself off, and 
 
 /** A page on build a whose server now serves build b, with the page's reload counted, for `body` to run in. */
 async function withNewerBuildServed(body: (reload: ReturnType<typeof mock>) => Promise<void>) {
-  document.head.innerHTML = '<script type="module" src="/assets/index-a.js"></script>';
+  pageRuns('/assets/index-a.js');
   globalThis.fetch = mock(async () => new Response('<script type="module" src="/assets/index-b.js"></script>')) as unknown as typeof fetch;
   const reload = mock(() => {});
   Object.defineProperty(window.location, 'reload', { value: reload, configurable: true });
@@ -155,7 +156,7 @@ test('a move to another screen loads a newer build once one is found, even over 
 
 test('a page from the dev server never finds a newer build, so a move never loads', async () => {
   await withNewerBuildServed(async (reload) => {
-    document.head.innerHTML = '<script type="module" src="/src/main.tsx"></script>';
+    pageRuns('/src/main.tsx');
     renderHook(() => useNewBuild());
     lookForNewBuild();
     await Promise.resolve();

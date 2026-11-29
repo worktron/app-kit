@@ -241,6 +241,23 @@ test('an iPhone app on MUI keeps its fields from zooming with the kit; a web app
   expect(await verdict(ZOOM, { 'src/theme.ts': "import { createTheme } from '@mui/material/styles';\n" })).toBe('not asked');
 });
 
+test("an app on the kit's theme with the Text size row has the Appearance row; one with its own dark mark, or its own theme, is not asked", async () => {
+  const APPEARANCE = 'an Appearance row beside Text size';
+  const theme = "import { lookTheme } from 'app-kit/web';\nexport const theme = lookTheme({ name: 'plain' });\n";
+  const rows = (also: string) => `import { TextSizeSetting${also} } from 'app-kit/web';\nexport const Display = () => <List>${also ? '<AppearanceSetting />' : ''}<TextSizeSetting /></List>;\n`;
+  expect(await verdict(APPEARANCE, { 'client/src/theme.ts': theme, 'client/src/Settings.tsx': rows(', AppearanceSetting') })).toBe('has');
+  expect(await verdict(APPEARANCE, { 'client/src/theme.ts': theme, 'client/src/Settings.tsx': rows('') })).toBe('lacks');
+  // A switch of the app's own that calls MUI's setMode for something else, as Lifeform's Enjoy and Learn do, is not the row.
+  expect(await verdict(APPEARANCE, { 'client/src/theme.ts': theme, 'client/src/Settings.tsx': rows(''), 'client/src/Mode.tsx': "const { setMode } = useLearnMode();\nsetMode('learn');\n" })).toBe('lacks');
+  // Its own dark mark, as Checkpoint keys its own times of day to, draws dark its own way.
+  const ownMark = "import { lookTheme } from 'app-kit/web';\nexport const theme = lookTheme({ name: 'plain' }, { cssVariables: { colorSchemeSelector: '[data-scheme=\"%s\"]' } });\n";
+  expect(await verdict(APPEARANCE, { 'client/src/theme.ts': ownMark, 'client/src/Settings.tsx': rows('') })).toBe('not asked');
+  // A theme of its own, dark only, as metamax's is, and the kit's Text size row.
+  expect(await verdict(APPEARANCE, { 'client/src/theme.ts': "export const theme = createTheme({ palette: { mode: 'dark' } });\n", 'client/src/Settings.tsx': rows('') })).toBe('not asked');
+  // The row's name only in a test is not the row.
+  expect(await verdict(APPEARANCE, { 'client/src/theme.ts': theme, 'client/src/Settings.tsx': rows(''), 'client/src/Settings.test.tsx': "import { AppearanceSetting } from 'app-kit/web';\n" })).toBe('lacks');
+});
+
 test("an app with the kit's new-deploy line that moves between screens in place loads a waiting build at a move; one whose every move loads a page is not asked", async () => {
   const MOVE = 'a waiting new build loaded at a move to another screen';
   const line = { 'src/Bar.tsx': "import { UpdateLine } from 'app-kit/tauri/window';\nexport const Bar = () => <UpdateLine appName=\"Atlas\" scheme=\"com.example.atlas\" />;\n" };

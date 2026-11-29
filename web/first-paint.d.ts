@@ -16,8 +16,10 @@ export interface FirstPaintOptions {
   schemes: Record<string, FirstPaintScheme>;
   /**
    * A JavaScript expression, run in the head before the first paint, that names the scheme, as
-   * `"new Date().getHours() >= 20 ? 'night' : 'day'"`. Without it the page follows the system's light or dark setting,
-   * and follows it again when it changes. A name it does not know, or an expression that throws, takes the first scheme.
+   * `"new Date().getHours() >= 20 ? 'night' : 'day'"`. Without it the page takes the mode chosen on this device
+   * (`MODE_STORAGE_KEY`, which AppearanceSetting sets through MUI), else the system's light or dark setting, and
+   * follows the system again when it changes. A name it does not know, or an expression that throws, takes the first
+   * scheme.
    */
   choose?: string;
   /**
@@ -65,9 +67,16 @@ export interface HtmlContext {
   bundle?: BuiltFiles;
 }
 
+/** The attribute on `<html>` naming the scheme drawn, which the script sets and the kit's MUI themes key dark to. */
+export const SCHEME_ATTRIBUTE: 'data-scheme';
+
+/** Where MUI's provider keeps the mode chosen on this device, its default key: 'light', 'dark' or 'system'. */
+export const MODE_STORAGE_KEY: 'mui-mode';
+
 /**
  * A Vite plugin that puts, at the end of index.html's head, a style painting the page in the variables and a script
  * setting them, `color-scheme`, `data-scheme` on the root and every theme-color tag, before the first paint, and
+ * again whenever the app's own code sets another scheme there, as MUI's provider does when a mode is chosen, and
  * `data-signed-in-before` on the root when this browser was signed in last time. With
  * `font`, in a build, it also puts the preload of the font's built file at the start of the head and the first frame's
  * face beside the style.

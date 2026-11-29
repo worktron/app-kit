@@ -8,9 +8,29 @@
 
 import { HELD_FOR_SIGN_IN_KEY, SIGNED_IN_BEFORE, SIGNED_IN_KEY } from './sign-in/names.js';
 
+/**
+ * The attribute on <html> naming the scheme drawn: the script sets it before the first paint, and the kit's MUI themes
+ * key their dark colors to it, so MUI's provider sets it too, from the mode it holds.
+ */
+export const SCHEME_ATTRIBUTE = 'data-scheme';
+
+/**
+ * Where MUI's provider keeps the mode chosen on this device, 'light', 'dark' or 'system', in the browser's own storage:
+ * its default key (`@mui/material/InitColorSchemeScript`'s `defaultConfig.modeStorageKey`), which AppearanceSetting
+ * writes through MUI and the script reads before the first paint.
+ */
+export const MODE_STORAGE_KEY = 'mui-mode';
+
 const VARIABLE = /^--[A-Za-z0-9_-]+$/;
 const DEFAULT_VARIABLES = { background: '--page-background', color: '--page-color' };
-const FOLLOWS_SYSTEM = "window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'";
+// A mode chosen on this device first; anything else, blocked storage included, follows the system.
+const FOLLOWS_CHOICE = [
+  '(function () {',
+  `    var chosen; try { chosen = window.localStorage.getItem(${JSON.stringify(MODE_STORAGE_KEY)}); } catch (e) {}`,
+  "    if (chosen === 'light' || chosen === 'dark') return chosen;",
+  "    return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';",
+  '  })()',
+].join('\n');
 
 /** @param {import('./first-paint').FirstPaintOptions} options */
 function settled(options) {
@@ -42,16 +62,17 @@ export function firstPaintScript(options) {
     '  var root = document.documentElement;',
     '  function pick() {',
     '    var name;',
-    `    try { name = ${choose ?? FOLLOWS_SYSTEM}; } catch (e) {}`,
+    `    try { name = ${choose ?? FOLLOWS_CHOICE}; } catch (e) {}`,
     '    return Object.prototype.hasOwnProperty.call(schemes, name) ? name : Object.keys(schemes)[0];',
     '  }',
-    '  function paint() {',
-    '    var name = pick();',
+    '  var painted;',
+    '  function paint(name) {',
     '    var scheme = schemes[name];',
+    '    painted = name;',
     `    root.style.setProperty(${JSON.stringify(variables.background)}, scheme.background);`,
     `    root.style.setProperty(${JSON.stringify(variables.color)}, scheme.color);`,
     "    root.style.colorScheme = scheme.dark ? 'dark' : 'light';",
-    '    root.dataset.scheme = name;',
+    `    if (root.getAttribute(${JSON.stringify(SCHEME_ATTRIBUTE)}) !== name) root.setAttribute(${JSON.stringify(SCHEME_ATTRIBUTE)}, name);`,
     // Every theme-color tag, since the browser takes the first whose media matches; one is made when the page has none.
     '    var tags = document.querySelectorAll(\'meta[name="theme-color"]\');',
     '    if (tags.length === 0) {',
@@ -62,7 +83,11 @@ export function firstPaintScript(options) {
     '    }',
     "    for (var i = 0; i < tags.length; i++) tags[i].setAttribute('content', scheme.background);",
     '  }',
-    '  paint();',
+    '  paint(pick());',
+    // A scheme set on the root by the app's own code, as MUI's provider sets it when a mode is chosen, takes the page's
+    // edge, the browser's own controls and the phone's bar with it. Only a name the script knows that it did not paint,
+    // so its own mark never paints again.
+    `  if (window.MutationObserver) new MutationObserver(function () { var name = root.getAttribute(${JSON.stringify(SCHEME_ATTRIBUTE)}); if (name !== painted && Object.prototype.hasOwnProperty.call(schemes, name)) paint(name); }).observe(root, { attributes: true, attributeFilter: [${JSON.stringify(SCHEME_ATTRIBUTE)}] });`,
     // Before the first paint, as the head runs before the body. Blocked storage, as in some private windows, leaves no mark.
     // A window loading again in the middle of a sign-in, for the provider's renewal, keeps the signed-out page's picture.
     // Each store read on its own, as the gate reads them, so one blocked leaves the other's answer standing.
@@ -71,7 +96,7 @@ export function firstPaintScript(options) {
     `  try { if (!held && window.localStorage.getItem(${JSON.stringify(SIGNED_IN_KEY)}) === '1') root.setAttribute(${JSON.stringify(SIGNED_IN_BEFORE)}, ''); } catch (e) {}`,
     choose
       ? ''
-      : "  if (window.matchMedia) window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', paint);",
+      : "  if (window.matchMedia) window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function () { paint(pick()); });",
     '})();',
   ]
     .filter(Boolean)

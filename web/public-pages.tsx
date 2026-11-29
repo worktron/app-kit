@@ -7,13 +7,16 @@
  *
  * The page keeps everything in the index page's head but the app's code: its stylesheets, so the fonts are the app's,
  * and its small inline scripts, such as the first frame's colors. Emotion, which MUI styles through, writes each
- * component's styles beside it when no page is there to put them in, and a theme with both color schemes writes both,
- * so light and dark follow the browser's setting with no script. One script is added, textSizeScript, so the text
+ * component's styles beside it when no page is there to put them in, and a theme with both color schemes writes both.
+ * The kit's themes draw dark under the page's scheme mark, which the first frame's script sets from the mode chosen on
+ * this device or the device's own; for a reader that runs no script the page gets a copy of the dark colors under the
+ * device's dark setting, which applies only while no mark is set. One script is added, textSizeScript, so the text
  * keeps the size the person chose.
  */
 import { join, relative } from 'node:path';
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { SCHEME_ATTRIBUTE } from './first-paint.js';
 import { PUBLIC_PAGES_LIST } from './server';
 import { textSizeScript } from './text-size';
 import { titleWith } from './title';
@@ -73,7 +76,7 @@ export async function writePublicPages(options: PublicPagesOptions): Promise<str
   for (const { address, title, page } of pages) {
     const markup = renderToStaticMarkup(wrap(page));
     if (!words(markup)) throw new Error(`app-kit public pages: ${address} renders no words.`);
-    const html = finished(index, { markup, title: titleWith(title, appName), preloads, head, root });
+    const html = finished(index, { markup, title: titleWith(title, appName), preloads, head: head + darkWithoutScript(markup), root });
     const file = join(folder, `${address.slice(1)}.html`);
     await Bun.write(file, html);
     written.push(file);
@@ -88,6 +91,19 @@ function words(markup: string): string {
     .replace(/<style[^>]*>[\s\S]*?<\/style>/g, '')
     .replace(/<[^>]+>/g, '')
     .trim();
+}
+
+/** A theme's dark rule as Emotion writes it into the markup: the variables under the page's dark mark. */
+const DARK_RULE = new RegExp(`\\[${SCHEME_ATTRIBUTE}="dark"\\]\\{([^{}]*)\\}`, 'g');
+
+/**
+ * The dark variables again, under the device's dark setting while the page has no scheme mark, so a reader that runs
+ * no script, as a store's link check does, still sees the page dark on a dark device; or nothing, for a theme with no
+ * dark rule under the mark.
+ */
+function darkWithoutScript(markup: string): string {
+  const rules = [...markup.matchAll(DARK_RULE)].map((match) => match[1]);
+  return rules.length ? `<style>@media (prefers-color-scheme: dark) { :root:not([${SCHEME_ATTRIBUTE}]) { ${rules.join('')} } }</style>` : '';
 }
 
 /** The address a built font file is read at, from the name the app's stylesheet takes it under. */

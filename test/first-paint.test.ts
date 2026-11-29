@@ -2,7 +2,7 @@ import { afterAll, afterEach, expect, test } from 'bun:test';
 import { cpSync, mkdirSync, mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { firstFrameFont, firstPaint, firstPaintScript, firstPaintStyle, type BuiltFiles, type FirstPaintOptions } from '../web/first-paint';
+import { firstFrameFont, firstPaint, firstPaintScript, firstPaintStyle, MODE_STORAGE_KEY, SCHEME_ATTRIBUTE, type BuiltFiles, type FirstPaintOptions } from '../web/first-paint';
 import { heldForSignIn, holdForSignIn, lastSignedIn, rememberSignedIn } from '../web/sign-in/remembered';
 
 const SCHEMES = {
@@ -55,6 +55,54 @@ test('follows the system again when it changes while the page is open', () => {
   change(true);
   expect(document.documentElement.dataset.scheme).toBe('dark');
   expect(document.querySelector('meta[name="theme-color"]')?.getAttribute('content')).toBe('#14110f');
+});
+
+test("a mode chosen on this device wins over the system's, and anything else follows the system", () => {
+  const change = systemIsDark(false);
+  window.localStorage.setItem(MODE_STORAGE_KEY, 'dark');
+  expect(run({ schemes: SCHEMES })).toMatchObject({ scheme: 'dark', background: '#14110f', colorScheme: 'dark', bars: ['#14110f'] });
+  // The system changing leaves a chosen mode as it is.
+  change(true);
+  change(false);
+  expect(document.documentElement.dataset.scheme).toBe('dark');
+  window.localStorage.setItem(MODE_STORAGE_KEY, 'light');
+  systemIsDark(true);
+  expect(run({ schemes: SCHEMES }).scheme).toBe('light');
+  for (const stored of ['system', 'sepia', '']) {
+    window.localStorage.setItem(MODE_STORAGE_KEY, stored);
+    expect([stored, run({ schemes: SCHEMES }).scheme]).toEqual([stored, 'dark']);
+  }
+});
+
+test("an app's own chooser is not overruled by a stored mode", () => {
+  systemIsDark(false);
+  window.localStorage.setItem(MODE_STORAGE_KEY, 'dark');
+  expect(run({ schemes: { day: SCHEMES.light, night: SCHEMES.dark }, choose: "'day'" }).scheme).toBe('day');
+});
+
+test("a scheme the app's code sets on the page later takes the page's edge, controls and bar with it, once, and an unknown one is left alone", async () => {
+  systemIsDark(false);
+  run({ schemes: SCHEMES });
+  const root = document.documentElement;
+  const writes: string[] = [];
+  const watch = new MutationObserver((records) => writes.push(...records.map(() => root.getAttribute(SCHEME_ATTRIBUTE) ?? '')));
+  watch.observe(root, { attributes: true, attributeFilter: [SCHEME_ATTRIBUTE] });
+  // As MUI's provider does when Dark is chosen.
+  root.setAttribute(SCHEME_ATTRIBUTE, 'dark');
+  // A task after the change, by which every observer's reply to it has run.
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
+  await settled();
+  expect({ background: root.style.getPropertyValue('--page-background'), colorScheme: root.style.colorScheme, bar: document.querySelector('meta[name="theme-color"]')?.getAttribute('content') }).toEqual({
+    background: '#14110f',
+    colorScheme: 'dark',
+    bar: '#14110f',
+  });
+  // Only the app's own write: the repaint never wrote the mark back.
+  expect(writes).toEqual(['dark']);
+  root.setAttribute(SCHEME_ATTRIBUTE, 'sepia');
+  await settled();
+  expect(root.style.getPropertyValue('--page-background')).toBe('#14110f');
+  watch.disconnect();
 });
 
 test("an app's own chooser picks by its own rule, and a name it does not know, or a throw, takes the first scheme", () => {

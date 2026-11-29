@@ -31,6 +31,7 @@ function app(changes: App['changes'], overrides: Partial<App> = {}): App {
     tickets: [],
     lacks: [],
     unknown: [],
+    pixelFontSizes: { count: 0, most: null },
     fetched: 'not fetched',
     ...overrides,
   };

@@ -239,6 +239,15 @@ test("on a phone a button naming a long account wraps inside the screen, and a s
 test.describe('on a touch screen', () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 375, height: 812 } });
 
+  test('the Appearance menu takes a tap 44 pixels tall too, and a tap below its words opens it', async ({ page }) => {
+    await page.goto('/look.html');
+    const words = page.getByRole('combobox', { name: 'Appearance' });
+    const padded = (await words.boundingBox())!;
+    expect(padded.height).toBeGreaterThanOrEqual(44);
+    await page.touchscreen.tap(padded.x + padded.width / 2, padded.y + padded.height - 3);
+    await expect(page.getByRole('option', { name: 'Dark' })).toBeVisible();
+  });
+
   test('the Text size menu takes a tap 44 pixels tall, 20 pixels below its words, and its box ends there', async ({ page }) => {
     await page.goto('/look.html');
     // The words' own box, without the padding a touch screen adds, measured as a mouse page draws it.
@@ -255,14 +264,19 @@ test.describe('on a touch screen', () => {
     // A closed menu fades out, hidden from the accessibility tree but still taking taps until it is gone: a tap then
     // picks the size under it, and the page grows.
     await expect(page.getByRole('listbox', { includeHidden: true })).toHaveCount(0);
-    // The target's top pixel is the menu's, and the one past it is not.
+    // The target's top and bottom pixels are the menu's, and the ones past them are not. Below, since the row above,
+    // Appearance, takes a tap of its own there.
     const x = box.x + box.width / 2;
+    const bottom = padded.y + padded.height - 1;
     const menuAt = (y: number) => words.evaluate((menu, point) => menu.contains(document.elementFromPoint(point.x, point.y)), { x, y });
     expect(await menuAt(padded.y)).toBe(true);
     expect(await menuAt(padded.y - 1)).toBe(false);
+    expect(await menuAt(bottom)).toBe(true);
+    expect(await menuAt(bottom + 1)).toBe(false);
     // Chrome moves a tap a few pixels off a control onto it, as a phone does: measured, 7 pixels past the target still
-    // opens the menu and 13 do not. A tap 13 pixels past it opens nothing and changes nothing.
-    await page.touchscreen.tap(x, padded.y - 13);
+    // opens the menu and 13 do not. A tap 13 pixels past it, below, where the next section's label is, opens nothing and
+    // changes nothing.
+    await page.touchscreen.tap(x, bottom + 13);
     await expect(words).toHaveAttribute('aria-expanded', 'false');
     expect(await words.boundingBox(), 'the menu where it was, at the size it was').toEqual(padded);
   });

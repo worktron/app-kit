@@ -17,7 +17,7 @@
 import { existsSync, readdirSync, realpathSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { URGENCIES, type Urgency } from './land.ts'
-import { appleServers, featuresOf, landedAt, type AppleLookup } from './kit-features.ts'
+import { appleServers, featuresOf, landedAt, pixelFontSizes, type AppleLookup } from './kit-features.ts'
 
 export type Ticket = { id: string; title: string }
 export type Change = { version: string; urgency: Urgency | null; lines: string[] }
@@ -40,6 +40,8 @@ export type App = {
   lacks: string[]
   /** The features whose answer could not be read, each with why: never read as lacking or as had. */
   unknown: string[]
+  /** How many font sizes it sets in pixels, which never follow Text size, and the file with the most (scripts/kit-features.ts). */
+  pixelFontSizes: { count: number; most: string | null }
   /** When its origin was last fetched, or why it could not be. */
   fetched: string
 }
@@ -156,6 +158,7 @@ export async function readApp(dir: string, kitTags: Map<string, string>, changes
   const oldest = oldestOf(installs)
   const backlog = files.includes('.claude/plans/backlog.md') ? show('.claude/plans/backlog.md') : ''
   const pending = changesSince(changes, oldest)
+  const landed = landedAt(dir, ref)
   const levels = pending.flatMap((change) => (change.urgency ? [URGENCIES.indexOf(change.urgency)] : []))
   return {
     project: projectOf(dir),
@@ -164,7 +167,8 @@ export async function readApp(dir: string, kitTags: Map<string, string>, changes
     changes: pending,
     urgency: levels.length ? URGENCIES[Math.max(...levels)] : null,
     tickets: kitTickets(backlog),
-    ...(await featuresOf(landedAt(dir, ref), apple)),
+    ...(await featuresOf(landed, apple)),
+    pixelFontSizes: pixelFontSizes(landed),
     fetched,
   }
 }

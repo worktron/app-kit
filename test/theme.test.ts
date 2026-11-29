@@ -4,6 +4,7 @@ import { expect, test } from 'bun:test';
 import { colorsOf, CONSOLE, DEFAULT_ACCENT, FONTS, plainColors, type Role } from '../look';
 import { fieldsNeverZoom, FIELD_FONT_SIZE } from '../web/fields';
 import type { SxProps, Theme } from '@mui/material/styles';
+import { SCHEME_ATTRIBUTE } from '../web/first-paint';
 import { bookTitle, colorVariables, lookTheme, readingText } from '../web/theme';
 
 test('the plain theme computes its palette from the tokens, light and dark, with the accent as primary', () => {
@@ -114,7 +115,7 @@ for (const look of [{ name: 'plain' }, { name: 'console' }] as const) {
   test(`every role variable is one the ${look.name} theme writes, with the look's value in light and in dark`, () => {
     const theme = lookTheme(look);
     const { light, dark } = colorsOf(look);
-    // MUI writes each scheme's variables into a rule of their own, dark's inside its media query.
+    // MUI writes each scheme's variables into a rule of their own, dark's under the page's dark mark.
     type Rules = { [selector: string]: Rules | string };
     const rules = (block: Rules): Record<string, string>[] => {
       const nested = Object.values(block).filter((value): value is Rules => typeof value === 'object');
@@ -131,3 +132,23 @@ for (const look of [{ name: 'plain' }, { name: 'console' }] as const) {
     }
   });
 }
+
+/** The selectors MUI writes a theme's variables under, for the scheme whose page background is the one given. */
+const darkAndLight = (theme: ReturnType<typeof lookTheme>) => {
+  const sheets = theme.generateStyleSheets() as Record<string, Record<string, string>>[];
+  return (background: string) => sheets.flatMap((sheet) => Object.entries(sheet)).filter(([, vars]) => vars['--mui-palette-background-default'] === background).map(([selector]) => selector);
+};
+
+for (const look of [{ name: 'plain' }, { name: 'console' }] as const) {
+  test(`the ${look.name} theme draws dark by the page's scheme mark, which a chosen mode sets, and light where there is none`, () => {
+    const holding = darkAndLight(lookTheme(look));
+    const { light, dark } = colorsOf(look);
+    expect(holding(dark.bg)).toEqual([`[${SCHEME_ATTRIBUTE}="dark"]`]);
+    expect(holding(light.bg)).toEqual([`:root, [${SCHEME_ATTRIBUTE}="light"]`]);
+  });
+}
+
+test("an app's own scheme selector still wins over the kit's", () => {
+  const holding = darkAndLight(lookTheme({ name: 'plain' }, { cssVariables: { colorSchemeSelector: '[data-part="%s"]' } }));
+  expect(holding(plainColors().dark.bg)).toEqual(['[data-part="dark"]']);
+});

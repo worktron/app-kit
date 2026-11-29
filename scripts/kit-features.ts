@@ -360,6 +360,18 @@ const FIELDS_NEVER_ZOOM: Feature = {
   present: async (app) => has(ships(app, '(fieldsNeverZoom|FIELD_FONT_SIZE)')),
 }
 
+// An app on the kit's theme that shows the Text size row: the Appearance row beside it lets someone keep the app light or
+// dark on this device, whatever the device is set to. An app that keys its own dark colors to a mark of its own
+// (colorSchemeSelector), as Checkpoint does, draws the kit's dark another way and is not asked, nor is one with a theme
+// of its own; the row itself is the only sign, since an app's own setMode may switch something else.
+const APPEARANCE: Feature = {
+  feature: 'an Appearance row beside Text size',
+  readme: 'Appearance',
+  names: ['AppearanceSetting', 'TextSizeSetting', 'lookTheme', 'colorSchemeSelector'],
+  appliesTo: (app) => ships(app, 'TextSizeSetting') && ships(app, 'lookTheme\\(') && !ships(app, 'colorSchemeSelector'),
+  present: async (app) => has(ships(app, 'AppearanceSetting')),
+}
+
 // An app drawing the kit's new-deploy line that also moves between its screens in place: once a newer build is found,
 // its navigate loads it at a move the person chose, since a page whose screens always hold text never reloads by
 // itself. An app whose every move is a page load (plain links, MUI's Link) already gets the newest page and is not asked.
@@ -614,6 +626,7 @@ export const FEATURES: Feature[] = [
   GOOGLE_ANSWERS,
   ASK_MODEL,
   FIELDS_NEVER_ZOOM,
+  APPEARANCE,
   LOAD_AT_A_MOVE,
   PUBLIC_PAGES,
   START_PAGE,
@@ -786,6 +799,42 @@ export const appleServers: AppleLookup = async (host) => {
 }
 
 /** The features an app should have and lacks, and those whose answer could not be read, each with why. */
+/**
+ * How many font sizes an app's shipped code and styles set in pixels, which stay the same size when someone picks a
+ * larger Text size, and the file with the most, for the apps report's page (README, "Text size", says how to move
+ * them). A search, not a compiler: it counts `fontSize: 13`, `fontSize: '13px'`, `font-size: 13px`, `fontSize={13}`
+ * and a `font:` shorthand in pixels, and leaves out zero, rem, a size in a variable, and a `fontSize` straight inside a
+ * `typography: {` block, a MUI theme's base size, which MUI turns into rem. Built files are left out with the tests.
+ */
+export function pixelFontSizes(app: Landed): { count: number; most: string | null } {
+  const shipped = pathspecMatcher([...SHIPPED, ':(glob)**/*.css', ':(exclude,glob)**/dist/**', ':(exclude,glob)**/build/**'])
+  let count = 0
+  let most: { file: string; count: number } | null = null
+  for (const file of app.tracked.filter(shipped)) {
+    const text = app.show(file)
+    let here = 0
+    for (const [form, pattern] of PIXEL_FONT_SIZES) {
+      for (const match of text.matchAll(pattern)) {
+        if (Number(match.slice(1).find((group) => group !== undefined && /^\d*\.?\d+$/.test(group))) === 0) continue
+        if (form === 'property' && /typography\s*:\s*\{[^}]*$/.test(text.slice(Math.max(0, match.index - 200), match.index))) continue
+        here++
+      }
+    }
+    count += here
+    if (here && (!most || here > most.count)) most = { file, count: here }
+  }
+  return { count, most: most?.file ?? null }
+}
+
+/** Each form of a font size in pixels, its number the first group that is one. */
+const PIXEL_FONT_SIZES: [string, RegExp][] = [
+  // fontSize: 13, fontSize: '13px': a bare number is pixels to MUI and to React's style.
+  ['property', /\bfontSize\s*:\s*(?:(\d*\.?\d+)|(['"`])(\d*\.?\d+)px\2)\s*(?=[,}\n;)])/g],
+  ['css', /\bfont-size\s*:\s*(\d*\.?\d+)px\b/g],
+  ['attribute', /\bfontSize=(?:\{\s*(\d*\.?\d+)\s*\}|["'](\d*\.?\d+)(?:px)?["'])/g],
+  ['shorthand', /\bfont\s*:\s*['"`]?[^;'"`\n{}]*?\b(\d*\.?\d+)px/g],
+]
+
 export async function featuresOf(app: Landed, apple: AppleLookup): Promise<{ lacks: string[]; unknown: string[] }> {
   const lacks: string[] = []
   const unknown: string[] = []

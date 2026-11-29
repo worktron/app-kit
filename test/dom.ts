@@ -38,3 +38,14 @@ export async function withoutPage(): Promise<() => void> {
   await GlobalRegistrator.unregister();
   return registerPage;
 }
+
+/**
+ * Makes the page run the built entry `src`, as its index page names it, in place of any entry set before, or none.
+ * Only module scripts are touched: emptying the head would also remove Emotion's style tags, which its cache still
+ * remembers, and the next file to mount a theme with CSS variables then throws, inserting its page-wide styles before a
+ * tag no longer there.
+ */
+export function pageRuns(src: string | null) {
+  for (const script of document.head.querySelectorAll('script[type="module"]')) script.remove();
+  if (src) document.head.insertAdjacentHTML('beforeend', `<script type="module" src="${src}"></script>`);
+}
