@@ -255,6 +255,52 @@ test('an alert carries when it was sent and the tags it covers; a badge alone ca
   expect(applePayload({ badge: 2 }, NOW)).toBe('{"aps":{"badge":2}}');
 });
 
+test('an alert’s buttons are Apple’s category, and where a press answers sits beside the address', () => {
+  const answer = { path: '/api/notification-answers', body: { routine: 7, occurrence: '2026-11-29T07:00', code: 'c0de' } };
+  expect(applePayload({ title: 'Meditate is due', body: 'b', url: '/routines/7', tag: 'routine-7', buttons: 'routine', answer }, NOW)).toBe(
+    `{"aps":{"alert":{"title":"Meditate is due","body":"b"},"sound":"default","category":"routine"},"url":"/routines/7","sent":${NOW},"answer":${JSON.stringify(answer)}}`,
+  );
+  expect(JSON.parse(applePayload({ title: 't', body: 'b', quiet: true, buttons: 'routine', answer })).aps).toEqual({
+    alert: { title: 't', body: 'b' },
+    'interruption-level': 'passive',
+    category: 'routine',
+  });
+  expect(JSON.parse(applePayload({ title: 't', body: 'b', timeSensitive: true, buttons: 'routine' })).aps.category).toBe('routine');
+});
+
+test('an alert with buttons and no answer, or neither, writes no answer and no category it was not given', () => {
+  const buttonsOnly = JSON.parse(applePayload({ title: 't', body: 'b', buttons: 'routine' }));
+  expect(buttonsOnly.aps.category).toBe('routine');
+  expect(buttonsOnly.answer).toBeUndefined();
+  const plain = JSON.parse(applePayload({ title: 't', body: 'b' }));
+  expect(plain.aps.category).toBeUndefined();
+  expect(plain.answer).toBeUndefined();
+});
+
+test('buttons and an answer belong to an alert: never on a badge alone or a keep list', () => {
+  // @ts-expect-error a badge alone shows nothing to press
+  applePayload({ badge: 1, buttons: 'routine' });
+  // @ts-expect-error a badge alone shows nothing to press
+  applePayload({ badge: 1, answer: { path: '/a', body: {} } });
+  // @ts-expect-error a keep list shows nothing to press
+  applePayload({ keep: [], buttons: 'routine' });
+  // @ts-expect-error a keep list shows nothing to press
+  applePayload({ keep: [], answer: { path: '/a', body: {} } });
+  // @ts-expect-error an answer names its path
+  applePayload({ title: 't', body: 'b', answer: { body: {} } });
+});
+
+test('an alert with buttons goes as an alert push at priority 10, its answer in the body Apple gets', async () => {
+  const d = deps(async () => ({ status: 200 }));
+  const answer = { path: '/api/notification-answers', body: { routine: 7 } };
+  await sendToApple([{ token: 'phone', environment: 'production' }], { title: 't', body: 'b', tag: 'routine-7', buttons: 'routine', answer }, { topic: 'com.example.app', ttlSeconds: 60 }, d);
+  expect(d.asked[0].headers['apns-push-type']).toBe('alert');
+  expect(d.asked[0].headers['apns-priority']).toBe('10');
+  const body = JSON.parse(d.asked[0].body);
+  expect(body.aps.category).toBe('routine');
+  expect(body.answer).toEqual(answer);
+});
+
 test('a keep list goes as a background push at priority 5, with no collapse id, alert, badge or sound', async () => {
   const d = deps(async () => ({ status: 200 }));
   const result = await sendToApple([{ token: 'phone', environment: 'production' }], { keep: ['thread-1'] }, { topic: 'com.example.app', ttlSeconds: 3600 }, d);

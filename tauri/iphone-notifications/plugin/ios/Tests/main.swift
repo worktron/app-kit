@@ -1,7 +1,9 @@
 import Foundation
 
-// The keep list's removal rules (Sources/HandledNotifications.swift) and its record (Sources/KeepRecord.swift), run on the Mac by scripts/gates.sh with bare swiftc,
-// since the plugin's own package builds only for iOS against Tauri.
+// The keep list's removal rules (Sources/HandledNotifications.swift), its record (Sources/KeepRecord.swift) and what a
+// press of a notification's button sends (Sources/NotificationButtons.swift), run on the Mac by scripts/gates.sh with
+// bare swiftc, since the plugin's own package builds only for iOS against Tauri.
+import UserNotifications
 
 var failures = 0
 func check(_ name: String, _ got: KeepDecision, _ want: KeepDecision) {
@@ -102,5 +104,97 @@ var largest: [KeepRecord] = []
 for at in 1...50 { largest = appendingKeepRecord(largest, KeepRecord(source: "page", state: "in front", sent: 1, keep: 0, outcome: wide), now: Double(at)) }
 let largestSize = encodeKeepRecords(largest).count
 expect("fifty records of 64 long removed ids each fit in a megabyte (\(largestSize) bytes)", largestSize < 1_048_576)
+
+// The notification's buttons and what a press sends.
+func buttonsJson(site: String = "https://app.example.com", debug: Bool = false, categories: String? = nil) -> String {
+    let routine = #"[{"id":"routine","buttons":[{"id":"done","title":"Done","destructive":false},{"id":"not-done","title":"Not done","destructive":true}]}]"#
+    return #"{"site":"\#(site)","debug":\#(debug),"categories":\#(categories ?? routine)}"#
+}
+func buttons(_ json: String) -> NotificationButtons? {
+    if case .success(let buttons) = readNotificationButtons(json) { return buttons }
+    return nil
+}
+func refusal(_ json: String) -> String? {
+    if case .failure(let refused) = readNotificationButtons(json) { return refused.reason }
+    return nil
+}
+
+let shell = buttons(buttonsJson())
+expect("the shell's buttons read as it sent them",
+       shell?.categories == [NotificationCategory(id: "routine", buttons: [
+           NotificationButton(id: "done", title: "Done", destructive: false),
+           NotificationButton(id: "not-done", title: "Not done", destructive: true),
+       ])])
+expect("a site over http is refused in a release build", refusal(buttonsJson(site: "http://app.example.com")) == "the site http://app.example.com is not https")
+expect("a debug build answers a dev server over http", buttons(buttonsJson(site: "http://localhost:5173", debug: true)) != nil)
+expect("a site that is no address is refused", refusal(buttonsJson(site: "checkpoint")) != nil)
+expect("another scheme is refused even in a debug build", refusal(buttonsJson(site: "file:///tmp", debug: true)) != nil)
+expect("a category with no buttons is refused", refusal(buttonsJson(categories: #"[{"id":"routine","buttons":[]}]"#)) == "a category needs an id and at least one button")
+expect("a button with no title is refused",
+       refusal(buttonsJson(categories: #"[{"id":"routine","buttons":[{"id":"done","title":"","destructive":false}]}]"#)) == "a button of routine needs an id and a title")
+expect("buttons that do not parse are refused", refusal("{") == "the buttons did not parse")
+
+let answerPayload: [AnyHashable: Any] = [
+    "aps": ["alert": ["title": "Meditate is due", "body": "b"], "category": "routine"],
+    "url": "/routines/7",
+    "sent": 1_700_000_000_000,
+    "answer": ["path": "/api/notification-answers", "body": ["routine": 7, "occurrence": "2026-11-29T07:00", "code": "c0de", "button": "spoofed"]],
+]
+
+if case .answer(let button, let request) = pressDecision(action: "done", userInfo: answerPayload, buttons: shell) {
+    let sentBody = request.httpBody.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+    expect("a press of Done answers done", button == "done")
+    expect("a press POSTs JSON to the site plus the answer's path, given 20 seconds",
+           request.httpMethod == "POST" && request.url?.absoluteString == "https://app.example.com/api/notification-answers"
+           && request.value(forHTTPHeaderField: "Content-Type") == "application/json" && request.timeoutInterval == 20)
+    expect("a press sends the answer's body with the button pressed, which wins over the body's own: \(sentBody)",
+           sentBody == #"{"button":"done","code":"c0de","occurrence":"2026-11-29T07:00","routine":7}"#)
+} else {
+    failures += 1
+    print("FAIL: a press of Done sends an answer: got \(pressDecision(action: "done", userInfo: answerPayload, buttons: shell))")
+}
+if case .answer(let button, _) = pressDecision(action: "not-done", userInfo: answerPayload, buttons: shell) {
+    expect("a press of Not done answers not-done", button == "not-done")
+} else {
+    failures += 1
+    print("FAIL: a press of Not done sends an answer")
+}
+
+expect("a tap on the notification itself opens its page, as before, buttons or not",
+       pressDecision(action: UNNotificationDefaultActionIdentifier, userInfo: answerPayload, buttons: shell) == .tap
+       && pressDecision(action: UNNotificationDefaultActionIdentifier, userInfo: ["url": "/alerts/3"], buttons: nil) == .tap)
+expect("a notification cleared away sends nothing", pressDecision(action: UNNotificationDismissActionIdentifier, userInfo: answerPayload, buttons: shell) == .dismissed)
+expect("a press on a notification with no answer sends nothing, and says why",
+       pressDecision(action: "done", userInfo: ["aps": ["category": "routine"], "url": "/routines/7"], buttons: shell)
+       == .skip(button: "done", reason: "the notification has no answer"))
+expect("a press when the shell named no buttons sends nothing",
+       pressDecision(action: "done", userInfo: answerPayload, buttons: nil) == .skip(button: "done", reason: "the app names no buttons"))
+expect("a press of a button the app never registered sends nothing",
+       pressDecision(action: "snooze", userInfo: answerPayload, buttons: shell) == .skip(button: "snooze", reason: "not one of the app's buttons"))
+
+func withPath(_ path: Any) -> [AnyHashable: Any] { ["answer": ["path": path, "body": [:] as [String: Any]]] }
+let offSite = PressDecision.skip(button: "done", reason: "the answer's path is not a path on https://app.example.com")
+expect("an answer to another site is refused", pressDecision(action: "done", userInfo: withPath("https://elsewhere.example.com/a"), buttons: shell) == offSite)
+expect("an answer to //host, another site's address, is refused", pressDecision(action: "done", userInfo: withPath("//elsewhere.example.com/a"), buttons: shell) == offSite)
+expect("an answer whose path is not a path is refused", pressDecision(action: "done", userInfo: withPath("api/answers"), buttons: shell) == offSite)
+expect("an answer with no path is refused", pressDecision(action: "done", userInfo: ["answer": ["body": [:] as [String: Any]]], buttons: shell) == offSite)
+expect("an answer whose body is not an object is refused",
+       pressDecision(action: "done", userInfo: ["answer": ["path": "/a", "body": [1, 2]]], buttons: shell)
+       == .skip(button: "done", reason: "the answer's body is not an object"))
+if case .answer(_, let request) = pressDecision(action: "done", userInfo: ["answer": ["path": "/a?from=watch"]], buttons: buttons(buttonsJson(site: "http://localhost:5173", debug: true))) {
+    expect("an answer with no body sends the button alone, to a dev server's port and query in a debug build",
+           request.url?.absoluteString == "http://localhost:5173/a?from=watch" && request.httpBody == Data(#"{"button":"done"}"#.utf8))
+} else {
+    failures += 1
+    print("FAIL: an answer with no body still sends the button")
+}
+
+let press = KeepRecord(at: 9, source: buttonSource, state: "in the background", sent: 8, keep: nil, button: "done", status: 200)
+let pressJson = String(decoding: encodeKeepRecords([press]), as: UTF8.self)
+expect("a press is recorded with its button and the site's status: \(pressJson)",
+       pressJson == #"[{"at":9,"button":"done","delivered":0,"kept":{"notFromPush":0,"onList":0,"sentAfter":0},"left":0,"removed":[],"sent":8,"source":"button","state":"in the background","status":200}]"#)
+let failed = KeepRecord(at: 10, source: buttonSource, state: "in the background", sent: 8, keep: nil, button: "not-done", error: "no answer in 20 seconds")
+expect("a press that never reached the site is recorded with why", decodeKeepRecords(encodeKeepRecords([failed])) == [failed]
+       && String(decoding: encodeKeepRecords([failed]), as: UTF8.self).contains(#""error":"no answer in 20 seconds""#))
 
 exit(failures == 0 ? 0 : 1)

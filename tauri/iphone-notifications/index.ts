@@ -5,13 +5,27 @@
  * when it starts (a tap that launched the app), each time it comes back in front (a tap with the app in the background),
  * and when the plugin's event says a tap came in (a tap on a banner with the app in front). Only a page on the app's
  * own site opens. `keepIphoneNotifications` removes the delivered notifications handled elsewhere, and the plugin keeps a
- * record of each removal, which `readIphoneKeepRecord` reads and `clearIphoneKeepRecord` clears. Anywhere but an iPhone
- * app none of this runs.
+ * record of each removal and of each press of a notification's button, which `readIphoneKeepRecord` reads and
+ * `clearIphoneKeepRecord` clears. Anywhere but an iPhone app none of this runs.
  */
 import { isIphoneApp } from '../../web/installed-app';
 import { COMMANDS, LOG_PREFIX, PLUGIN, TAPPED_EVENT } from './names';
 
-export { ADDRESS_KEY, COMMANDS, COVERS_KEY, KEEP_KEY, KEEP_RECORD_KEY, KEEP_RECORD_LIMIT, LOG_PREFIX, PLUGIN, SENT_KEY, TAPPED_EVENT } from './names';
+export {
+  ADDRESS_KEY,
+  ANSWER_KEY,
+  ANSWER_SECONDS,
+  BUTTON_SOURCE,
+  COMMANDS,
+  COVERS_KEY,
+  KEEP_KEY,
+  KEEP_RECORD_KEY,
+  KEEP_RECORD_LIMIT,
+  LOG_PREFIX,
+  PLUGIN,
+  SENT_KEY,
+  TAPPED_EVENT,
+} from './names';
 
 /** Which of Apple's push services a device token belongs to. The plugin says: a debug build is development. */
 export type AppleEnvironment = 'development' | 'production';
@@ -137,22 +151,32 @@ export async function keepIphoneNotifications(keep: string[], before: number, op
 }
 
 /**
- * What one keep list did on the phone, as the plugin records it: a silent push's list (`keep list`) or the page's own
- * `keepIphoneNotifications` call (`page`). The plugin keeps the newest 50, and they stay until the page clears them.
+ * What one keep list or one press did on the phone, as the plugin records it: a silent push's list (`keep list`), the
+ * page's own `keepIphoneNotifications` call (`page`), or a press of a notification's button (`button`). The plugin keeps
+ * the newest 50, and they stay until the page clears them.
  */
 export type KeepRecord = {
   /** When the plugin saved it, in milliseconds since 1970 on the phone's clock, always later than the record before. */
   at: number;
-  source: 'keep list' | 'page';
+  source: 'keep list' | 'page' | 'button';
   /** The app's state then. A list iOS held until the app opened reads `coming to the front` or `in front`. */
   state: 'in front' | 'coming to the front' | 'in the background';
   /** When the server sent the list, in milliseconds since 1970 on the server's clock; missing for a push without one. */
   sent?: number;
   /** How many tags the list kept; missing for a push without a list. */
   keep?: number;
-  /** Why nothing was looked at: a push with no keep list, or a list with no send time, which removes nothing. */
-  skipped?: 'no keep list' | 'no send time';
-  /** How many notifications iOS listed as delivered. */
+  /**
+   * Why nothing was looked at: a push with no keep list, or a list with no send time, which removes nothing. For a
+   * press, why nothing was sent, such as `the notification has no answer`.
+   */
+  skipped?: string;
+  /** The id of the button pressed, for a press. */
+  button?: string;
+  /** The HTTP status the site answered a press with. */
+  status?: number;
+  /** Why a press that was sent never got the site's answer: the network's error, or no answer in 20 seconds. */
+  error?: string;
+  /** How many notifications iOS listed as delivered; 0 for a press. */
   delivered: number;
   /** The identifiers of the notifications removed, each a tag cut to 64 bytes or one iOS made. */
   removed: string[];
@@ -163,7 +187,7 @@ export type KeepRecord = {
 };
 
 /**
- * The plugin's records of each keep list, oldest first. They stay on the phone until `clearIphoneKeepRecord` clears
+ * The plugin's records of each keep list and each press of a notification's button, oldest first. They stay on the phone until `clearIphoneKeepRecord` clears
  * them, so a page that sends them somewhere clears only once that worked. Anywhere but an iPhone app, or when the
  * plugin fails, it resolves to none.
  */

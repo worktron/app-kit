@@ -46,10 +46,10 @@ bash swift/mac-app/e2e/swiftc-build.sh
 # builds it. Its tests make no display and record nothing, so they need no Screen Recording permission.
 (cd swift/window-recording && swift build -Xswiftc -warnings-as-errors && swift test -Xswiftc -warnings-as-errors)
 
-# The iPhone notifications plugin's removal rules and its record of each keep list, apart from iOS, built the bare swiftc
-# way and run on the Mac.
+# The iPhone notifications plugin's removal rules, its record of each keep list and each press, and what a press of a
+# notification's button sends, apart from iOS, built the bare swiftc way and run on the Mac.
 rules_test="$(mktemp -d)"
-swiftc -warnings-as-errors tauri/iphone-notifications/plugin/ios/Sources/HandledNotifications.swift tauri/iphone-notifications/plugin/ios/Sources/KeepRecord.swift tauri/iphone-notifications/plugin/ios/Tests/main.swift -o "$rules_test/rules"
+swiftc -warnings-as-errors tauri/iphone-notifications/plugin/ios/Sources/HandledNotifications.swift tauri/iphone-notifications/plugin/ios/Sources/KeepRecord.swift tauri/iphone-notifications/plugin/ios/Sources/NotificationButtons.swift tauri/iphone-notifications/plugin/ios/Tests/main.swift -o "$rules_test/rules"
 "$rules_test/rules"
 rm -rf "$rules_test"
 # The iPhone dictation plugin's rules for settling words and for each start's token, the same way.

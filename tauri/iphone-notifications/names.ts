@@ -34,6 +34,18 @@ export const COVERS_KEY = 'covers';
 /** The key beside `aps` that holds a silent push's list of the tags whose notifications stay. */
 export const KEEP_KEY = 'keep';
 
+/**
+ * The key beside `aps` that holds where a press of one of the notification's buttons sends its answer: `{ path, body }`,
+ * POSTed as `{ ...body, button }` to the site the shell's `Builder::notification_buttons` names plus `path`.
+ */
+export const ANSWER_KEY = 'answer';
+
+/** The record's `source` for a press of one of a notification's buttons, beside `keep list` and `page`. */
+export const BUTTON_SOURCE = 'button';
+
+/** How long a press may take to reach the site, in seconds, before the plugin records it as failed and lets iOS go. */
+export const ANSWER_SECONDS = 20;
+
 /** The key in the app's UserDefaults the plugin saves its record of each keep list under. */
 export const KEEP_RECORD_KEY = 'app-kit.iphone-notifications.keep-record';
 

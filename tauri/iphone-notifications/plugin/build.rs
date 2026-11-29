@@ -4,6 +4,7 @@ fn main() {
     println!("cargo:rerun-if-changed=ios/Sources/IphoneNotificationsPlugin.swift");
     println!("cargo:rerun-if-changed=ios/Sources/HandledNotifications.swift");
     println!("cargo:rerun-if-changed=ios/Sources/KeepRecord.swift");
+    println!("cargo:rerun-if-changed=ios/Sources/NotificationButtons.swift");
     println!("cargo:rerun-if-changed=ios/Package.swift");
 
     tauri_plugin::Builder::new(COMMANDS).ios_path("ios").build();

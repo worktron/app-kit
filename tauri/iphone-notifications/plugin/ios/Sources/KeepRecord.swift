@@ -1,7 +1,8 @@
 import Foundation
 
-// The record of what each keep list did, apart from iOS so `Tests/main.swift` runs it on the Mac with bare swiftc. The
-// plugin saves it on the phone and the page reads it with `keep_record`, since the phone's own log is out of reach.
+// The record of what each keep list and each press of a notification's button did, apart from iOS so `Tests/main.swift`
+// runs it on the Mac with bare swiftc. The plugin saves it on the phone and the page reads it with `keep_record`, since
+// the phone's own log is out of reach.
 
 /// The UserDefaults key the records are saved under (`KEEP_RECORD_KEY` in tauri/iphone-notifications/names.ts).
 let keepRecordKey = "app-kit.iphone-notifications.keep-record"
@@ -36,12 +37,12 @@ struct KeepOutcome: Equatable {
     }
 }
 
-/// One keep list or page keep call, as the page reads it.
+/// One keep list, page keep call or press of a notification's button, as the page reads it.
 struct KeepRecord: Codable, Equatable {
     /// When the record was saved, in milliseconds since 1970 on the phone's clock, and always later than the record
     /// before it, so clearing through a record the page read never clears one saved after the read.
     var at: Double
-    /// `keep list` for a silent push, `page` for the page's own keep call.
+    /// `keep list` for a silent push, `page` for the page's own keep call, `button` for a press of a notification's button.
     let source: String
     /// The app's state then: `in front`, `coming to the front` or `in the background`.
     let state: String
@@ -49,20 +50,31 @@ struct KeepRecord: Codable, Equatable {
     let sent: Double?
     /// How many tags the list kept; none for a push without a list.
     let keep: Int?
-    /// Why nothing was removed without looking, for a push with no list or a list with no send time.
+    /// Why nothing was removed without looking, for a push with no list or a list with no send time; or, for a press, why
+    /// nothing was sent.
     let skipped: String?
+    /// The id of the button pressed; none for a keep list.
+    let button: String?
+    /// The HTTP status the site answered a press with.
+    let status: Int?
+    /// Why a press sent never got the site's answer: the network's error, or no answer in time.
+    let error: String?
     let delivered: Int
     let removed: [String]
     let kept: KeptCounts
     let left: Int
 
-    init(at: Double = 0, source: String, state: String, sent: Double?, keep: Int?, skipped: String? = nil, outcome: KeepOutcome = KeepOutcome()) {
+    init(at: Double = 0, source: String, state: String, sent: Double?, keep: Int?, skipped: String? = nil, outcome: KeepOutcome = KeepOutcome(),
+         button: String? = nil, status: Int? = nil, error: String? = nil) {
         self.at = at
         self.source = source
         self.state = state
         self.sent = sent
         self.keep = keep
         self.skipped = skipped
+        self.button = button
+        self.status = status
+        self.error = error
         delivered = outcome.delivered
         removed = outcome.removed
         kept = outcome.kept

@@ -1724,7 +1724,7 @@ await keepIphoneNotifications(waitingIds, serverTimeOfThisList);
 
 `before` is in milliseconds since 1970 on the server's clock, the time of the server's answer the list comes from, so it compares with the send times the server wrote. It resolves to how many it removed, and anywhere but an iPhone app it does nothing. Each decision logs a line starting `[iphone-notifications]`, such as `[iphone-notifications] keep list: removing thread-4`.
 
-Those lines stay in the phone's own log, which nothing on the Mac reads reliably, so the plugin also keeps a record of each keep list it handles and each `keepIphoneNotifications` call, for the page to send wherever the app keeps its logs:
+Those lines stay in the phone's own log, which nothing on the Mac reads reliably, so the plugin also keeps a record of each keep list it handles, each `keepIphoneNotifications` call and each press of a notification's button (Buttons on a notification, below), for the page to send wherever the app keeps its logs:
 
 ```ts
 import { clearIphoneKeepRecord, readIphoneKeepRecord } from 'app-kit/tauri/iphone-notifications';
@@ -1742,6 +1742,49 @@ The shell's Info.plist needs the background mode, or iOS never hands the app a l
 ```yaml
 UIBackgroundModes: [remote-notification]
 ```
+
+#### Buttons on a notification
+
+A notification can carry buttons, such as Done and a red Not done, that answer the app's server without opening the app. iOS shows them on the lock screen, in Notification Center and on the copy an Apple Watch gets of the iPhone's notifications, with no watch app. A press runs on the iPhone in the background, and the plugin POSTs the answer to the app's site. Tapping the notification itself still opens its page.
+
+The shell names the buttons and the site answers go to, in groups (Apple's categories) a notification picks by id:
+
+```rust
+use tauri_plugin_iphone_notifications::{Builder, NotificationButton, NotificationCategory};
+
+#[cfg(target_os = "ios")]
+let builder = builder.plugin(
+    Builder::new()
+        .notification_buttons(PAGE, vec![NotificationCategory::new("routine", vec![
+            NotificationButton::new("done", "Done"),
+            NotificationButton::new("not-done", "Not done").destructive(),
+        ])])
+        .build(),
+);
+```
+
+`PAGE` is the site the shell loads (the shell's code under A window onto the hosted site); answers go only there. The site is https, or in a debug build http too, so a build with `TAURI_PAGE_ADDRESS` pointing at a dev server answers that server. The plugin registers the buttons with iOS when it starts, before launch finishes, since a press can start the app in the background with no window. A site or a button it refuses registers no buttons at all, and the phone's log says why. A destructive button shows red, and an Apple Watch's double tap (Series 9 and Ultra 2) presses the first button that is not destructive, so put the one meant for a double tap first.
+
+The server sends the group's id as `buttons`, and where a press answers as `answer`:
+
+```ts
+await sendToApple(devices, {
+  title: 'Meditate is due',
+  body,
+  url: '/routines/7',
+  tag: 'routine-7',
+  buttons: 'routine',
+  answer: { path: '/api/notification-answers', body: { routine: 7, occurrence, code } },
+}, options);
+```
+
+`buttons` is written as Apple's `aps.category`, and `answer` beside the address. On a press the plugin POSTs `{ ...answer.body, button: '<the button's id>' }` as JSON to the site plus `answer.path`; `button` replaces any `button` in the body. The request carries no sign-in, since the app may have no window and no page, so `body` carries what the server needs to trust it, such as a code made for this one notification, and the route is open past the server's sign-in gate. The app's write guard (`appServer`) lets it through, as a native request sends no `Origin` or `Sec-Fetch-Site`. A path that is not a path on the site (`https://…`, `//host`, or one without a leading `/`) sends nothing. A notification with buttons and no `answer` shows the buttons, and a press of one sends nothing. TypeScript refuses `buttons` and `answer` on a badge alone or a keep list.
+
+The plugin sends with an ordinary web session under a background task, never a background session, which iOS cancels when the person swipes the app away, and it follows no redirect, so the answer and the code in its body never leave the site; a redirect is recorded as its 3xx status. It waits 20 seconds for the site, then tells iOS the press is handled. An app swiped out of the app switcher most likely gets no time to send until it is opened again (Apple's developer support says such an app should not run in the background), so the server must treat a press that never arrives the same as no press.
+
+Each press goes into the plugin's record, the same one `readIphoneKeepRecord` reads, with `source: 'button'`, the button's id in `button`, and the site's HTTP status in `status`, or why it never answered in `error` (the network's error, or `no answer in 20 seconds`), or why nothing was sent in `skipped` (such as `the notification has no answer`). So a press that never reached the server still reaches it the next time the page sends its record. Each step logs a line starting `[iphone-notifications]`, such as `[iphone-notifications] press of done: https://app.example.com/api/notification-answers answered 200`.
+
+iOS keeps one list of categories for the whole app, and the last plugin to set it wins. So never use tauri-plugin-notification's `registerActionTypes` beside this: it would replace these buttons, or these would replace its.
 
 ### iPhone Health
 

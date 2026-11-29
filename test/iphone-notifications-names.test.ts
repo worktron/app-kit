@@ -8,6 +8,9 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import {
   ADDRESS_KEY,
+  ANSWER_KEY,
+  ANSWER_SECONDS,
+  BUTTON_SOURCE,
   COMMANDS,
   COVERS_KEY,
   KEEP_KEY,
@@ -23,6 +26,7 @@ const plugin = join(import.meta.dir, '../tauri/iphone-notifications/plugin');
 const read = (path: string) => readFileSync(join(plugin, path), 'utf8');
 const swift = read('ios/Sources/IphoneNotificationsPlugin.swift');
 const recordSwift = read('ios/Sources/KeepRecord.swift');
+const buttonsSwift = read('ios/Sources/NotificationButtons.swift');
 const rust = ['src/lib.rs', 'src/commands.rs', 'src/mobile.rs'].map(read).join('\n');
 const crate = read('Cargo.toml').match(/^name = "(.+)"$/m)![1];
 
@@ -104,7 +108,7 @@ test('the Swift saves the record of keep lists under the key and limit the page 
   const page = readFileSync(join(import.meta.dir, '../tauri/iphone-notifications/index.ts'), 'utf8');
   const pageRecord = page.match(/export type KeepRecord = \{([\s\S]*?)\n\};/)![1];
   const pageFields = [...pageRecord.matchAll(/^ {2}(\w+)\??:/gm)].map((m) => m[1]).sort();
-  expect(pageFields).toEqual(['at', 'delivered', 'keep', 'kept', 'left', 'removed', 'sent', 'skipped', 'source', 'state']);
+  expect(pageFields).toEqual(['at', 'button', 'delivered', 'error', 'keep', 'kept', 'left', 'removed', 'sent', 'skipped', 'source', 'state', 'status']);
   expect(fieldsOf(recordSwift.match(/struct KeepRecord: Codable, Equatable \{([\s\S]*?)\n\n {4}init/)![1])).toEqual(pageFields);
   const kept = pageRecord.match(/kept: \{ (.*?) \};/)![1];
   expect(fieldsOf(recordSwift.match(/struct KeptCounts: Codable, Equatable \{([\s\S]*?)\n\}/)![1])).toEqual(
@@ -121,4 +125,60 @@ test('each keep list and each page keep call saves its record before iOS or the 
   expect(page.indexOf('saveKeepRecord(')).toBeGreaterThan(-1);
   expect(page.indexOf('saveKeepRecord(')).toBeLessThan(page.indexOf('sem.signal()'));
   expect(swift).toContain('isProtectedDataAvailable');
+});
+
+test('the Swift reads a press’s answer under the key the server writes, and records it under the source and time the page names', () => {
+  expect(buttonsSwift).toContain(`let answerKey = "${ANSWER_KEY}"`);
+  expect(buttonsSwift).toContain(`let buttonSource = "${BUTTON_SOURCE}"`);
+  expect(buttonsSwift).toContain(`let answerSeconds = ${ANSWER_SECONDS}`);
+  const page = readFileSync(join(import.meta.dir, '../tauri/iphone-notifications/index.ts'), 'utf8');
+  expect(page).toContain(`source: 'keep list' | 'page' | '${BUTTON_SOURCE}';`);
+  expect(page).toContain(`no answer in ${ANSWER_SECONDS} seconds`);
+});
+
+test('the Rust names the same fields for the buttons as the Swift reads', () => {
+  const fieldsOf = (body: string) => [...body.matchAll(/^\s+(?:pub |pub\(crate\) )?(?:let |var )?(\w+):/gm)].map((m) => m[1]).sort();
+  const models = read('src/models.rs');
+  for (const [rustName, swiftName] of [
+    ['ButtonsSetting', 'NotificationButtons'],
+    ['NotificationCategory', 'NotificationCategory'],
+    ['NotificationButton', 'NotificationButton'],
+  ]) {
+    const rustFields = fieldsOf(models.match(new RegExp(`pub(?:\\(crate\\))? struct ${rustName} \\{([\\s\\S]*?)\\n\\}`))![1]);
+    const swiftFields = fieldsOf(buttonsSwift.match(new RegExp(`struct ${swiftName}: Codable, Equatable \\{([\\s\\S]*?)\\n\\n|struct ${swiftName}: Codable, Equatable \\{([\\s\\S]*?)\\n\\}`))!.slice(1).find(Boolean)!);
+    expect(rustFields.length).toBeGreaterThan(0);
+    expect(rustFields).toEqual(swiftFields);
+  }
+});
+
+test('the buttons are registered at plugin start, run in the background, and answer with a session that follows no redirect', () => {
+  const lib = read('src/lib.rs');
+  const setup = lib.match(/\.setup\(move \|app, api\| \{([\s\S]*?)\n {12}\}\)/)![1];
+  expect(setup.indexOf('iphone_notifications_set_buttons')).toBeGreaterThan(setup.indexOf('mobile::init'));
+  const set = swift.match(/func setButtons[\s\S]*?\n\}/)![0];
+  expect(set).toContain('setNotificationCategories');
+  expect(set).toContain('[.destructive] : []');
+  expect(set).not.toContain('.foreground');
+  const send = swift.match(/private func sendAnswer[\s\S]*?\n\}/)![0];
+  expect(send).toContain('answerSession.dataTask');
+  expect(swift).toContain('private let answerSession = URLSession(configuration: .ephemeral, delegate: NoRedirects(), delegateQueue: nil)');
+  expect(swift).not.toContain('.background(');
+  // A redirect never carries the answer, and the code in its body, off the site.
+  const refuse = swift.match(/class NoRedirects[\s\S]*?\n\}/)![0];
+  expect(refuse).toContain('willPerformHTTPRedirection');
+  expect(refuse).toContain('completionHandler(nil)');
+  // iOS's end of the background time is handled before its handler returns, on the main thread it runs on.
+  expect(send).toMatch(/if Thread\.isMainThread \{ end\(\) \}/);
+  expect(send).toContain('beginBackgroundTask');
+  expect(send).toContain('endBackgroundTask');
+  // The record is saved before iOS is told the press is handled, since iOS may stop the app right after.
+  expect(send.indexOf('saveKeepRecord(')).toBeGreaterThan(-1);
+  expect(send.indexOf('saveKeepRecord(')).toBeLessThan(send.indexOf('completionHandler()'));
+});
+
+test('a tap on the notification itself still keeps its page, and only a tap does', () => {
+  const received = swift.match(/didReceive response: UNNotificationResponse[\s\S]*?\n {4}\}/)![0];
+  expect(received).toContain('pressDecision(action: response.actionIdentifier');
+  expect(received.match(/case \.tap:\s*keepTappedAddress\(userInfo\)/)).not.toBeNull();
+  expect(received.split('keepTappedAddress(').length - 1).toBe(1);
 });

@@ -10,7 +10,7 @@
  */
 import { connect } from 'node:http2';
 import { appleToken } from '../apple-token';
-import { ADDRESS_KEY, COVERS_KEY, KEEP_KEY, SENT_KEY } from './names';
+import { ADDRESS_KEY, ANSWER_KEY, COVERS_KEY, KEEP_KEY, SENT_KEY } from './names';
 
 export type AppleEnvironment = 'development' | 'production';
 export type AppleDevice = { token: string; environment: AppleEnvironment };
@@ -26,6 +26,18 @@ type AppleAlert = {
    * is on the list; without it, the alert's own tag is what the list is read against.
    */
   covers?: string[];
+  /**
+   * The buttons iOS shows on it: the id of a category the app's shell registers with `Builder::notification_buttons`,
+   * written as Apple's `aps.category`. iOS shows them on the lock screen, in Notification Center and on the copy an Apple
+   * Watch gets. An id the shell never registered shows no buttons.
+   */
+  buttons?: string;
+  /**
+   * Where a press of one of the buttons sends its answer: the plugin POSTs `{ ...body, button: <the button's id> }` as
+   * JSON to the shell's site plus `path`, in the background, with no window and no sign-in. So `body` carries what the
+   * server needs to trust the answer, such as a code good for this one notification.
+   */
+  answer?: AppleAnswer;
 } & (
   | {
       /** Goes to the Notification Center list without lighting the screen or playing anything. */
@@ -43,6 +55,9 @@ type AppleAlert = {
     }
 );
 
+/** Where a press of a notification's button sends its answer: a path on the shell's site, and the JSON it sends. */
+export type AppleAnswer = { path: string; body: Record<string, unknown> };
+
 /** Only the number on the app's icon: nothing shows and nothing plays. */
 type AppleBadge = {
   title?: never;
@@ -52,6 +67,8 @@ type AppleBadge = {
   /** The number on the app's icon; 0 clears it. */
   badge: number;
   covers?: never;
+  buttons?: never;
+  answer?: never;
 };
 
 /**
@@ -68,6 +85,8 @@ export type AppleKeep = {
   timeSensitive?: never;
   badge?: never;
   covers?: never;
+  buttons?: never;
+  answer?: never;
   url?: never;
   tag?: never;
 };
@@ -124,7 +143,8 @@ export function providerToken(config: AppleConfig, nowMs: number): string {
  * same path there. A quiet alert is Apple's passive level with no sound, and a time-sensitive one Apple's time-sensitive
  * level with the default sound. A badge alone has no alert and no sound, and no `content-available`, which Apple
  * reserves for a silent update that leaves out `alert`, `badge` and `sound`. A keep list is that silent update:
- * `content-available` alone in `aps`, beside the list.
+ * `content-available` alone in `aps`, beside the list. An alert's buttons are Apple's `aps.category`, and where a press
+ * answers goes beside the address.
  *
  * `sentAt`, in milliseconds, is when the server sent it, which `sendToApple` gives every alert and keep list. Apple can
  * deliver pushes out of order, so the phone compares the two times and a late list never removes a newer alert.
@@ -140,12 +160,20 @@ export function applePayload(payload: ApplePayload, sentAt?: number): string {
       if (payload.timeSensitive) aps['interruption-level'] = 'time-sensitive';
       aps.sound = 'default';
     }
+    if (payload.buttons !== undefined) aps.category = payload.buttons;
   }
   if (payload.badge !== undefined) aps.badge = payload.badge;
   if (payload.title === undefined && payload.url === undefined) return JSON.stringify({ aps });
   const url = new URL(payload.url ?? '/', 'https://app.example.com');
   const covers = payload.covers === undefined ? {} : { [COVERS_KEY]: payload.covers };
-  return JSON.stringify({ aps, [ADDRESS_KEY]: `${url.pathname}${url.search}${url.hash}`, ...(payload.title === undefined ? {} : sent), ...covers });
+  const answer = payload.title === undefined || payload.answer === undefined ? {} : { [ANSWER_KEY]: payload.answer };
+  return JSON.stringify({
+    aps,
+    [ADDRESS_KEY]: `${url.pathname}${url.search}${url.hash}`,
+    ...(payload.title === undefined ? {} : sent),
+    ...covers,
+    ...answer,
+  });
 }
 
 /**

@@ -3,7 +3,8 @@
 // keeps the notification's page (its `url`) until the page takes it, with an event telling an open page to take it now;
 // and a passive notification shows no banner with the app in front; and a silent push's keep list, or the page, removes
 // delivered notifications handled elsewhere, even when iOS starts the app in the background with no window, and keeps a
-// record of each for the page to read.
+// record of each for the page to read; and a notification can carry the app's buttons, whose press answers the app's
+// site in the background, recorded the same way.
 
 import UIKit
 import WebKit
@@ -78,8 +79,140 @@ private class PushNotificationHandler: NSObject, UNUserNotificationCenterDelegat
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-        keepTappedAddress(response.notification.request.content.userInfo)
-        completionHandler()
+        let userInfo = response.notification.request.content.userInfo
+        switch pressDecision(action: response.actionIdentifier, userInfo: userInfo, buttons: currentButtons()) {
+        case .tap:
+            keepTappedAddress(userInfo)
+            completionHandler()
+        case .dismissed:
+            completionHandler()
+        case .skip(let button, let reason):
+            NSLog("[iphone-notifications] press of %@: nothing sent, since %@", button, reason)
+            let (state, dataAvailable) = appState()
+            saveKeepRecord(KeepRecord(source: buttonSource, state: state, sent: sentOf(userInfo), keep: nil, skipped: reason, button: button), dataAvailable: dataAvailable)
+            completionHandler()
+        case .answer(let button, let request):
+            sendAnswer(button: button, request: request, sent: sentOf(userInfo), completionHandler)
+        }
+    }
+}
+
+private func sentOf(_ userInfo: [AnyHashable: Any]) -> Double? {
+    (userInfo[sentKey] as? NSNumber)?.doubleValue
+}
+
+// MARK: - The notification's buttons
+
+/// The shell's buttons, once it has set them; none when it named none or they were refused.
+private var configuredButtons: NotificationButtons?
+private let buttonsLock = NSLock()
+
+private func currentButtons() -> NotificationButtons? {
+    buttonsLock.lock()
+    defer { buttonsLock.unlock() }
+    return configuredButtons
+}
+
+/// Register the shell's buttons with iOS, from the Rust setup right after the plugin starts, so they are there before
+/// launch finishes, which a press that launches the app in the background needs (Apple, "Declaring your actionable
+/// notification types"). No button has the `.foreground` option, so a press runs on the iPhone in the background, on the
+/// lock screen and on an Apple Watch's copy alike (Apple, "Adding actions to notifications on watchOS"); a destructive
+/// one is red. This sets the app's whole list of categories, replacing any another plugin set. Returns how many
+/// categories it set, or -1 when they were refused.
+@_cdecl("iphone_notifications_set_buttons")
+func setButtons(_ json: UnsafePointer<CChar>) -> Int32 {
+    switch readNotificationButtons(String(cString: json)) {
+    case .failure(let refused):
+        NSLog("[iphone-notifications] no buttons registered, since %@", refused.reason)
+        return -1
+    case .success(let buttons):
+        buttonsLock.lock()
+        configuredButtons = buttons
+        buttonsLock.unlock()
+        let categories = buttons.categories.map { category in
+            UNNotificationCategory(
+                identifier: category.id,
+                actions: category.buttons.map { button in
+                    UNNotificationAction(identifier: button.id, title: button.title, options: button.destructive ? [.destructive] : [])
+                },
+                intentIdentifiers: [],
+                options: [])
+        }
+        UNUserNotificationCenter.current().setNotificationCategories(Set(categories))
+        NSLog("[iphone-notifications] buttons registered: %@, answering %@",
+              buttons.categories.map { "\($0.id) (\($0.buttons.map(\.id).joined(separator: ", ")))" }.joined(separator: "; "), buttons.site)
+        return Int32(categories.count)
+    }
+}
+
+/// Calls its closure the first time only, from any thread.
+private final class Once {
+    private let lock = NSLock()
+    private var done = false
+    func first() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if done { return false }
+        done = true
+        return true
+    }
+}
+
+/// Refuses every redirect, so an answer, and the code its body carries, goes only to the address on the shell's site. The
+/// refused answer comes back as it is, a 3xx, which the record shows.
+private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        NSLog("[iphone-notifications] refused a redirect from %@ to %@", task.originalRequest?.url?.absoluteString ?? "the site", request.url?.absoluteString ?? "elsewhere")
+        completionHandler(nil)
+    }
+}
+
+/// The session answers go through: an ordinary one, never a background session, which a force quit cancels (Apple DTS,
+/// forum thread 826318), and one that follows no redirect.
+private let answerSession = URLSession(configuration: .ephemeral, delegate: NoRedirects(), delegateQueue: nil)
+
+/// Send a press's answer under a background task. The record is saved, then iOS is told the press is handled, once the
+/// site answers, the request fails, `answerSeconds` pass, or iOS ends the background time, whichever comes first. iOS's
+/// own end is handled before its handler returns, as Apple asks, or iOS may stop the app instead of suspending it.
+private func sendAnswer(button: String, request: URLRequest, sent: Double?, _ completionHandler: @escaping () -> Void) {
+    let (state, dataAvailable) = appState()
+    let address = request.url?.absoluteString ?? ""
+    let once = Once()
+    var backgroundTask = UIBackgroundTaskIdentifier.invalid
+    var dataTask: URLSessionDataTask?
+    let finish = { (status: Int?, error: String?) in
+        guard once.first() else { return }
+        if let status = status {
+            NSLog("[iphone-notifications] press of %@: %@ answered %d", button, address, status)
+        } else {
+            NSLog("[iphone-notifications] press of %@: %@ did not answer, %@", button, address, error ?? "")
+        }
+        saveKeepRecord(KeepRecord(source: buttonSource, state: state, sent: sent, keep: nil, button: button, status: status, error: error), dataAvailable: dataAvailable)
+        let end = {
+            dataTask?.cancel()
+            completionHandler()
+            if backgroundTask != .invalid { UIApplication.shared.endBackgroundTask(backgroundTask) }
+        }
+        if Thread.isMainThread { end() } else { DispatchQueue.main.async(execute: end) }
+    }
+    backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "app-kit notification button") {
+        finish(nil, "iOS ended the background time")
+    }
+    NSLog("[iphone-notifications] press of %@: sending to %@", button, address)
+    let task = answerSession.dataTask(with: request) { _, response, error in
+        if let error = error {
+            finish(nil, error.localizedDescription)
+        } else if let response = response as? HTTPURLResponse {
+            finish(response.statusCode, nil)
+        } else {
+            finish(nil, "the site's answer was not HTTP")
+        }
+    }
+    dataTask = task
+    task.resume()
+    DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(answerSeconds)) {
+        finish(nil, "no answer in \(answerSeconds) seconds")
     }
 }
 

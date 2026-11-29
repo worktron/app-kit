@@ -118,9 +118,19 @@ impl ForegroundPresentationOptions {
 ///         tauri_plugin_iphone_notifications::ForegroundPresentationOptions::silent(),
 ///     )
 ///     .build()
+///
+/// // buttons, whose press answers the site in the background:
+/// use tauri_plugin_iphone_notifications::{Builder, NotificationButton, NotificationCategory};
+/// Builder::new()
+///     .notification_buttons(PAGE, vec![NotificationCategory::new("routine", vec![
+///         NotificationButton::new("done", "Done"),
+///         NotificationButton::new("not-done", "Not done").destructive(),
+///     ])])
+///     .build()
 /// ```
 pub struct Builder {
     ios_foreground_presentation: ForegroundPresentationOptions,
+    buttons: Option<ButtonsSetting>,
 }
 
 impl Default for Builder {
@@ -133,7 +143,17 @@ impl Builder {
     pub fn new() -> Self {
         Self {
             ios_foreground_presentation: ForegroundPresentationOptions::default(),
+            buttons: None,
         }
+    }
+
+    /// The buttons a notification can carry, each category named by the server's `buttons`, and the site a press
+    /// answers: the plugin POSTs `{ ...answer.body, button: <id> }` to `site` plus the payload's answer path. `site` is
+    /// https; a debug build may use http, as a `TAURI_PAGE_ADDRESS` dev server is. iOS keeps one list of categories per
+    /// app, so this replaces any another plugin sets, tauri-plugin-notification's `registerActionTypes` among them.
+    pub fn notification_buttons(mut self, site: impl Into<String>, categories: Vec<NotificationCategory>) -> Self {
+        self.buttons = Some(ButtonsSetting { site: site.into(), debug: cfg!(debug_assertions), categories });
+        self
     }
 
     /// Configure how notifications are presented when the app is in the
@@ -148,6 +168,10 @@ impl Builder {
 
     pub fn build<R: Runtime>(self) -> TauriPlugin<R> {
         let foreground_bits = self.ios_foreground_presentation.to_bitmask();
+        let buttons = match self.buttons.as_ref().map(serde_json::to_string) {
+            Some(Ok(json)) => std::ffi::CString::new(json).ok(),
+            _ => None,
+        };
 
         TauriPluginBuilder::<R, ()>::new("iphone-notifications")
             .invoke_handler(tauri::generate_handler![
@@ -173,6 +197,19 @@ impl Builder {
                 #[cfg(not(target_os = "ios"))]
                 let _ = foreground_bits;
 
+                // The buttons go to iOS here, before launch finishes, so a press that launches the app finds them.
+                #[cfg(target_os = "ios")]
+                if let Some(buttons) = &buttons {
+                    let set = unsafe { iphone_notifications_set_buttons(buttons.as_ptr()) };
+                    if set < 0 {
+                        log::error!("[iphone-notifications] the buttons were refused: the phone's log says why");
+                    } else {
+                        log::info!("[iphone-notifications] {set} categories of buttons registered");
+                    }
+                }
+                #[cfg(not(target_os = "ios"))]
+                let _ = &buttons;
+
                 Ok(())
             })
             .build()
@@ -182,6 +219,9 @@ impl Builder {
 #[cfg(target_os = "ios")]
 extern "C" {
     fn iphone_notifications_set_foreground_presentation(options: u32);
+
+    /// Register the buttons, `json` a `ButtonsSetting`. Returns how many categories it set, -1 when refused.
+    fn iphone_notifications_set_buttons(json: *const std::ffi::c_char) -> i32;
 }
 
 /// Initializes the plugin with default configuration
