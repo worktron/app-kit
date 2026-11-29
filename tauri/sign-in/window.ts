@@ -79,6 +79,9 @@ async function redeem(session: Pick<ProviderSession, 'token'>, code: string, sec
   return typeof body?.ticket === 'string' && body.ticket ? body.ticket : null;
 }
 
+/** How long the window waits for the server to hear the sign-in was taken before the provider's renewal goes ahead. */
+export const TAKEN_WAIT_MS = 5_000;
+
 /**
  * Signs in with a link from the browser when it carries this window's fingerprint: the server turns its code into a
  * ticket for the window's secret, and the provider signs in with that. The secret is used up only once the ticket has
@@ -98,8 +101,14 @@ export async function takeDesktopSignIn(
   const outcome = await session.ticket(ticket).catch((): Outcome => ({ ok: false, message: TICKET_FAILED }));
   if (!outcome.ok) return outcome;
   write(store, SECRET_KEY, null);
-  // Kept alive, so the page load a renewal of the provider's cookie makes next cannot cancel it.
-  await post(session, '/taken', { code: link.ticket }, { keepalive: true }).catch(() => undefined);
+  // Kept alive, so the page load a renewal of the provider's cookie makes next cannot cancel it. Waited on for at most
+  // TAKEN_WAIT_MS: a server that never answers leaves the request going, never the window held on its line.
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    post(session, '/taken', { code: link.ticket }, { keepalive: true }).catch(() => undefined),
+    new Promise<void>((resolve) => (deadline = setTimeout(resolve, TAKEN_WAIT_MS))),
+  ]);
+  clearTimeout(deadline);
   // Only now, with the browser told: in WebKit the page may leave here for the provider's renewal and come back.
   session.renewAfterSignIn();
   return outcome;

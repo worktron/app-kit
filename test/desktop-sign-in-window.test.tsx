@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { afterEach, beforeEach, expect, jest, test } from 'bun:test';
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import {
   desktopSignInAddress,
@@ -9,6 +9,7 @@ import {
   useDesktopSignInWindow,
   type DesktopSignInLink,
 } from '../tauri/sign-in';
+import { TAKEN_WAIT_MS } from '../tauri/sign-in/window';
 import { DESKTOP_SIGN_IN_EVENT, DESKTOP_SIGN_IN_LISTENING, NONCE_PARAM, TICKET_PARAM } from '../tauri/sign-in/names';
 import { TICKET_FAILED } from '../web/sign-in/provider';
 import type { ProviderSession } from '../web/sign-in/provider';
@@ -159,6 +160,44 @@ test("the provider's renewal after a ticket sign-in waits until the server has h
   expect(await take(renewing, { ticket: await codeFor(nonce), nonce })).toEqual({ ok: true });
   expect(seenAtRenewal).toEqual([['/api/desktop-sign-in/redeem', '/api/desktop-sign-in/taken']]);
   expect(keptAlive).toEqual(['/api/desktop-sign-in/taken']);
+});
+
+test("a server that never answers that the sign-in was taken holds the provider's renewal only until the wait runs out", async () => {
+  const { codeFor } = serveDesktopSignIn(() => 'ana@example.com');
+  const served = globalThis.fetch;
+  let askedTaken = () => {};
+  const takenAsked = new Promise<void>((resolve) => (askedTaken = resolve));
+  // The answer to /taken never comes.
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith('/taken')) {
+      askedTaken();
+      return new Promise<Response>(() => {});
+    }
+    return served(input, init);
+  }) as typeof fetch;
+  const session = sessionOf(standInSignIn());
+  let renewed = 0;
+  const renewing = { ...session, renewAfterSignIn: () => (renewed++, true) };
+  const nonce = nonceIn(desktopSignInAddress({ account: 'ana@example.com' }));
+  const link = { ticket: await codeFor(nonce), nonce };
+  jest.useFakeTimers();
+  try {
+    let outcome: Awaited<ReturnType<typeof takeDesktopSignIn>> | undefined;
+    let taking!: Promise<void>;
+    await act(async () => {
+      taking = takeDesktopSignIn(renewing, link).then((result) => void (outcome = result));
+      await takenAsked;
+    });
+    jest.advanceTimersByTime(TAKEN_WAIT_MS - 1);
+    await act(async () => {});
+    expect(renewed).toBe(0);
+    jest.advanceTimersByTime(1);
+    await act(async () => taking);
+    expect(renewed).toBe(1);
+    expect(outcome).toEqual({ ok: true });
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 test('a ticket that fails asks for no renewal', async () => {
