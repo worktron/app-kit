@@ -169,11 +169,17 @@ test('the buttons are registered at plugin start, run in the background, and ans
   expect(refuse).toContain('completionHandler(nil)');
   // iOS's end of the background time is handled before its handler returns, on the main thread it runs on.
   expect(send).toMatch(/if Thread\.isMainThread \{ end\(\) \}/);
+  // ...even when the site's answer finished the press first and queued its end: the handler ends it itself, once.
+  expect(send).toMatch(/beginBackgroundTask\(withName: [^)]*\) \{\s*finish\(nil, "iOS ended the background time"\)\s*end\(\)\s*\}/);
+  expect(send).toMatch(/let end = \{\s*guard ended\.first\(\) else \{ return \}/);
   expect(send).toContain('beginBackgroundTask');
   expect(send).toContain('endBackgroundTask');
   // The record is saved before iOS is told the press is handled, since iOS may stop the app right after.
-  expect(send.indexOf('saveKeepRecord(')).toBeGreaterThan(-1);
-  expect(send.indexOf('saveKeepRecord(')).toBeLessThan(send.indexOf('completionHandler()'));
+  const finish = send.match(/let finish = \{[\s\S]*?\n {4}\}/)![0];
+  expect(finish.indexOf('saveKeepRecord(')).toBeGreaterThan(-1);
+  expect(finish.indexOf('saveKeepRecord(')).toBeLessThan(finish.indexOf('end()'));
+  expect(send.match(/let end = \{[\s\S]*?\n {4}\}/)![0]).toContain('completionHandler()');
+  expect(send.split('completionHandler()').length - 1).toBe(1);
 });
 
 test('a tap on the notification itself still keeps its page, and only a tap does', () => {

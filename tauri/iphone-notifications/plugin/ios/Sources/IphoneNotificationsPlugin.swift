@@ -179,8 +179,16 @@ private func sendAnswer(button: String, request: URLRequest, sent: Double?, _ co
     let (state, dataAvailable) = appState()
     let address = request.url?.absoluteString ?? ""
     let once = Once()
+    let ended = Once()
     var backgroundTask = UIBackgroundTaskIdentifier.invalid
     var dataTask: URLSessionDataTask?
+    // Tells iOS the press is handled and ends the background time, once, on the main thread.
+    let end = {
+        guard ended.first() else { return }
+        dataTask?.cancel()
+        completionHandler()
+        if backgroundTask != .invalid { UIApplication.shared.endBackgroundTask(backgroundTask) }
+    }
     let finish = { (status: Int?, error: String?) in
         guard once.first() else { return }
         if let status = status {
@@ -189,15 +197,13 @@ private func sendAnswer(button: String, request: URLRequest, sent: Double?, _ co
             NSLog("[iphone-notifications] press of %@: %@ did not answer, %@", button, address, error ?? "")
         }
         saveKeepRecord(KeepRecord(source: buttonSource, state: state, sent: sent, keep: nil, button: button, status: status, error: error), dataAvailable: dataAvailable)
-        let end = {
-            dataTask?.cancel()
-            completionHandler()
-            if backgroundTask != .invalid { UIApplication.shared.endBackgroundTask(backgroundTask) }
-        }
         if Thread.isMainThread { end() } else { DispatchQueue.main.async(execute: end) }
     }
+    // iOS runs this on the main thread. It ends the task itself before returning, even when the site's answer already
+    // finished the press and queued its end, which would otherwise run only after this returns.
     backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "app-kit notification button") {
         finish(nil, "iOS ended the background time")
+        end()
     }
     NSLog("[iphone-notifications] press of %@: sending to %@", button, address)
     let task = answerSession.dataTask(with: request) { _, response, error in
