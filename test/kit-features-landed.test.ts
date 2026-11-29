@@ -36,6 +36,8 @@ const EVERY_KIND = [
   'clerkServerSignIn({ env: process.env, port });',
   "import { toolbarIconFollowsMode } from 'app-kit/extension/worker/toolbar-icon.js';",
   'toolbarIconFollowsMode(chrome.action);',
+  "import { UpdateLine } from 'app-kit/tauri/window';",
+  "window.history.pushState(null, '', href);",
 ].join('\n');
 
 const RUST = 'let menu = AppMenu::new(app)?;\nlet url = WebviewUrl::External(site);\napp.settings_window()?;\n';
@@ -57,7 +59,7 @@ const FILES: Record<string, { mode: string; text: string | Buffer } | { submodul
     text: '<plist><dict><key>com.apple.developer.associated-domains</key><array><string>webcredentials:app.example.com</string></array></dict></plist>\n',
   },
   'bin/run.js': { mode: '100755', text: EVERY_KIND },
-  'package.json': { mode: '100644', text: JSON.stringify({ scripts: { icons: 'app-kit icons --toolbar-color "#333333"' }, 'app-kit': { 'mac-release': '.' } }) },
+  'package.json': { mode: '100644', text: JSON.stringify({ scripts: { icons: 'app-kit icons --toolbar-color "#333333"' }, dependencies: { 'react-router': '^7.18.1' }, 'app-kit': { 'mac-release': '.' } }) },
   '.github/workflows/windows-release.yml': { mode: '100644', text: 'jobs:\n  build:\n    runs-on: windows-latest\n' },
   '.github/workflows/test.yml': { mode: '100644', text: 'jobs:\n  test:\n    runs-on: [ "windows-2025" ]\n' },
   // The path rules' edges, each holding every kind of line.
