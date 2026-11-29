@@ -122,6 +122,15 @@ test('a page that loads already signed in sends nothing', async () => {
   expect(await steps()).toEqual([]);
 });
 
+test('a page remembered as signed in last time records the picture it shows while the provider loads apart from the wordmark', async () => {
+  localStorage.setItem('app-kit.signedIn', '1');
+  ensureSignInRecord();
+  const provider = standInSignIn({ store: sessionStorage, loaded: false });
+  draw(provider, { whileReturning: <div role="progressbar">in the bar</div> });
+  expect(screen.getByRole('progressbar').textContent).toBe('in the bar');
+  expect(await steps()).toEqual(['placeholder-returning']);
+});
+
 test('each screen is sent once: drawing it again sends nothing more', async () => {
   ensureSignInRecord();
   const provider = standInSignIn();

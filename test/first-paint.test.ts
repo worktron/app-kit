@@ -100,6 +100,18 @@ test("a window loading again in the middle of taking a sign-in, for the provider
   expect(marked()).toBe(true);
 });
 
+test("blocked tab storage leaves a browser signed in last time marked, as the gate's own reading of each store does", () => {
+  rememberSignedIn(true);
+  const real = Object.getOwnPropertyDescriptor(window, 'sessionStorage')!;
+  Object.defineProperty(window, 'sessionStorage', { get: () => { throw new Error('blocked'); }, configurable: true });
+  try {
+    run({ schemes: SCHEMES });
+    expect(document.documentElement.hasAttribute('data-signed-in-before')).toBe(true);
+  } finally {
+    Object.defineProperty(window, 'sessionStorage', real);
+  }
+});
+
 test('blocked storage leaves the page unmarked and still paints it', () => {
   systemIsDark(true);
   const real = Object.getOwnPropertyDescriptor(window, 'localStorage')!;

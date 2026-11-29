@@ -65,7 +65,10 @@ export function firstPaintScript(options) {
     '  paint();',
     // Before the first paint, as the head runs before the body. Blocked storage, as in some private windows, leaves no mark.
     // A window loading again in the middle of a sign-in, for the provider's renewal, keeps the signed-out page's picture.
-    `  try { if (window.localStorage.getItem(${JSON.stringify(SIGNED_IN_KEY)}) === '1' && window.sessionStorage.getItem(${JSON.stringify(HELD_FOR_SIGN_IN_KEY)}) !== '1') root.setAttribute(${JSON.stringify(SIGNED_IN_BEFORE)}, ''); } catch (e) {}`,
+    // Each store read on its own, as the gate reads them, so one blocked leaves the other's answer standing.
+    '  var held = false;',
+    `  try { held = window.sessionStorage.getItem(${JSON.stringify(HELD_FOR_SIGN_IN_KEY)}) === '1'; } catch (e) {}`,
+    `  try { if (!held && window.localStorage.getItem(${JSON.stringify(SIGNED_IN_KEY)}) === '1') root.setAttribute(${JSON.stringify(SIGNED_IN_BEFORE)}, ''); } catch (e) {}`,
     choose
       ? ''
       : "  if (window.matchMedia) window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', paint);",
