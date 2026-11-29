@@ -349,6 +349,19 @@ const FIELDS_NEVER_ZOOM: Feature = {
   present: async (app) => has(ships(app, '(fieldsNeverZoom|FIELD_FONT_SIZE)')),
 }
 
+// An app drawing the kit's new-deploy line that also moves between its screens in place: once a newer build is found,
+// its navigate loads it at a move the person chose, since a page whose screens always hold text never reloads by
+// itself. An app whose every move is a page load already gets the newest page and is not asked.
+const LOAD_AT_A_MOVE: Feature = {
+  feature: 'a waiting new build loaded at a move to another screen',
+  readme: 'A newer build at a move to another screen',
+  names: ['loadWaitingBuild', 'NewBuildLine', 'UpdateLine', 'useNewBuild', 'useUpdate', 'NavigateProvider'],
+  appliesTo: (app) =>
+    ships(app, '(NewBuildLine|UpdateLine|useNewBuild|useUpdate)') &&
+    ships(app, '(NavigateProvider|pushState\\(|useNavigate\\(|<Link[[:space:]>])'),
+  present: async (app) => has(ships(app, 'loadWaitingBuild\\(')),
+}
+
 // A privacy policy or terms page drawn by the app reaches a reader that runs no JavaScript as the empty index page: the
 // Chrome Web Store's check of a privacy link refused Getter's for that. An app on the kit's web part with such an
 // address writes its public pages at build and has its server send them.
@@ -556,6 +569,7 @@ export const FEATURES: Feature[] = [
   NO_FRAME_BEFORE_THE_NAME,
   GOOGLE_ANSWERS,
   FIELDS_NEVER_ZOOM,
+  LOAD_AT_A_MOVE,
   PUBLIC_PAGES,
   START_PAGE,
   OPEN_AT_LOGIN,

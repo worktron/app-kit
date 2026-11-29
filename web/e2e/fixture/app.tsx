@@ -9,6 +9,8 @@ import {
   RowLink,
   SignInGate,
   configureConnection,
+  holdNewBuild,
+  loadWaitingBuild,
   nameApp,
   onPageReturn,
   onReconnect,
@@ -42,6 +44,8 @@ const held = new URLSearchParams(window.location.search).has('held');
 // Who is signed in lasts across page loads in this tab, as a provider's cookie would.
 const provider = standInSignIn({ store: sessionStorage, accounts: signUp ? ['ana@example.com'] : undefined, loaded: !held });
 (window as { fixtureFinishLoading?: () => void }).fixtureFinishLoading = provider.finishLoading;
+// A test holds back the loads of a newer build, as an app does while something it keeps across screens runs.
+(window as { fixtureHoldNewBuild?: () => () => void }).fixtureHoldNewBuild = holdNewBuild;
 
 const Later = lazy(() => import('./Later'));
 
@@ -126,6 +130,8 @@ function useAddress() {
   }, []);
   const navigate = useCallback((href: string) => {
     window.history.pushState(null, '', href);
+    // Every move between the fixture's screens is a safe moment: with a newer build waiting, it loads there.
+    if (loadWaitingBuild()) return;
     setAddress(href);
   }, []);
   return [address, navigate] as const;

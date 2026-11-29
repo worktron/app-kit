@@ -230,6 +230,21 @@ test('an iPhone app on MUI keeps its fields from zooming with the kit; a web app
   expect(await verdict(ZOOM, { 'src/theme.ts': "import { createTheme } from '@mui/material/styles';\n" })).toBe('not asked');
 });
 
+test("an app with the kit's new-deploy line that moves between screens in place loads a waiting build at a move; one whose every move loads a page is not asked", async () => {
+  const MOVE = 'a waiting new build loaded at a move to another screen';
+  const line = { 'src/Bar.tsx': "import { UpdateLine } from 'app-kit/tauri/window';\nexport const Bar = () => <UpdateLine appName=\"Atlas\" scheme=\"com.example.atlas\" />;\n" };
+  const own = "const navigate = (href: string) => {\n  window.history.pushState(null, '', href);\n";
+  expect(await verdict(MOVE, { ...line, 'src/App.tsx': `import { loadWaitingBuild } from 'app-kit/web';\n${own}  if (loadWaitingBuild()) return;\n  setAddress(href);\n};\n` })).toBe('has');
+  expect(await verdict(MOVE, { ...line, 'src/App.tsx': `${own}  setAddress(href);\n};\n` })).toBe('lacks');
+  // A router's links, with the kit's line drawn by the hook.
+  const routed = "import { useNewBuild } from 'app-kit/web';\nimport { Link } from 'react-router';\nexport const Menu = () => <Link to=\"/later\">Later</Link>;\n";
+  expect(await verdict(MOVE, { 'client/src/Menu.tsx': routed })).toBe('lacks');
+  // Every move a page load: the browser already fetches the newest page.
+  expect(await verdict(MOVE, { ...line, 'src/Menu.tsx': 'export const Menu = () => <a href="/later">Later</a>;\n' })).toBe('not asked');
+  // Moves in place but no line of the kit's: nothing found to load.
+  expect(await verdict(MOVE, { 'src/App.tsx': `${own}  setAddress(href);\n};\n` })).toBe('not asked');
+});
+
 
 test('an app on the kit with a privacy or terms address writes them at build and has its server send them', async () => {
   const PUBLIC = 'public pages sent as finished HTML';

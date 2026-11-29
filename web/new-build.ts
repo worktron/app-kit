@@ -42,6 +42,51 @@ export async function servedEntry(signal?: AbortSignal): Promise<string | null> 
 /** The looks of every page using useNewBuild, for lookForNewBuild. */
 const lookNow = new Set<() => void>();
 
+/** What this page knows of a newer build: whether a look has found one, and how many holds the app has in place. */
+const waiting = { found: false, holds: 0 };
+
+/** Forgets a newer build found and every hold, as a fresh page starts: for the kit's own tests. */
+export function forgetNewBuild() {
+  waiting.found = false;
+  waiting.holds = 0;
+}
+
+/**
+ * Holds back every load of a newer build the kit starts by itself (on a move, while hidden, when idle) until the
+ * returned function lets it go, which may be called more than once. For something the app keeps across screens that a
+ * load would lose: a recording running, typing not yet saved, a draft in a panel that stays put. The person's own Update
+ * or Reload is never held.
+ */
+export function holdNewBuild(): () => void {
+  waiting.holds += 1;
+  let held = true;
+  return () => {
+    if (!held) return;
+    held = false;
+    waiting.holds -= 1;
+  };
+}
+
+/**
+ * Loads a newer build at a move to another screen, a moment the person chose to leave the one they were on. The app
+ * calls it right after its navigate has pushed the new history entry, for each move it counts as a safe moment, and
+ * draws the new screen in place only when it returns false. With a newer build found and no hold in place, the page
+ * reloads at the entry just pushed, so the new build opens at that address with the state the app gave it, and it
+ * returns true. Text in the fields does not hold it, unlike the reload while hidden: an in-place move throws the screen
+ * being left away too. Never called on Back or Forward, which keep their place.
+ */
+export function loadWaitingBuild(): boolean {
+  if (!waiting.found) return false;
+  const path = window.location.pathname + window.location.search;
+  if (waiting.holds > 0) {
+    console.info(`[app-kit] a newer build waits, held by the app: moving to ${path} in place`);
+    return false;
+  }
+  console.info(`[app-kit] moved to ${path} with a newer build waiting: loading it`);
+  window.location.reload();
+  return true;
+}
+
 /** Looks for a newer build at once, without the minute's wait, as a pull to refresh asks. */
 export function lookForNewBuild() {
   for (const look of lookNow) look();
@@ -52,7 +97,8 @@ export function lookForNewBuild() {
  * front, a minute or more after it last looked, and never on a timer, so the line it brings never appears while the
  * page is being used. A pull to refresh also looks, at once, through lookForNewBuild. Once one is waiting, the page
  * loads it by itself where nobody loses anything, unless `reloadsItself` is false: for an app whose view holds
- * something only in memory that a reload would lose, so only the person's Reload loads it.
+ * something only in memory that a reload would lose, so only the person's Reload loads it. The app's navigate loads it
+ * at a move to another screen through loadWaitingBuild, and holdNewBuild holds back every load the kit starts itself.
  */
 export function useNewBuild({ reloadsItself = true }: { reloadsItself?: boolean } = {}): boolean {
   const [newBuild, setNewBuild] = useState(false);
@@ -66,7 +112,9 @@ export function useNewBuild({ reloadsItself = true }: { reloadsItself?: boolean 
       lastLook = Date.now();
       servedEntry()
         .then((served) => {
-          if (isNewBuild(running, served)) setNewBuild(true);
+          if (!isNewBuild(running, served)) return;
+          waiting.found = true;
+          setNewBuild(true);
         })
         // Offline, or the server is mid-deploy: the next return looks again.
         .catch(() => undefined);
@@ -120,21 +168,22 @@ export function unsavedInput(doc: Document = document): boolean {
 
 /**
  * Once a newer build is waiting, the page loads it by itself only where nobody loses anything: as soon as it is
- * hidden, or after IDLE_MS with nothing touched, and either way only with nothing entered (unsavedInput). Otherwise the line's Reload
- * is the way.
+ * hidden, or after IDLE_MS with nothing touched, and either way only with nothing entered (unsavedInput) and no hold
+ * in place (holdNewBuild). Otherwise a move to another screen (loadWaitingBuild) or the line's Reload is the way.
  */
 function useReloadWhileAway(newBuild: boolean) {
   useEffect(() => {
     if (!newBuild) return;
     const reload = () => window.location.reload();
+    const safe = () => waiting.holds === 0 && !unsavedInput();
     const hidden = () => {
-      if (document.visibilityState === 'hidden' && !unsavedInput()) reload();
+      if (document.visibilityState === 'hidden' && safe()) reload();
     };
     let idle: ReturnType<typeof setTimeout>;
     const wait = () => {
       clearTimeout(idle);
       idle = setTimeout(() => {
-        if (!unsavedInput()) reload();
+        if (safe()) reload();
         else wait();
       }, IDLE_MS);
     };

@@ -388,6 +388,86 @@ test('with a newer deploy waiting, a page that is hidden loads it by itself', as
   await expect.poll(() => count.loads).toBe(1);
 });
 
+/**
+ * Plays a deploy of the newer build at every address: the look at the index page and every page load, at whatever
+ * address, get newer.html, as the server answers any of the app's addresses with its index page.
+ */
+async function deployNewerEverywhere(page: Page) {
+  const newerPage = await (await page.request.get('/newer.html')).text();
+  await page.route('**/*', (route) => {
+    const request = route.request();
+    if (request.resourceType() !== 'document' && new URL(request.url()).pathname !== '/') return route.fallback();
+    return route.fulfill({ body: newerPage, contentType: 'text/html; charset=utf-8', headers: { 'Cache-Control': 'no-cache' } });
+  });
+}
+
+/** Signs in, then plays a newer deploy that the page finds coming back in front a minute later, its line showing. */
+async function findNewerDeploy(page: Page) {
+  await page.clock.install();
+  await serve(page);
+  await page.goto('/');
+  await signInByCode(page, 'ana@example.com');
+  await expect(page.getByRole('link', { name: 'Dentist on Tuesday' })).toBeVisible();
+  await deployNewerEverywhere(page);
+  await page.clock.fastForward('01:01');
+  await showPage(page);
+  const line = page.getByRole('status').filter({ hasText: 'the fixture has changed since this page loaded.' });
+  await expect(line).toBeVisible();
+  return line;
+}
+
+test('with a newer deploy waiting, a move to another screen loads it at that address, and Back returns on it', async ({ page }) => {
+  const line = await findNewerDeploy(page);
+  const count = countLoads(page);
+
+  await page.getByRole('link', { name: 'Later' }).click();
+  await expect(heading(page)).toHaveText('The app at /later');
+  expect(count.loads).toBe(1);
+  expect(new URL(page.url()).pathname).toBe('/later');
+  expect(await runningEntry(page)).toMatch(/^\/assets\/newer-/);
+  await expect(line).toHaveCount(0);
+
+  // Back returns to the screen before, on the newer build too.
+  await page.goBack();
+  await expect(heading(page)).toHaveText('The app at /');
+  expect(await runningEntry(page)).toMatch(/^\/assets\/newer-/);
+});
+
+test('with no newer deploy, a move to another screen stays in place', async ({ page }) => {
+  await serve(page);
+  await page.goto('/');
+  await signInByCode(page, 'ana@example.com');
+  await expect(page.getByRole('link', { name: 'Dentist on Tuesday' })).toBeVisible();
+  const count = countLoads(page);
+
+  await page.getByRole('link', { name: 'Later' }).click();
+  await expect(heading(page)).toHaveText('The app at /later');
+  expect(count.loads).toBe(0);
+});
+
+// The hold over the reload while hidden is held by test/new-build.test.tsx, where the page's reload is a stand-in: here
+// no later fact would show that a reload never started.
+test("while the app holds, a move stays in place with the line still up, and the line's Reload still loads", async ({ page }) => {
+  const line = await findNewerDeploy(page);
+  const count = countLoads(page);
+  const log: string[] = [];
+  page.on('console', (message) => {
+    if (message.text().startsWith('[app-kit] a newer build waits')) log.push(message.text());
+  });
+  await page.evaluate(() => (window as unknown as { fixtureHoldNewBuild: () => () => void }).fixtureHoldNewBuild());
+
+  await page.getByRole('link', { name: 'Later' }).click();
+  await expect(heading(page)).toHaveText('The app at /later');
+  await expect(line).toBeVisible();
+  await expect.poll(() => log).toEqual(['[app-kit] a newer build waits, held by the app: moving to /later in place']);
+  expect(count.loads).toBe(0);
+  // The line's own Reload is never held.
+  await line.getByRole('button', { name: 'Reload' }).click();
+  await expect.poll(() => count.loads).toBe(1);
+  await expect(heading(page)).toHaveText('The app at /later');
+  expect(await runningEntry(page)).toMatch(/^\/assets\/newer-/);
+});
+
 test("a screen that crashes on a newer server's data reloads once onto the newer build", async ({ page }) => {
   const server = await serve(page);
   await page.goto('/');

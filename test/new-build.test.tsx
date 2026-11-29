@@ -1,12 +1,13 @@
 import { afterEach, expect, mock, test } from 'bun:test';
 import { cleanup, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { NewBuildLine } from '../web/lines';
-import { builtEntry, isNewBuild, lookForNewBuild, runningEntry, unsavedInput, useNewBuild, watchChoices } from '../web/new-build';
+import { builtEntry, forgetNewBuild, holdNewBuild, isNewBuild, loadWaitingBuild, lookForNewBuild, runningEntry, unsavedInput, useNewBuild, watchChoices } from '../web/new-build';
 
 const realFetch = globalThis.fetch;
 
 afterEach(() => {
   cleanup();
+  forgetNewBuild();
   globalThis.fetch = realFetch;
   document.body.innerHTML = '';
   document.head.innerHTML = '';
@@ -118,4 +119,69 @@ test('an app whose view a reload would lose turns the reload by itself off, and 
     delete (window.location as { reload?: unknown }).reload;
     delete (document as { visibilityState?: unknown }).visibilityState;
   }
+});
+
+/** A page on build a whose server now serves build b, with the page's reload counted, for `body` to run in. */
+async function withNewerBuildServed(body: (reload: ReturnType<typeof mock>) => Promise<void>) {
+  document.head.innerHTML = '<script type="module" src="/assets/index-a.js"></script>';
+  globalThis.fetch = mock(async () => new Response('<script type="module" src="/assets/index-b.js"></script>')) as unknown as typeof fetch;
+  const reload = mock(() => {});
+  Object.defineProperty(window.location, 'reload', { value: reload, configurable: true });
+  Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+  const info = console.info;
+  console.info = () => {};
+  try {
+    await body(reload);
+  } finally {
+    console.info = info;
+    delete (window.location as { reload?: unknown }).reload;
+    delete (document as { visibilityState?: unknown }).visibilityState;
+  }
+}
+
+test('a move to another screen loads a newer build once one is found, even over text in the fields', async () => {
+  await withNewerBuildServed(async (reload) => {
+    const { result } = renderHook(() => useNewBuild());
+    // Nothing found yet: the app draws the next screen in place.
+    expect(loadWaitingBuild()).toBe(false);
+    lookForNewBuild();
+    await waitFor(() => expect(result.current).toBe(true));
+    // The screen being left holds a note, which an in-place move would throw away as well.
+    document.body.innerHTML = '<textarea>half a note</textarea>';
+    expect(loadWaitingBuild()).toBe(true);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+});
+
+test('a page from the dev server never finds a newer build, so a move never loads', async () => {
+  await withNewerBuildServed(async (reload) => {
+    document.head.innerHTML = '<script type="module" src="/src/main.tsx"></script>';
+    renderHook(() => useNewBuild());
+    lookForNewBuild();
+    await Promise.resolve();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+    expect(loadWaitingBuild()).toBe(false);
+    expect(reload).not.toHaveBeenCalled();
+  });
+});
+
+test('while the app holds, a newer build loads neither on a move nor while hidden, and loads once every hold is let go', async () => {
+  await withNewerBuildServed(async (reload) => {
+    const { result } = renderHook(() => useNewBuild());
+    lookForNewBuild();
+    await waitFor(() => expect(result.current).toBe(true));
+    const recording = holdNewBuild();
+    const saving = holdNewBuild();
+    expect(loadWaitingBuild()).toBe(false);
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(reload).not.toHaveBeenCalled();
+    // Let go twice, the second time does nothing: the other hold is still in place.
+    recording();
+    recording();
+    expect(loadWaitingBuild()).toBe(false);
+    saving();
+    expect(loadWaitingBuild()).toBe(true);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
 });

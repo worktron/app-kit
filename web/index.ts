@@ -1,6 +1,6 @@
 export { request, ApiError, SIGN_IN_LOOP_MS } from './fetch';
 export { configureConnection, onReconnect, serverReachable, useServerReachable, PROBE_MS } from './connection';
-export { useNewBuild, lookForNewBuild, builtEntry, runningEntry, isNewBuild, unsavedInput, watchChoices, BUILD_CHECK_MS, IDLE_MS } from './new-build';
+export { useNewBuild, lookForNewBuild, loadWaitingBuild, holdNewBuild, builtEntry, runningEntry, isNewBuild, unsavedInput, watchChoices, BUILD_CHECK_MS, IDLE_MS } from './new-build';
 export { onPageReturn, type PageEvents } from './page-return';
 export { savedCopies, useSavedCopy, useSaveAfterDraw, useScreenData, thisBuild, type SavedCopies, type SavedCopy, type CopyStore, type ScreenData } from './saved-copies';
 export { chooseTextSize, followTextSize, TEXT_SIZES, useTextScale, useTextSize, type TextSize, type TextSizeState } from './text-size';

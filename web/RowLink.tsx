@@ -1,7 +1,10 @@
 import { createContext, useContext, type MouseEvent, type ReactNode } from 'react';
 import { Box, type SxProps, type Theme } from '@mui/material';
 
-/** How the app moves to another of its own screens without a page load: its router's navigate. */
+/**
+ * How the app moves to another of its own screens without a page load: its router's navigate. Right after it pushes a
+ * move it counts as a safe moment, it calls `loadWaitingBuild` (new-build.ts), which loads a newer build there instead.
+ */
 export type Navigate = (href: string) => void;
 
 const NavigateContext = createContext<Navigate | null>(null);
