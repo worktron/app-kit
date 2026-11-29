@@ -1384,3 +1384,9 @@ A fault, found by mosquito's iphone-app thread on 2026-11-26. README's iPhone He
 Done when: the README's sample carries both reasons, says why a read-only app still needs the write one (90683), and a README test holds it.
 Needs: nothing.
 Touches: README.md, its README test.
+
+## look-on-move · A page that never leaves the front still learns of a deploy, by looking quietly when the person moves
+Written by: app-kit/update-between-screens
+Goal: v0.87.0's loadWaitingBuild loads a waiting deploy at a move to another screen, but useNewBuild looks for a deploy only when the page comes back in front (onPageReturn: focus, visibility, a back-forward restore), at most once a minute. A doctor who keeps Icarus Labs in front all day without switching windows never has a deploy found, so never gets it at a move. A look started at a move, a minute or more after the last, that records the build as waiting without showing the update line, would let the following move load it, and the line still never appears while the person works. Weighed in update-between-screens' plan review (2026-11-29) and left out of v0.87.0 because it adds a second place where looks start; named in CHANGES.md v0.87.0.
+Done when: with a newer deploy served and the page never hidden or blurred, a move a minute after load looks quietly (no line), and the next move loads the newer build at its address; held by a browser test in web/e2e/kit.e2e.ts and a unit test of the minute between looks.
+Touches: web/new-build.ts, README.md "A newer build at a move to another screen".
