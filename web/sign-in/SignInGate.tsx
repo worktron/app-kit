@@ -8,6 +8,8 @@ import {
   currentAddress,
   forgetAccount,
   googleCallback,
+  heldForSignIn,
+  holdForSignIn,
   lastAccount,
   lastAccountWith,
   lastSignedIn,
@@ -204,8 +206,9 @@ function Gate({
   const { loaded, person } = session;
   const { GoogleReturn } = provider;
   const [signingOut, setSigningOut] = useState(false);
-  // Whether this page has shown the sign-in screen, and so holds the placeholder up until the app is drawn rather than going blank.
-  const [cameThroughSignIn, setCameThroughSignIn] = useState(() => lastSignedIn() !== true);
+  // Whether this page has shown the sign-in screen, and so holds the placeholder up until the app is drawn rather than
+  // going blank; a window loading again in the middle of taking a sign-in, for the provider's renewal, came through it too.
+  const [cameThroughSignIn, setCameThroughSignIn] = useState(() => lastSignedIn() !== true || heldForSignIn());
   // Which app the app has drawn: in an open gate, the one for this person or for nobody, since it starts again on each
   // change; in a closed one there is only the signed-in app, and a sign-out forgets it was drawn.
   const drawnKey = open ? (person?.id ?? 'signed-out') : 'signed-in';
@@ -388,16 +391,17 @@ function Gate({
     };
   }, [remembered, rememberedWith, notice, open, signInAsked, callbackPath, signUp, iphoneSignIn, providerLoaded]);
 
-  // The sign-in the sheet hands back: the line while it is taken, and the sign-in screen with the reason if it fails.
+  // The sign-in a window is handed back: from Apple's sheet, the line while it is taken, as through the sheet's whole trip;
+  // from the browser, where the person has just signed in, the wordmark alone. The sign-in screen with the reason if it fails.
   const useWindow = iphoneSignIn?.useWindow ?? useNoWindow;
   const handedBack = useWindow(session);
   useEffect(() => {
-    if (handedBack.state === 'signing-in') setInSheet(true);
+    if (handedBack.state === 'signing-in' && iphoneSignIn?.opensSheet()) setInSheet(true);
     if (handedBack.state === 'failed') {
       setInSheet(false);
       setNotice(handedBack.message);
     }
-  }, [handedBack]);
+  }, [handedBack, iphoneSignIn]);
 
   // On the page Apple's sheet opens, signed out: straight to Google, once per tab, so Back from Google shows the
   // sign-in screen. React's development mode runs this twice; the second run finds the note written and leaves the
@@ -443,6 +447,13 @@ function Gate({
     shownLine = { key, own: own !== undefined };
     return ['placeholder-with-line', placeholderWithLine?.(own ?? kits) ?? placeholder];
   };
+  // The wordmark alone: where the signed-out page draws it, or, `returning`, the picture for a browser signed in last
+  // time, which the sign-in record names apart.
+  let shownReturning = false;
+  const wordmark = (returning: boolean): [GateShows, ReactNode] => {
+    shownReturning = returning;
+    return ['placeholder', returning ? whileReturning : placeholder];
+  };
   const signingInLine = () =>
     sheetWith === 'microsoft'
       ? withLine('signing-in-with-microsoft', lines?.signingInWithMicrosoft, SIGNING_IN_WITH_MICROSOFT)
@@ -458,7 +469,7 @@ function Gate({
    */
   const openApp = (line: [GateShows, ReactNode] | null): [GateShows, ReactNode] => {
     const holding = (waitForFirstDraw && drawnFor !== drawnKey) || takingHandBack;
-    const over = line ?? (holding ? (person && throughSheet ? signingInLine() : (['placeholder', person && !cameThroughSignIn ? whileReturning : placeholder] as [GateShows, ReactNode])) : null);
+    const over = line ?? (holding ? (person && throughSheet ? signingInLine() : wordmark(!!person && !cameThroughSignIn)) : null);
     return [
       over ? over[0] : person ? 'app' : 'app-signed-out',
       <PersonContext.Provider value={person}>
@@ -478,12 +489,12 @@ function Gate({
     if (signingOut) return ['placeholder', placeholder];
     // Leaving for the provider's renewal of its cookie: what stood before stays until the page goes, and the app, not yet
     // drawn, never starts, so its requests do not go out for a page about to load again.
-    if (session.renewing) return throughSheet ? signingInLine() : ['placeholder', person && !cameThroughSignIn ? whileReturning : placeholder];
+    if (session.renewing) return throughSheet ? signingInLine() : wordmark(!!person && !cameThroughSignIn);
     if (!loaded) {
       // An open gate draws the app at once for a browser that was not signed in last time, but not on a page where the
       // gate itself has a step to run once the provider is in: the return from Google, and the page Apple's sheet opens.
       if (open && lastSignedIn() !== true && !returningFromGoogle && !iphoneSignIn?.asked()) return openApp(null);
-      return ['placeholder', lastSignedIn() !== true ? placeholder : whileReturning];
+      return wordmark(!cameThroughSignIn);
     }
 
     if (!person) {
@@ -514,6 +525,8 @@ function Gate({
         }
         if (inSheet) return open ? openApp(signingInLine()) : signingInLine();
       }
+      // A window taking the sign-in the browser handed back: the wordmark, the same picture until the app.
+      if (takingHandBack) return open ? openApp(null) : wordmark(false);
       if (open && !signInAsked) return openApp(null);
       return signInScreen;
     }
@@ -525,7 +538,7 @@ function Gate({
     // Until the app has drawn its first data, it renders, so its requests go out, but nothing of it shows: the whole
     // screen appears at once. The wrapper is always there, with no box of its own, so drawing the app never remounts it.
     const holding = (waitForFirstDraw && drawnFor !== drawnKey) || takingHandBack;
-    const held: [GateShows, ReactNode] = throughSheet ? signingInLine() : ['placeholder', cameThroughSignIn ? placeholder : whileReturning];
+    const held: [GateShows, ReactNode] = throughSheet ? signingInLine() : wordmark(!cameThroughSignIn);
     return [
       holding ? held[0] : 'app',
       <PersonContext.Provider value={person}>
@@ -562,12 +575,19 @@ function Gate({
     }
     recordedSignedIn.current = signedIn;
   }, [loaded, personId]);
+  const returningPicture = shows === 'placeholder' && shownReturning;
   useLayoutEffect(() => {
-    recordSignInStep(shows, lineKey ? { key: lineKey, own: ownLine } : undefined);
-  }, [shows, lineKey, ownLine]);
+    recordSignInStep(returningPicture ? 'placeholder-returning' : shows, lineKey ? { key: lineKey, own: ownLine } : undefined);
+  }, [shows, returningPicture, lineKey, ownLine]);
   useLayoutEffect(() => {
     if (shows === 'app' && !renewing) signInRecordEnds();
   }, [shows, renewing]);
+  // From the hand-back until the app or the sign-in screen, a load of this window, as the provider's renewal makes,
+  // draws the same picture: the first frame's script and this gate read the mark.
+  useLayoutEffect(() => {
+    if (takingHandBack) holdForSignIn(true);
+    else if ((shows === 'app' || shows === 'app-signed-out' || shows === 'sign-in') && !renewing) holdForSignIn(false);
+  }, [takingHandBack, shows, renewing]);
   useEffect(() => {
     if (renewing) recordSignInStep('renewing');
   }, [renewing]);

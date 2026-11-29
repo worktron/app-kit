@@ -3,7 +3,7 @@ import { cpSync, mkdirSync, mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { firstFrameFont, firstPaint, firstPaintScript, firstPaintStyle, type BuiltFiles, type FirstPaintOptions } from '../web/first-paint';
-import { lastSignedIn, rememberSignedIn } from '../web/sign-in/remembered';
+import { heldForSignIn, holdForSignIn, lastSignedIn, rememberSignedIn } from '../web/sign-in/remembered';
 
 const SCHEMES = {
   light: { background: '#fff8f0', color: '#2c2420' },
@@ -18,6 +18,7 @@ afterEach(() => {
   delete document.documentElement.dataset.scheme;
   document.documentElement.removeAttribute('data-signed-in-before');
   window.localStorage.clear();
+  window.sessionStorage.clear();
 });
 
 /** The system's setting, and a way to change it as the person's Mac or phone does at sunset. */
@@ -82,6 +83,19 @@ test('marks the page when the gate remembers this browser as signed in, and only
   // The gate's own record, so the script and the gate read the same key.
   rememberSignedIn(true);
   expect(lastSignedIn()).toBe(true);
+  run({ schemes: SCHEMES });
+  expect(marked()).toBe(true);
+});
+
+test("a window loading again in the middle of taking a sign-in, for the provider's renewal, is not marked, so it draws the same picture as before the load", () => {
+  const marked = () => document.documentElement.hasAttribute('data-signed-in-before');
+  rememberSignedIn(true);
+  // The gate's own mark, held from the browser's hand-back until the app is drawn.
+  holdForSignIn(true);
+  expect(heldForSignIn()).toBe(true);
+  run({ schemes: SCHEMES });
+  expect(marked()).toBe(false);
+  holdForSignIn(false);
   run({ schemes: SCHEMES });
   expect(marked()).toBe(true);
 });

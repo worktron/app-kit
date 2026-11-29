@@ -1,5 +1,5 @@
 import { local, read, session, thisWindow, write, type KeyValueStore } from '../storage';
-import { SIGNED_IN_KEY } from './names.js';
+import { HELD_FOR_SIGN_IN_KEY, SIGNED_IN_KEY } from './names.js';
 import type { SignInWith } from './provider';
 
 const ACCOUNT_KEY = 'app-kit.lastAccount';
@@ -21,6 +21,19 @@ export function lastSignedIn(store: () => KeyValueStore = local): boolean | null
 
 export function rememberSignedIn(signedIn: boolean, store: () => KeyValueStore = local): void {
   write(store, SIGNED_IN_KEY, signedIn ? '1' : '0');
+}
+
+/**
+ * Whether this tab is a window taking a sign-in it was handed back, from the hand-back until the app is drawn, so a
+ * page load in between (the provider's cookie renewal) draws the same picture as before it. In the tab's own storage,
+ * which the first frame's script reads too: the renewal is WebKit's, in the Mac and iPhone windows, never Android's.
+ */
+export function heldForSignIn(store: () => KeyValueStore = session): boolean {
+  return read(store, HELD_FOR_SIGN_IN_KEY) === '1';
+}
+
+export function holdForSignIn(held: boolean, store: () => KeyValueStore = session): void {
+  write(store, HELD_FOR_SIGN_IN_KEY, held ? '1' : null);
 }
 
 /**

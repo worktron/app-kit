@@ -6,8 +6,9 @@ import { fakeTauri, handOverSignIn, windowAsksForSignIn } from '../../tauri/play
 // The sign-in record of a Google sign-in of the Mac app, as the server's log has it: the window, on the fake shell, opens
 // the browser; the browser tab, in a profile of its own as the default browser is, goes to Google, comes back and hands
 // the sign-in over on its click; the window signs in with it, leaves once for the provider's cookie renewal, as Clerk's
-// does in WebKit, and draws the app. Google is the stand-in's trip to its return. The server's code and status routes
-// are answered here, as the other desktop sign-in tests answer them; the record goes to the fixture's own server.
+// does in WebKit, and draws the app, with one picture from the hand-back to the app. Google is the stand-in's trip to
+// its return. The server's code and status routes are answered here, as the other desktop sign-in tests answer them;
+// the record goes to the fixture's own server.
 
 const APP = 'The app at /';
 /** The Mac app's web view, and the Mac's default browser, as their user agents say; Playwright's own says Windows. */
@@ -17,10 +18,24 @@ const MAC_CHROME = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/
 /** The record's id for a window's nonce, as both pages work it out. */
 const recordId = (nonce: string) => createHash('sha256').update(`app-kit sign-in record:${nonce}`).digest('hex').slice(0, 12);
 
-/** The lines the fixture's server printed for one sign-in, in the order it printed them. */
+/** A line's place in the sign-in: the page's clock, then its count on the page, which starts again at each load. */
+const placeOf = (line: string) => {
+  const [, time, count] = /^\[sign-in\] [0-9a-f]{12} (\d\d:\d\d:\d\d\.\d{3}) .*? #(\d+): /.exec(line)!;
+  return { time, count: Number(count) };
+};
+
+/**
+ * The lines the fixture's server printed for one sign-in, sorted by time and count: each step goes as its own request,
+ * so two sent in the same millisecond can reach the server, and be printed, in either order.
+ */
 async function printed(page: Page, id: string): Promise<string[]> {
   const lines = (await (await page.request.get('/api/test-sign-in-record')).json()) as string[];
-  return lines.filter((line) => line.startsWith(`[sign-in] ${id} `));
+  return lines
+    .filter((line) => line.startsWith(`[sign-in] ${id} `))
+    .sort((a, b) => {
+      const [first, second] = [placeOf(a), placeOf(b)];
+      return first.time.localeCompare(second.time) || first.count - second.count;
+    });
 }
 
 /** A line without its id and time: where, the page's count, and what it showed or did. */
@@ -76,22 +91,24 @@ test('a Google sign-in of the Mac app leaves one record in the server log: each 
     .toEqual(['#2: shows the app, signed in', '#7: heard the app signed in']);
   const lines = await printed(window, id);
   for (const line of lines) expect(line).toMatch(new RegExp(String.raw`^\[sign-in\] ${id} \d\d:\d\d:\d\d\.\d{3} (${WINDOW}|${TAB}) #\d+: `));
-  // As the window's record stands today, before the repeated screens are cut: its own line, then the wordmark with
-  // "Signing in with Google.", then the renewal's load and the wordmark again before the app. Its count starts again
-  // on the load the renewal makes.
+  // The window: its own line while the browser is out, then, from the browser's hand-back to the app, one picture, the
+  // wordmark alone, before and after the renewal's load, with no "Signing in with Google." after the person signed in
+  // with Google a moment ago. Its count starts again on the load the renewal makes.
   expect(from(lines, WINDOW)).toEqual([
     "#1: shows the app's sign-in screen",
     '#2: opened the browser to sign in',
     "#3: shows the app's own screen finish-in-browser",
     '#4: got the sign-in back from the browser',
     '#5: signs in with what the browser handed back',
-    '#6: shows the wordmark with "Signing in with Google."',
+    '#6: shows the wordmark',
     '#7: signed in',
     "#8: leaves to renew the sign-in provider's cookie",
     '#9: signed in with it',
     '#1: shows the wordmark',
     '#2: shows the app, signed in',
   ]);
+  // Before its code loaded too: the first frame drew the name where the signed-out page draws it, not in the bar.
+  expect(await window.evaluate(() => document.documentElement.hasAttribute('data-signed-in-before'))).toBe(false);
   // The tab: "Opening Google.", Google's return on the wordmark, then the hand-over page, which the gate draws as the app.
   expect(from(lines, TAB)).toEqual([
     '#1: shows the wordmark with "Opening Google."',
@@ -104,6 +121,11 @@ test('a Google sign-in of the Mac app leaves one record in the server log: each 
     "#6: opened the app's link with the code",
     '#7: heard the app signed in',
   ]);
+  // Each line the kit draws under the wordmark shows once in the whole sign-in, at its own step, and "Signing in with
+  // Google." not at all: the person did that in the browser.
+  const said = (words: string) => lines.filter((line) => line.endsWith(`"${words}"`)).length;
+  expect(said('Opening Google.')).toBe(1);
+  expect(said('Signing in with Google.')).toBe(0);
   // Nothing of the window's secret or its fingerprint, the code or the account reaches the log.
   for (const line of lines) expect(line).not.toMatch(/[0-9a-f]{32}|stand-in-ticket|@example\.com/);
 

@@ -6,3 +6,6 @@ export const SIGNED_IN_KEY: 'app-kit.signedIn';
 
 /** The attribute the first frame's script sets on <html> before the first paint when SIGNED_IN_KEY holds '1'. */
 export const SIGNED_IN_BEFORE: 'data-signed-in-before';
+
+/** The tab storage key holding '1' while a window takes a sign-in it was handed back, until the app is drawn. */
+export const HELD_FOR_SIGN_IN_KEY: 'app-kit.heldForSignIn';

@@ -6,7 +6,7 @@
 // last time, so the page's own CSS can draw, before the code loads, what a returning browser will see (README, "The
 // name before the code, in one picture or two").
 
-import { SIGNED_IN_BEFORE, SIGNED_IN_KEY } from './sign-in/names.js';
+import { HELD_FOR_SIGN_IN_KEY, SIGNED_IN_BEFORE, SIGNED_IN_KEY } from './sign-in/names.js';
 
 const VARIABLE = /^--[A-Za-z0-9_-]+$/;
 const DEFAULT_VARIABLES = { background: '--page-background', color: '--page-color' };
@@ -64,7 +64,8 @@ export function firstPaintScript(options) {
     '  }',
     '  paint();',
     // Before the first paint, as the head runs before the body. Blocked storage, as in some private windows, leaves no mark.
-    `  try { if (window.localStorage.getItem(${JSON.stringify(SIGNED_IN_KEY)}) === '1') root.setAttribute(${JSON.stringify(SIGNED_IN_BEFORE)}, ''); } catch (e) {}`,
+    // A window loading again in the middle of a sign-in, for the provider's renewal, keeps the signed-out page's picture.
+    `  try { if (window.localStorage.getItem(${JSON.stringify(SIGNED_IN_KEY)}) === '1' && window.sessionStorage.getItem(${JSON.stringify(HELD_FOR_SIGN_IN_KEY)}) !== '1') root.setAttribute(${JSON.stringify(SIGNED_IN_BEFORE)}, ''); } catch (e) {}`,
     choose
       ? ''
       : "  if (window.matchMedia) window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', paint);",

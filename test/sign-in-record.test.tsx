@@ -1,6 +1,7 @@
 // The page's half of the sign-in record: what the gate, the desktop app's window and the browser page that hands the
 // sign-in over send, when they send it, and under which id. The server's half is sign-in-record-server.test.ts.
 import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
+import type { ReactNode } from 'react';
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { GATE_SHOWS_ATTRIBUTE, SignInGate, useSignIn, useSignOut } from '../web/sign-in/SignInGate';
 import { SIGN_IN_RECORD_PATH } from '../web/sign-in/record-names';
@@ -64,8 +65,8 @@ function SignInScreen() {
 }
 
 /** The gate, given the window's sign-in when `inWindow`, as a Mac or iPhone app's gate is, with its line under the name. */
-function draw(provider: StandInSignIn, { inWindow = false, waitForFirstDraw = false } = {}) {
-  const shared = { provider, placeholder: <div role="progressbar" />, signedOut: <SignInScreen />, waitForFirstDraw };
+function draw(provider: StandInSignIn, { inWindow = false, waitForFirstDraw = false, whileReturning = undefined as ReactNode } = {}) {
+  const shared = { provider, placeholder: <div role="progressbar" />, signedOut: <SignInScreen />, waitForFirstDraw, whileReturning };
   return render(
     inWindow ? (
       <SignInGate {...shared} iphoneSignIn={iphoneSignInForGate({ scheme: 'example-app' })} placeholderWithLine={(line: string) => <p role="status">{line}</p>}>
@@ -159,7 +160,8 @@ test("the window records the browser's hand-back and the provider's renewal, and
     'asked-browser',
     'link-arrived',
     'window-signing-in',
-    'placeholder-with-line signing-in-with-google',
+    // The person signed in with Google in the browser a moment ago: the wordmark alone, with no line.
+    'placeholder',
     'signed-in',
     // Clerk's renewal starts as the sign-in lands, before the server has answered that the window took the code.
     'renewing',
@@ -167,16 +169,22 @@ test("the window records the browser's hand-back and the provider's renewal, and
   ]);
   expect(sessionStorage.getItem(RECORD_KEY)).toBe(signInRecordId(nonce));
 
-  // Back from the renewal: the same tab, signed in.
+  // Back from the renewal: the same tab, signed in, with the same wordmark while the provider loads, not the picture
+  // for a browser signed in last time.
   beacons.length = 0;
   newPage('/');
-  draw(standInSignIn({ store: sessionStorage }));
-  await waitFor(async () => expect(await steps()).toEqual(['app']));
+  const back = standInSignIn({ store: sessionStorage, loaded: false });
+  draw(back, { inWindow: true, whileReturning: <div role="progressbar">in the bar</div> });
+  expect(screen.getByRole('progressbar').textContent).toBe('');
+  await act(async () => back.finishLoading());
+  await waitFor(async () => expect(await steps()).toEqual(['placeholder', 'app']));
+  // Drawn, the app is what a later load of this tab returns to: the picture for a browser signed in last time.
+  expect(sessionStorage.getItem('app-kit.heldForSignIn')).toBeNull();
   expect(new Set((await sent()).map((step) => step.id))).toEqual(new Set([signInRecordId(nonce)]));
   expect(sessionStorage.getItem(RECORD_KEY)).toBeNull();
 });
 
-test('a window taking the sign-in handed back holds its line until the server has heard it was taken, so the app never shows before the renewal', async () => {
+test('a window taking the sign-in handed back holds the wordmark until the server has heard it was taken, so the app never shows before the renewal', async () => {
   listenForDesktopSignIn();
   const { codeFor } = serveDesktopSignIn(() => 'ana@example.com');
   // The server's answer that the window took the code, held until the test lets it go.
@@ -193,13 +201,13 @@ test('a window taking the sign-in handed back holds its line until the server ha
   const nonce = new URL(desktopSignInAddress(null)).searchParams.get('nonce')!;
   const code = await codeFor(nonce);
   await act(async () => void window.dispatchEvent(new CustomEvent(DESKTOP_SIGN_IN_EVENT, { detail: { ticket: code, nonce } })));
-  // Signed in, recorded as the gate drew with the person: what it showed then is the line, not the app.
+  // Signed in, recorded as the gate drew with the person: what it showed then is the wordmark, not the app.
   await waitFor(async () => expect(await steps()).toContain('signed-in'));
-  expect(document.documentElement.getAttribute(GATE_SHOWS_ATTRIBUTE)).toBe('placeholder-with-line');
+  expect(document.documentElement.getAttribute(GATE_SHOWS_ATTRIBUTE)).toBe('placeholder');
   expect(left).toBe(0);
   await act(async () => letGo());
   await waitFor(() => expect(left).toBe(1));
-  expect(document.documentElement.getAttribute(GATE_SHOWS_ATTRIBUTE)).toBe('placeholder-with-line');
+  expect(document.documentElement.getAttribute(GATE_SHOWS_ATTRIBUTE)).toBe('placeholder');
   expect(await steps()).not.toContain('app');
 });
 

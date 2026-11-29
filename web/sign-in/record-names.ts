@@ -30,6 +30,7 @@ export type Surface = keyof typeof SURFACES;
 export const STEPS = {
   // What the sign-in gate shows: its `data-sign-in-gate` value.
   placeholder: 'shows the wordmark',
+  'placeholder-returning': 'shows the wordmark as for a browser signed in last time',
   'placeholder-with-line': 'shows the wordmark with',
   'sign-in': "shows the app's sign-in screen",
   app: 'shows the app, signed in',
