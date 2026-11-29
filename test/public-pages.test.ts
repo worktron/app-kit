@@ -73,12 +73,12 @@ describe('writePublicPages', () => {
     // Dark under the page's scheme mark, which a script sets from the chosen mode, and again under the device's dark
     // setting for a page no script has marked.
     expect(privacy).toMatch(new RegExp(`\\[data-scheme="dark"\\]\\{[^}]*--mui-palette-background-default:${plainColors().dark.bg}`));
-    expect(privacy).toMatch(new RegExp(`@media \\(prefers-color-scheme: dark\\)\\{:root:not\\(\\[data-scheme\\]\\)\\{[^}]*--mui-palette-background-default:${plainColors().dark.bg}`));
+    expect(privacy).toMatch(new RegExp(`@media \\(prefers-color-scheme: dark\\)\\{:where\\(:root\\):not\\(\\[data-scheme\\]\\)\\{[^}]*--mui-palette-background-default:${plainColors().dark.bg}`));
     // The app's own dark style, written through the theme, comes along the same way, right after its marked rule.
-    expect(privacy).toMatch(/\*:where\(\[data-scheme="dark"\]\) (\.[\w-]+)\{color:#abcdef;\}@media \(prefers-color-scheme: dark\)\{\*:where\(:root:not\(\[data-scheme\]\)\) \1\{color:#abcdef;\}\}/);
+    expect(privacy).toMatch(/\*:where\(\[data-scheme="dark"\]\) (\.[\w-]+)\{color:#abcdef;\}@media \(prefers-color-scheme: dark\)\{\*:where\(:where\(:root\):not\(\[data-scheme\]\)\) \1\{color:#abcdef;\}\}/);
     expect(privacy).toContain(':root { --shop-line: #ddd; }');
     // And the app's own dark rule in its style.
-    expect(privacy).toContain('[data-scheme="dark"] .shop-note { color: #fedcba; }@media (prefers-color-scheme: dark){:root:not([data-scheme]) .shop-note{ color: #fedcba; }}');
+    expect(privacy).toContain('[data-scheme="dark"] .shop-note { color: #fedcba; }@media (prefers-color-scheme: dark){:where(:root):not([data-scheme]) .shop-note{ color: #fedcba; }}');
   });
 
   test('the named font is asked for first in the head, and only that one', () => {

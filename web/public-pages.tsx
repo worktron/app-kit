@@ -101,15 +101,16 @@ const STYLE_TAG = /<style([^>]*)>([^<]*)<\/style>/g;
 /** A rule inside it with no rule inside it: its selectors and its declarations. */
 const RULE = /([^{}]*)\{([^{}]*)\}/g;
 const DARK_MARK = `[${SCHEME_ATTRIBUTE}="dark"]`;
-const NO_MARK = `:root:not([${SCHEME_ATTRIBUTE}])`;
+/** No scheme mark on the page, at the weight of the mark it stands for: one attribute, since :where() counts for nothing. */
+const NO_MARK = `:where(:root):not([${SCHEME_ATTRIBUTE}])`;
 
 /**
  * The markup with every rule written for the page's dark mark followed by its copy for a page no script has marked,
  * under the device's dark setting, so a reader that runs no script, as a store's link check does, still sees the page
  * dark on a dark device: the theme's dark variables, the app's own dark styles from `theme.applyStyles('dark', …)`, and
  * those in its `style`.
- * Each copy sits right after its rule, inside any media rule around it, so it wins over the light rule before it as the
- * original does.
+ * Each copy sits right after its rule, inside any media rule around it, at the same weight, so it wins and loses where
+ * the original does.
  */
 function darkWithoutScript(markup: string): string {
   return markup.replace(STYLE_TAG, (tag: string, attributes: string, css: string) =>
