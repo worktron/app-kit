@@ -2,10 +2,10 @@ import { expect, test, type Page, type Route } from '@playwright/test';
 import { plainColors } from '../../look';
 import { takeFrames, watchFrames } from '../playwright';
 
-// The Appearance row (web/AppearanceSetting.tsx) on the fixture's settings page (fixture/look.html), in Chromium, with
-// the device in light and again in dark: choosing the other mode draws the page in it at once, the page's edge, the
-// browser's own controls and the phone's bar with it; a reload starts in it, every frame before the code and after it;
-// the device changing leaves a chosen mode alone; and Same as the device follows the device again.
+// The Appearance row (web/AppearanceSetting.tsx) above Text size on the fixture's settings page (fixture/look.html), in
+// Chromium, with the device in light and again in dark: choosing the other mode draws the page in it at once, the page's
+// edge, the browser's own controls and the phone's bar with it; a reload starts in it, every frame before the code and
+// after it; the device changing leaves a chosen mode alone; and Same as the device follows the device again.
 
 /** The fixture's first-frame colors (fixture/vite.config.ts), which the head script paints before the code loads. */
 const FIRST_FRAME = { light: '#f4efe6', dark: '#14110f' } as const;
@@ -48,6 +48,12 @@ for (const device of ['light', 'dark'] as const) {
     await page.goto('/look.html');
     const menu = page.getByRole('combobox', { name: 'Appearance' });
     await expect(menu).toHaveText('Same as the device');
+    // The row sits right above Text size, in the same column.
+    const appearance = (await menu.boundingBox())!;
+    const textSize = (await page.getByRole('combobox', { name: 'Text size' }).boundingBox())!;
+    expect(appearance.y + appearance.height).toBeLessThanOrEqual(textSize.y);
+    expect(textSize.y - appearance.y).toBeLessThan(80);
+    expect(Math.round(appearance.x + appearance.width)).toBe(Math.round(textSize.x + textSize.width));
     expect(await drawn(page)).toEqual(expected(device));
 
     await choose(page, label);
