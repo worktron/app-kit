@@ -90,6 +90,34 @@ test('a body past its size is refused before it is read', async () => {
   expect(record()).toEqual([]);
 });
 
+test('a body sent without its length is read only to its size: past it, refused; within it, read whole across its pieces', async () => {
+  const streamed = (text: string) => {
+    const bytes = new TextEncoder().encode(text);
+    // In pieces of 1 KB, as a body sent in chunks arrives, with no length said first.
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let at = 0; at < bytes.length; at += 1024) controller.enqueue(bytes.slice(at, at + 1024));
+        controller.close();
+      },
+    });
+    return closedApp().fetch(
+      new ServerRequest(`http://localhost:3000${SIGN_IN_RECORD_PATH}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=UTF-8', 'Sec-Fetch-Site': 'same-origin' },
+        body,
+        duplex: 'half',
+      } as RequestInit),
+    );
+  };
+  const tooLong = await streamed(JSON.stringify({ id: ID, zone: 0, steps: [step({ padding: 'x'.repeat(RECORD_BODY_BYTES * 4) })] }));
+  expect(tooLong.status).toBe(413);
+  expect(record()).toEqual([]);
+  const steps = Array.from({ length: 20 }, (_, n) => step({ n: n + 1 }));
+  expect(JSON.stringify({ id: ID, zone: 0, steps }).length).toBeGreaterThan(1024);
+  expect((await streamed(JSON.stringify({ id: ID, zone: 0, steps }))).status).toBe(204);
+  expect(record()).toHaveLength(20);
+});
+
 test('past its steps a sign-in prints one line saying the rest are dropped, and another sign-in still prints', async () => {
   const app = closedApp();
   for (let n = 1; n <= RECORD_STEPS_PER_SIGN_IN + 5; n++) await send(app, { id: ID, zone: 0, steps: [step({ n })] });
@@ -103,7 +131,7 @@ test('past its steps a sign-in prints one line saying the rest are dropped, and 
 test('past its lines in a minute the record prints one line saying so, and prints again in the next minute', async () => {
   let now = 0;
   const app = new Hono();
-  app.post(SIGN_IN_RECORD_PATH, signInRecordRoute((line) => printed.push(line), () => now));
+  app.post(SIGN_IN_RECORD_PATH, signInRecordRoute((line) => printed.push(line), { now: () => now }));
   const signIns = Math.ceil((RECORD_LINES_PER_MINUTE + 10) / 20);
   for (let i = 0; i < signIns; i++) {
     const id = i.toString(16).padStart(12, '0');
@@ -114,6 +142,13 @@ test('past its lines in a minute the record prints one line saying so, and print
   now = 60_000;
   await send(app, { id: 'bbbbbbbbbbbb', zone: 0, steps: [step()] });
   expect(record().at(-1)).toStartWith('[sign-in] bbbbbbbbbbbb ');
+});
+
+test('a server can set its own cap for a minute, as a test server many browser tests share does', async () => {
+  const app = appServer({ service: 'fixture', print: (line) => printed.push(line), signInRecordLinesPerMinute: 3 });
+  await send(app, { id: ID, zone: 0, steps: Array.from({ length: 5 }, (_, n) => step({ n: n + 1 })) });
+  expect(record().filter((line) => line.includes('#'))).toHaveLength(3);
+  expect(record().at(-1)).toBe('[sign-in] past 3 steps this minute: dropping steps until the next');
 });
 
 test('another website\'s page cannot write to the record', async () => {

@@ -2,7 +2,7 @@
 // sign-in over send, when they send it, and under which id. The server's half is sign-in-record-server.test.ts.
 import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
-import { SignInGate, useSignIn } from '../web/sign-in/SignInGate';
+import { GATE_SHOWS_ATTRIBUTE, SignInGate, useSignIn, useSignOut } from '../web/sign-in/SignInGate';
 import { SIGN_IN_RECORD_PATH } from '../web/sign-in/record-names';
 import { ensureSignInRecord, recordSignInScreen, recordSignInStep, resetSignInRecord, signInRecordId } from '../web/sign-in/record';
 import { googleCallback } from '../web/sign-in/remembered';
@@ -174,6 +174,54 @@ test("the window records the browser's hand-back and the provider's renewal, and
   await waitFor(async () => expect(await steps()).toEqual(['app']));
   expect(new Set((await sent()).map((step) => step.id))).toEqual(new Set([signInRecordId(nonce)]));
   expect(sessionStorage.getItem(RECORD_KEY)).toBeNull();
+});
+
+test('a window taking the sign-in handed back holds its line until the server has heard it was taken, so the app never shows before the renewal', async () => {
+  listenForDesktopSignIn();
+  const { codeFor } = serveDesktopSignIn(() => 'ana@example.com');
+  // The server's answer that the window took the code, held until the test lets it go.
+  const served = globalThis.fetch;
+  let letGo = () => {};
+  const held = new Promise<void>((resolve) => (letGo = resolve));
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith('/taken')) await held;
+    return served(input, init);
+  }) as typeof fetch;
+  let left = 0;
+  // No wait for the app's first draw: signed in, the app would show at once.
+  draw(standInSignIn({ store: sessionStorage, renewsAfterSignIn: true, leaveForRenewal: () => void left++ }), { inWindow: true });
+  const nonce = new URL(desktopSignInAddress(null)).searchParams.get('nonce')!;
+  const code = await codeFor(nonce);
+  await act(async () => void window.dispatchEvent(new CustomEvent(DESKTOP_SIGN_IN_EVENT, { detail: { ticket: code, nonce } })));
+  // Signed in, recorded as the gate drew with the person: what it showed then is the line, not the app.
+  await waitFor(async () => expect(await steps()).toContain('signed-in'));
+  expect(document.documentElement.getAttribute(GATE_SHOWS_ATTRIBUTE)).toBe('placeholder-with-line');
+  expect(left).toBe(0);
+  await act(async () => letGo());
+  await waitFor(() => expect(left).toBe(1));
+  expect(document.documentElement.getAttribute(GATE_SHOWS_ATTRIBUTE)).toBe('placeholder-with-line');
+  expect(await steps()).not.toContain('app');
+});
+
+test('Sign out starts a record, so the log has the sign-out and the sign-in screen after it', async () => {
+  function App() {
+    const signOut = useSignOut();
+    return (
+      <main>
+        <h1>The app</h1>
+        <button onClick={() => signOut?.()}>Sign out</button>
+      </main>
+    );
+  }
+  render(
+    <SignInGate provider={standInSignIn({ person: { id: 'p1', email: 'ana@example.com' } })} placeholder={<div role="progressbar" />} signedOut={<SignInScreen />}>
+      <App />
+    </SignInGate>,
+  );
+  expect(await steps()).toEqual([]);
+  await act(async () => screen.getByRole('button', { name: 'Sign out' }).click());
+  await waitFor(() => expect(screen.getByRole('heading').textContent).toBe('Sign in'));
+  expect(await steps()).toEqual(['app', 'signed-out', 'placeholder', 'sign-in']);
 });
 
 test("an app's own screen goes in the record by its name, and a name in any other shape is dropped, saying so", async () => {

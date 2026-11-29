@@ -84,16 +84,54 @@ export function signInRecordLine(id: string, zone: number, step: RecordStep): st
   return `${SIGN_IN_RECORD_PREFIX} ${id} ${clock(step.at, zone)} ${SURFACES[step.surface]} #${step.n}: ${wordsFor(step)}`;
 }
 
-/** The route `appServer` answers at `SIGN_IN_RECORD_PATH`. `now` is the server's clock, for tests. */
-export function signInRecordRoute(print: (line: string) => void, now: () => number = Date.now) {
+/**
+ * The request's body as text, read no further than `most` bytes: null past them, so a body sent without its length
+ * is never read whole.
+ */
+async function bodyUpTo(request: Request, most: number): Promise<string | null> {
+  if (!request.body) return '';
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let read = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      read += value.byteLength;
+      if (read > most) {
+        await reader.cancel().catch(() => undefined);
+        return null;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return '';
+  }
+  const bytes = new Uint8Array(read);
+  let at = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+/**
+ * The route `appServer` answers at `SIGN_IN_RECORD_PATH`. `linesPerMinute` caps what it prints a minute in all,
+ * RECORD_LINES_PER_MINUTE unless given; `now` is the server's clock, for tests.
+ */
+export function signInRecordRoute(
+  print: (line: string) => void,
+  { linesPerMinute = RECORD_LINES_PER_MINUTE, now = Date.now }: { linesPerMinute?: number; now?: () => number } = {},
+) {
   const signIns = new Map<string, { steps: number; last: number; toldDropped: boolean }>();
   let minute = { start: 0, lines: 0, toldDropped: false };
 
   return async (c: Context) => {
     const length = Number(c.req.header('content-length') ?? '0');
     if (length > RECORD_BODY_BYTES) return c.json({ error: 'Too long.' }, 413);
-    const text = await c.req.text().catch(() => '');
-    if (text.length > RECORD_BODY_BYTES) return c.json({ error: 'Too long.' }, 413);
+    const text = await bodyUpTo(c.req.raw, RECORD_BODY_BYTES);
+    if (text === null) return c.json({ error: 'Too long.' }, 413);
     let parsed: unknown = null;
     try {
       parsed = JSON.parse(text);
@@ -104,8 +142,17 @@ export function signInRecordRoute(print: (line: string) => void, now: () => numb
     if (!body) return c.json({ error: 'Not a sign-in record.' }, 400);
 
     const time = now();
-    for (const [id, signIn] of signIns) if (signIn.last + KEPT_MS <= time) signIns.delete(id);
-    if (time - minute.start >= 60_000) minute = { start: time, lines: 0, toldDropped: false };
+    // Once a minute, sign-ins quiet for half an hour are forgotten.
+    if (time - minute.start >= 60_000) {
+      minute = { start: time, lines: 0, toldDropped: false };
+      for (const [id, signIn] of signIns) if (signIn.last + KEPT_MS <= time) signIns.delete(id);
+    }
+    // A sign-in is counted only once one of its lines is printed, so the minute's cap bounds how many are kept.
+    if (!signIns.has(body.id) && minute.lines >= linesPerMinute) {
+      if (!minute.toldDropped) print(`${SIGN_IN_RECORD_PREFIX} past ${linesPerMinute} steps this minute: dropping steps until the next`);
+      minute.toldDropped = true;
+      return c.body(null, 204);
+    }
     const signIn = signIns.get(body.id) ?? { steps: 0, last: time, toldDropped: false };
     signIns.set(body.id, signIn);
     signIn.last = time;
@@ -116,8 +163,8 @@ export function signInRecordRoute(print: (line: string) => void, now: () => numb
         signIn.toldDropped = true;
         continue;
       }
-      if (minute.lines >= RECORD_LINES_PER_MINUTE) {
-        if (!minute.toldDropped) print(`${SIGN_IN_RECORD_PREFIX} past ${RECORD_LINES_PER_MINUTE} steps this minute: dropping steps until the next`);
+      if (minute.lines >= linesPerMinute) {
+        if (!minute.toldDropped) print(`${SIGN_IN_RECORD_PREFIX} past ${linesPerMinute} steps this minute: dropping steps until the next`);
         minute.toldDropped = true;
         continue;
       }

@@ -78,6 +78,11 @@ export interface AppServerOptions {
    * permissions is not held to cross-origin rules and needs no listing unless its writes are refused.
    */
   otherSites?: readonly string[];
+  /**
+   * The most sign-in record lines printed a minute, RECORD_LINES_PER_MINUTE unless given. A test server that many
+   * browser tests sign in through at once gives more, so one test's record never runs into another's.
+   */
+  signInRecordLinesPerMinute?: number;
 }
 
 /**
@@ -88,7 +93,7 @@ export interface AppServerOptions {
  * answered as JSON; and a JSON 404 under `/api/`. The app's own routes go on it after, its sign-in check included, so
  * the health route answers before the check runs.
  */
-export function appServer({ service, print = console.log, otherSites = [] }: AppServerOptions): Hono {
+export function appServer({ service, print = console.log, otherSites = [], signInRecordLinesPerMinute }: AppServerOptions): Hono {
   const app = new Hono();
   app.use(requestLog(print));
   // A listed site's page may send the person's cookies too, as the app's own page does.
@@ -96,7 +101,7 @@ export function appServer({ service, print = console.log, otherSites = [] }: App
   app.use(otherSiteCheck(otherSites, print));
   app.get('/api/health', (c) => c.json({ ok: true, service, commit: process.env.RAILWAY_GIT_COMMIT_SHA ?? null }));
   // Answered before any sign-in check of the app's own, as the health route is: the pages that send it are signed out.
-  app.post(SIGN_IN_RECORD_PATH, signInRecordRoute(print));
+  app.post(SIGN_IN_RECORD_PATH, signInRecordRoute(print, { linesPerMinute: signInRecordLinesPerMinute }));
   app.onError((error, c) => {
     // An answer a route chose to throw, such as the agent keys' 401 with its own body, goes out as it was made.
     if (error instanceof HTTPException) return error.getResponse();

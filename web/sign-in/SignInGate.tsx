@@ -268,6 +268,8 @@ function Gate({
   const endSession = useCallback((forget: boolean) => {
     if (forget) forgetAccount();
     rememberSignedIn(false);
+    // Signing out starts a record, so the log has the sign-out and the screens after it.
+    ensureSignInRecord();
     setSigningOut(true);
     latest.current.signOut().catch(() => setSigningOut(false));
   }, []);
@@ -431,6 +433,10 @@ function Gate({
     return () => window.removeEventListener('pageshow', restored);
   }, [iphoneSignIn]);
 
+  // A window still taking the sign-in handed back holds what stands until the take is done, so the app never shows
+  // before the provider's cookie renewal, which starts only once the server has heard the sign-in was taken.
+  const takingHandBack = handedBack.state === 'signing-in';
+
   // Which line is drawn, for the sign-in record: read only when the gate shows the wordmark with a line.
   let shownLine: { key: LineKey; own: boolean } | null = null;
   const withLine = (key: LineKey, own: string | undefined, kits: string): [GateShows, ReactNode] => {
@@ -451,7 +457,7 @@ function Gate({
    * and stays mounted under the sheet's line, so closing the sheet finds it as it was.
    */
   const openApp = (line: [GateShows, ReactNode] | null): [GateShows, ReactNode] => {
-    const holding = waitForFirstDraw && drawnFor !== drawnKey;
+    const holding = (waitForFirstDraw && drawnFor !== drawnKey) || takingHandBack;
     const over = line ?? (holding ? (person && throughSheet ? signingInLine() : (['placeholder', person && !cameThroughSignIn ? whileReturning : placeholder] as [GateShows, ReactNode])) : null);
     return [
       over ? over[0] : person ? 'app' : 'app-signed-out',
@@ -518,7 +524,7 @@ function Gate({
 
     // Until the app has drawn its first data, it renders, so its requests go out, but nothing of it shows: the whole
     // screen appears at once. The wrapper is always there, with no box of its own, so drawing the app never remounts it.
-    const holding = waitForFirstDraw && drawnFor !== drawnKey;
+    const holding = (waitForFirstDraw && drawnFor !== drawnKey) || takingHandBack;
     const held: [GateShows, ReactNode] = throughSheet ? signingInLine() : ['placeholder', cameThroughSignIn ? placeholder : whileReturning];
     return [
       holding ? held[0] : 'app',
@@ -549,7 +555,11 @@ function Gate({
   useLayoutEffect(() => {
     if (!loaded) return;
     const signedIn = personId !== null;
-    if (recordedSignedIn.current !== null && recordedSignedIn.current !== signedIn) recordSignInStep(signedIn ? 'signed-in' : 'signed-out');
+    if (recordedSignedIn.current !== null && recordedSignedIn.current !== signedIn) {
+      // A session that ended without Sign out, as the server ending it, starts a record too.
+      if (!signedIn) ensureSignInRecord();
+      recordSignInStep(signedIn ? 'signed-in' : 'signed-out');
+    }
     recordedSignedIn.current = signedIn;
   }, [loaded, personId]);
   useLayoutEffect(() => {

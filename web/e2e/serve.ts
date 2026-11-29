@@ -23,6 +23,9 @@ const record: string[] = [];
 // The browser tests answer the app's API themselves; a request the log printed here is one that reached the server.
 const app = appServer({
   service: 'fixture',
+  // Every browser test signs in through this one server, many at once: a minute's cap shared between them would drop
+  // one test's record for another's.
+  signInRecordLinesPerMinute: 1_000_000,
   print: (line) => {
     if (line.startsWith(SIGN_IN_RECORD_PREFIX)) record.push(line);
     console.log(`[fixture] ${line}`);
