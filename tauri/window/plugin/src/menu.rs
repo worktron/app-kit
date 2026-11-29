@@ -1,7 +1,8 @@
 //! The Mac menu bar every window app on the kit shows, as practices' desktop app rule lists it: the app's menu with
 //! About, Check for Updates… when the app updates itself (updates.rs), Settings… (⌘,) and Sign Out when the app has
 //! them, Services, Hide and Quit; File's Close Window (⌘W); the Edit
-//! menu, without which a text field loses ⌘C and ⌘V; View's zoom, Reload (⌘R) and full screen; History's Back (⌘[) and
+//! menu, without which a text field loses ⌘C and ⌘V, with Find… (⌘F), Find Next (⌘G) and Find Previous (⇧⌘G) in its
+//! Find submenu, which the plugin carries out in the window's find bar (find.rs); View's zoom, Reload (⌘R) and full screen; History's Back (⌘[) and
 //! Forward (⌘]), where Safari and Chrome keep them; and Window's Minimize (⌘M), Zoom and Bring All to Front, where
 //! macOS lists the open windows. Close Window, Minimize and the rest of macOS's own items are macOS's, with its shortcuts
 //! and its handling. The window carries out Reload, the zoom, Back and Forward; Settings and Sign Out are the page's,
@@ -147,7 +148,21 @@ impl AppMenu {
         }
         let first = first.quit_with_text(format!("Quit {name}")).build()?;
         let file = SubmenuBuilder::with_id(app, FILE_MENU, "File").close_window().build()?;
-        let edit = SubmenuBuilder::new(app, "Edit").undo().redo().separator().cut().copy().paste().select_all().build()?;
+        let find = crate::find_items(app)?;
+        let find = SubmenuBuilder::with_id(app, crate::find::FIND_MENU, "Find")
+            .items(&find.each_ref().map(|item| item as &dyn tauri::menu::IsMenuItem<R>))
+            .build()?;
+        let edit = SubmenuBuilder::new(app, "Edit")
+            .undo()
+            .redo()
+            .separator()
+            .cut()
+            .copy()
+            .paste()
+            .select_all()
+            .separator()
+            .item(&find)
+            .build()?;
         let zoom = crate::zoom_items(app)?;
         let view = SubmenuBuilder::with_id(app, VIEW_MENU, "View")
             .items(&zoom.each_ref().map(|item| item as &dyn tauri::menu::IsMenuItem<R>))
@@ -401,6 +416,20 @@ mod tests {
         assert_eq!(zoom_from_the_menu(crate::mac::ZOOM_IN, 1.0, "zoom-in"), (1.15, 1.15));
         assert_eq!(zoom_from_the_menu(crate::mac::ZOOM_OUT, 1.0, "zoom-out"), (0.85, 0.85));
         assert_eq!(zoom_from_the_menu(crate::mac::ACTUAL_SIZE, 1.5, "actual-size"), (1.0, 1.0));
+    }
+
+    #[test]
+    fn find_find_next_and_find_previous_from_the_menu_reach_the_find_bar() {
+        // tests/find.rs holds what each does in a real web view; the mocked runtime has none, so this holds that the
+        // plugin takes each choice, under Tauri's lock, without freezing.
+        for (item, line) in [
+            (crate::find::FIND_ITEM, "Find chosen, opening the find bar"),
+            (crate::find::FIND_NEXT_ITEM, "Find Next chosen"),
+            (crate::find::FIND_PREVIOUS_ITEM, "Find Previous chosen"),
+        ] {
+            choose_from_menu(item, |_| {}, move |_, lines| logged(lines, line).then_some(()));
+            assert_eq!(page_command(item), None, "the page never hears of {item}");
+        }
     }
 
     #[test]

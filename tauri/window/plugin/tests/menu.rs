@@ -121,30 +121,40 @@ fn menu_check_walk(mtm: objc2::MainThreadMarker) {
 /// Each menu's title, then its items indented, a separator as "-", each item's shortcut after it as macOS shows it.
 #[cfg(target_os = "macos")]
 fn read_menu_bar(mac: &objc2_app_kit::NSApplication) -> Vec<String> {
-    use objc2_app_kit::NSEventModifierFlags as Key;
     let bar = mac.mainMenu().expect("the menu bar was set");
     let mut lines = Vec::new();
     for index in 0..bar.numberOfItems() {
         let menu = bar.itemAtIndex(index).unwrap().submenu().expect("each item of the bar is a menu");
         lines.push(menu.title().to_string());
-        for index in 0..menu.numberOfItems() {
-            let item = menu.itemAtIndex(index).unwrap();
-            if item.isSeparatorItem() {
-                lines.push("  -".into());
-                continue;
-            }
-            let key = item.keyEquivalent().to_string();
-            let mut line = format!("  {}", item.title());
-            if !key.is_empty() {
-                let mask = item.keyEquivalentModifierMask();
-                let held = [(Key::Control, "⌃"), (Key::Option, "⌥"), (Key::Shift, "⇧"), (Key::Command, "⌘")];
-                let held: String = held.iter().filter(|(flag, _)| mask.contains(*flag)).map(|(_, mark)| *mark).collect();
-                line += &format!(" {held}{}", key.to_uppercase());
-            }
-            lines.push(line);
-        }
+        read_menu(&menu, "  ", &mut lines);
     }
     lines
+}
+
+/// A menu's items, each on a line under `indent`, with its shortcut, and a submenu's items (Edit's Find) further in.
+#[cfg(target_os = "macos")]
+fn read_menu(menu: &objc2_app_kit::NSMenu, indent: &str, lines: &mut Vec<String>) {
+    use objc2_app_kit::NSEventModifierFlags as Key;
+    for index in 0..menu.numberOfItems() {
+        let item = menu.itemAtIndex(index).unwrap();
+        if item.isSeparatorItem() {
+            lines.push(format!("{indent}-"));
+            continue;
+        }
+        let key = item.keyEquivalent().to_string();
+        let mut line = format!("{indent}{}", item.title());
+        if !key.is_empty() {
+            let mask = item.keyEquivalentModifierMask();
+            let held = [(Key::Control, "⌃"), (Key::Option, "⌥"), (Key::Shift, "⇧"), (Key::Command, "⌘")];
+            let held: String = held.iter().filter(|(flag, _)| mask.contains(*flag)).map(|(_, mark)| *mark).collect();
+            line += &format!(" {held}{}", key.to_uppercase());
+        }
+        lines.push(line);
+        // macOS's own submenus (Services) are filled by macOS and left out.
+        if let Some(submenu) = item.submenu().filter(|submenu| submenu.title().to_string() == "Find") {
+            read_menu(&submenu, &format!("{indent}  "), lines);
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -173,6 +183,11 @@ const WITH_BOTH: &str = "
       Copy ⌘C
       Paste ⌘V
       Select All ⌘A
+      -
+      Find
+        Find… ⌘F
+        Find Next ⌘G
+        Find Previous ⇧⌘G
     View
       Actual Size ⌘0
       Zoom In ⌘=
@@ -215,6 +230,11 @@ const WITH_UPDATES: &str = "
       Copy ⌘C
       Paste ⌘V
       Select All ⌘A
+      -
+      Find
+        Find… ⌘F
+        Find Next ⌘G
+        Find Previous ⇧⌘G
     View
       Actual Size ⌘0
       Zoom In ⌘=
@@ -256,6 +276,11 @@ const WITH_NEITHER: &str = "
       Copy ⌘C
       Paste ⌘V
       Select All ⌘A
+      -
+      Find
+        Find… ⌘F
+        Find Next ⌘G
+        Find Previous ⇧⌘G
     View
       Actual Size ⌘0
       Zoom In ⌘=
@@ -299,6 +324,11 @@ const WITH_SETTINGS_WINDOW: &str = "
       Copy ⌘C
       Paste ⌘V
       Select All ⌘A
+      -
+      Find
+        Find… ⌘F
+        Find Next ⌘G
+        Find Previous ⇧⌘G
     View
       Actual Size ⌘0
       Zoom In ⌘=

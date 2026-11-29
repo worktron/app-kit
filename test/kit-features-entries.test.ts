@@ -315,6 +315,21 @@ test("a Mac app that opens on the kit's start page opens at login from the kit's
   expect(await verdict(OPEN_AT_LOGIN, { ...cargo, ...onStartPage, 'src-tauri/src/lib.rs': 'let window = site.start_page_window(app, page).build()?;\n' })).toBe('not asked');
 });
 
+test('a Mac app on the window plugin finds in its page from Edit, by AppMenu or by find_items in a menu of its own, and an iPhone shell is not asked', async () => {
+  const FIND = 'Find in page on the Mac, from Edit';
+  const cargo = { 'src-tauri/Cargo.toml': 'tauri-plugin-app-kit-window = { path = "../node_modules/app-kit/tauri/window/plugin" }\n' };
+  // A shell on AppMenu has Edit > Find once it takes the version.
+  expect(await verdict(FIND, { ...cargo, 'src-tauri/src/lib.rs': 'let menu = AppMenu::new().settings_window().sign_out().commit(COMMIT).build(app)?;\n' })).toBe('has');
+  // A shell that builds its own menu bar from the kit's zoom items, before and after it adds the find items.
+  const ownMenu = 'let [actual, bigger, smaller] = zoom_items(app)?;\nlet view = SubmenuBuilder::new(app, "View").items(&[&actual, &bigger, &smaller]).build()?;\n';
+  const withFind = `${ownMenu}let [find, next, previous] = find_items(app)?;\nlet edit = SubmenuBuilder::new(app, "Edit").copy().paste().separator().items(&[&find, &next, &previous]).build()?;\n`;
+  expect(await verdict(FIND, { ...cargo, 'src-tauri/src/lib.rs': ownMenu })).toBe('lacks');
+  expect(await verdict(FIND, { ...cargo, 'src-tauri/src/lib.rs': withFind })).toBe('has');
+  // An iPhone shell on the plugin, with no Mac menu of the kit's, and a Mac app on Tauri alone.
+  expect(await verdict(FIND, { ...cargo, 'src-tauri/src/lib.rs': 'let window = site.start_page_window(app, page).build()?;\n' })).toBe('not asked');
+  expect(await verdict(FIND, { 'src-tauri/Cargo.toml': 'tauri = "2"\n', 'src-tauri/src/lib.rs': 'AppMenu::new()\n' })).toBe('not asked');
+});
+
 test("a Mac app on the window plugin gives its reason for the Downloads folder in its Mac Info.plist, and an iPhone shell is not asked", async () => {
   const DOWNLOADS = 'its reason for the Downloads folder in the Mac Info.plist';
   const cargo = { 'src-tauri/Cargo.toml': 'tauri-plugin-app-kit-window = { path = "../node_modules/app-kit/tauri/window/plugin" }\n' };

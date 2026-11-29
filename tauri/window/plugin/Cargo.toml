@@ -27,11 +27,12 @@ dispatch2 = "0.3"
 tauri-plugin-updater = "2.14"
 # Opening the app at login through macOS's own login items (login_item.rs), for the Settings window's switch.
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSError", "NSString", "NSURL"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSError", "NSGeometry", "NSNotification", "NSObject", "NSString", "NSURL"] }
 objc2-service-management = { version = "0.3", default-features = false, features = ["std", "objc2", "objc2-foundation", "SMAppService"] }
 # The menu check a Mac release runs on a worker Mac (src/menu_check.rs) walks and chooses the app's own menu bar, and a
 # finished download is selected in Finder (src/downloads.rs).
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "NSApplication", "NSEvent", "NSMenu", "NSMenuItem", "NSResponder", "NSWindow", "NSWorkspace"] }
+# The find bar is AppKit's own controls laid over the web view (src/find.rs).
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "NSApplication", "NSBox", "NSButton", "NSColor", "NSControl", "NSEvent", "NSFont", "NSImage", "NSMenu", "NSMenuItem", "NSResponder", "NSSearchField", "NSSegmentedControl", "NSShadow", "NSText", "NSTextField", "NSView", "NSWindow", "NSWorkspace"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # The Windows app's updates from the same releases (updates.rs), through Windows' own TLS, as Windows programs reach the
@@ -82,7 +83,14 @@ harness = false
 name = "back_forward"
 harness = false
 
+# tests/find.rs chooses Find, Find Next and Find Previous in a real web view, which macOS runs only on the main thread.
+[[test]]
+name = "find"
+harness = false
+
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSString"] }
-objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSEvent", "NSMenu", "NSMenuItem", "NSResponder", "NSRunningApplication"] }
+objc2-foundation = { version = "0.3", features = ["NSGeometry", "NSString"] }
+objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSEvent", "NSMenu", "NSMenuItem", "NSResponder", "NSRunningApplication", "NSScreen", "NSView", "NSWindow"] }
+# tests/find.rs takes WebKit's picture of the page, which answers through a block.
+block2 = "0.6"

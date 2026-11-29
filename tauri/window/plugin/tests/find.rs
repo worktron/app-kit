@@ -1,0 +1,426 @@
+// Find in page from the kit's Edit menu, in a real Mac web view: the mocked runtime has no web view, so menu.rs's tests
+// can only hold that each Find item reaches the plugin. The window is the one `Site::window` builds, onto a page this
+// test serves on loopback with twelve matches, one of them in a frame the page embeds, with the menu `AppMenu` builds;
+// each item is chosen as a click reaches it, its action performed from macOS's main queue, and the words go into the
+// find bar's field through its field editor, as typed text does. The process is barred from the Dock and the menu bar
+// and never activates, and the window is borderless, far off every screen, fully transparent and deaf to the mouse
+// before Find… shows it, so nothing reaches the screen; the test stops, before anything is found, if it is on one. macOS runs a web view only on the main thread, so this test is its own program
+// (harness = false in Cargo.toml).
+//
+// It writes two pictures to look at, the bar on its own and the page with its matches marked, to target/find-bar.png
+// and target/find-page.png in the plugin's folder, and fails unless the page's picture holds the marks' yellow.
+//
+// Not held here: a key pressed on the keyboard. A window in a process barred from the Dock can never be the key window,
+// so ⌘F, ⌘G and ⇧⌘G are chosen from the menu, whose shortcuts tests/menu.rs reads off the real menu bar.
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::path::{Path, PathBuf};
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyClass, AnyObject, Sel};
+    use objc2::{msg_send, sel, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSScreen, NSView, NSWindowStyleMask};
+    use objc2_foundation::{NSPoint, NSRect, NSString};
+    use tauri::webview::PageLoadEvent;
+    use tauri::{ActivationPolicy, AppHandle, Manager, Url, WebviewUrl, Wry};
+    use tauri_plugin_app_kit_window::{AppMenu, Site, FIND_BAR, FIND_COUNT, FIND_DONE, FIND_FIELD, MAIN};
+
+    /// How long the test waits for a page, the bar or a count before it calls the step failed. Each takes well under a
+    /// second; this only keeps a broken window from holding the test run forever.
+    const GIVE_UP_AFTER: Duration = Duration::from_secs(30);
+    const LOOK_EVERY: Duration = Duration::from_millis(50);
+    /// Where the window is put, in points from the main screen's corner: past any arrangement of displays.
+    const OFF_SCREEN: f64 = -40000.0;
+
+    fn overlaps(a: NSRect, b: NSRect) -> bool {
+        a.origin.x < b.origin.x + b.size.width && b.origin.x < a.origin.x + a.size.width && a.origin.y < b.origin.y + b.size.height && b.origin.y < a.origin.y + a.size.height
+    }
+
+    /// Find… shows the window, as it must for a person. Here it is borderless, which macOS never pulls back onto a
+    /// screen, far off every screen, transparent and deaf to the mouse, and WebKit's yellow flash on the current match,
+    /// a little window of its own beside the match, lands off screen with it. This runs once the page has loaded,
+    /// since Tauri places a new window by a move it sends after the window is built, which would undo one made then.
+    fn put_off_screen() {
+        on_main(|mtm| {
+            for window in NSApplication::sharedApplication(mtm).windows().iter() {
+                window.setStyleMask(NSWindowStyleMask::Borderless);
+                window.setFrameOrigin(NSPoint::new(OFF_SCREEN, OFF_SCREEN));
+                window.setAlphaValue(0.0);
+                window.setIgnoresMouseEvents(true);
+            }
+        });
+    }
+
+    /// Stops the test before anything is found when a window of the test's is on any screen, or would be once shown,
+    /// so nothing it does is ever seen.
+    fn hold_off_screen(when: &'static str) {
+        let on_screen = on_main(|mtm| {
+            let windows = NSApplication::sharedApplication(mtm).windows();
+            let screens = NSScreen::screens(mtm);
+            windows
+                .iter()
+                // The app's own window counts even while hidden, since Find… shows it; macOS's own windows (the text
+                // input helper it makes for a field taking the keys) count once they show.
+                .filter(|window| window.isVisible() || window.class().name().to_string_lossy().contains("TaoWindow"))
+                .filter(|window| screens.iter().any(|screen| overlaps(window.frame(), screen.frame())))
+                .map(|window| format!("{} {:?} style {:?}", window.class().name().to_string_lossy(), window.frame(), window.styleMask()))
+                .next()
+        });
+        if let Some(window) = on_screen {
+            finish(1, &format!("failed: {when}, a window of the test's was on a screen ({window}), so the test stopped"));
+        }
+    }
+
+    /// The page: eleven matches in its own text, in three cases, and a twelfth in the frame it embeds.
+    const PAGE: &str = "<!doctype html><title>Lease renewal</title>\
+        <h1>Lease renewal</h1>\
+        <p>The landlord's notice arrived on 3 March. A Notice sent by post counts from the day after delivery.</p>\
+        <p>The earlier NOTICE from January was never signed. Keep the notice and the envelope.</p>\
+        <p>A reply to the notice goes by recorded delivery. notice, notice, notice.</p>\
+        <p>Open question: whether the second page was a notice at all, or only a notice of a notice.</p>\
+        <iframe src=\"/frame\" style=\"width:300px;height:60px\"></iframe>";
+    const FRAME: &str = "<!doctype html><p>The agent's copy of the notice</p>";
+
+    fn serve(listener: TcpListener) {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut request = String::new();
+            let _ = BufReader::new(&stream).read_line(&mut request);
+            let path = request.split_whitespace().nth(1).unwrap_or("/").to_string();
+            let body = if path == "/frame" { FRAME } else { PAGE };
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(body.as_bytes());
+        }
+    }
+
+    fn finish(code: i32, line: &str) -> ! {
+        if code == 0 {
+            println!("{line}");
+        } else {
+            eprintln!("{line}");
+        }
+        std::process::exit(code)
+    }
+
+    /// Runs `work` on the main thread from macOS's main queue, as a click's action arrives, and waits for its answer.
+    fn on_main<T: Send + 'static>(work: impl FnOnce(MainThreadMarker) -> T + Send + 'static) -> T {
+        let (sent, answer) = mpsc::channel();
+        dispatch2::DispatchQueue::main().exec_async(move || {
+            let _ = sent.send(work(MainThreadMarker::new().expect("the main queue runs on the main thread")));
+        });
+        answer.recv_timeout(GIVE_UP_AFTER).unwrap_or_else(|_| finish(1, "failed: the main thread stopped answering"))
+    }
+
+    /// Chooses the item at the end of `path` of titles from the menu bar down, as a click does.
+    fn choose(path: &'static [&'static str]) {
+        let found = on_main(move |mtm| {
+            let Some(mut menu) = NSApplication::sharedApplication(mtm).mainMenu() else { return Err("the app has no menu bar".to_string()) };
+            let (last, down) = path.split_last().unwrap();
+            for title in down {
+                let Some(item) = (0..menu.numberOfItems()).filter_map(|at| menu.itemAtIndex(at)).find(|item| item.title().to_string() == *title || item.submenu().is_some_and(|submenu| submenu.title().to_string() == *title)) else {
+                    return Err(format!("no {title} menu"));
+                };
+                menu = item.submenu().ok_or(format!("{title} has no submenu"))?;
+            }
+            let Some(index) = (0..menu.numberOfItems()).find(|at| menu.itemAtIndex(*at).is_some_and(|item| item.title().to_string() == *last)) else {
+                return Err(format!("no {last} item"));
+            };
+            menu.performActionForItemAtIndex(index);
+            Ok(())
+        });
+        if let Err(why) = found {
+            finish(1, &format!("failed: choosing {path:?}: {why}"));
+        }
+    }
+
+    /// The view under `view` with the identifier `identifier`.
+    fn find_view(view: &NSView, identifier: &str) -> Option<Retained<NSView>> {
+        let own: Option<Retained<NSString>> = unsafe { msg_send![view, identifier] };
+        if own.is_some_and(|own| own.to_string() == identifier) {
+            return Some(unsafe { Retained::retain(view as *const NSView as *mut NSView) }.unwrap());
+        }
+        view.subviews().iter().find_map(|child| find_view(&child, identifier))
+    }
+
+    fn bar_view(mtm: MainThreadMarker, identifier: &str) -> Option<Retained<NSView>> {
+        NSApplication::sharedApplication(mtm).windows().iter().find_map(|window| window.contentView().and_then(|view| find_view(&view, identifier)))
+    }
+
+    /// Whether the bar is open with its field taking the keys.
+    fn bar_open(mtm: MainThreadMarker) -> bool {
+        let (Some(bar), Some(field)) = (bar_view(mtm, FIND_BAR), bar_view(mtm, FIND_FIELD)) else { return false };
+        let Some(window) = field.window() else { return false };
+        let Some(responder) = window.firstResponder() else { return false };
+        // The field takes the keys through its field editor, a text view whose delegate it is. Until the bar opens the
+        // page has the keys, and it has no delegate to ask.
+        let text_view = AnyClass::get(c"NSTextView").expect("AppKit is loaded");
+        let is_text_view: bool = unsafe { msg_send![&*responder, isKindOfClass: text_view] };
+        if !is_text_view {
+            return false;
+        }
+        let editor_of_field = unsafe {
+            let delegate: *mut AnyObject = msg_send![&*responder, delegate];
+            std::ptr::eq(delegate, Retained::as_ptr(&field) as *mut AnyObject)
+        };
+        !bar.isHidden() && editor_of_field
+    }
+
+    /// Whether the bar is closed with the web view taking the keys again.
+    fn bar_closed(mtm: MainThreadMarker) -> bool {
+        let Some(bar) = bar_view(mtm, FIND_BAR) else { return false };
+        let Some(responder) = bar.window().and_then(|window| window.firstResponder()) else { return false };
+        let web_view = AnyClass::get(c"WKWebView").expect("WebKit is loaded");
+        let is_web_view: bool = unsafe { msg_send![&*responder, isKindOfClass: web_view] };
+        bar.isHidden() && is_web_view
+    }
+
+    fn count(mtm: MainThreadMarker) -> String {
+        bar_view(mtm, FIND_COUNT).map_or(String::new(), |count| {
+            let text: Retained<NSString> = unsafe { msg_send![&*count, stringValue] };
+            text.to_string()
+        })
+    }
+
+    /// Waits until `check` holds on the main thread, and fails the test with `what` if it never does.
+    fn wait_until(what: &str, check: impl Fn(MainThreadMarker) -> bool + Send + Sync + Copy + 'static) {
+        let started = Instant::now();
+        while started.elapsed() < GIVE_UP_AFTER {
+            if on_main(check) {
+                return;
+            }
+            std::thread::sleep(LOOK_EVERY);
+        }
+        finish(1, &format!("failed: {what}"));
+    }
+
+    fn wait_for_count(what: &str, expected: &'static str) {
+        let started = Instant::now();
+        let mut last = String::new();
+        while started.elapsed() < GIVE_UP_AFTER {
+            last = on_main(count);
+            if last == expected {
+                println!("ok: {what}: {expected}");
+                return;
+            }
+            std::thread::sleep(LOOK_EVERY);
+        }
+        finish(1, &format!("failed: {what}: the count said {last:?}, not {expected:?}"));
+    }
+
+    /// Types `words` over what the field holds, through its field editor, as typed text arrives.
+    fn type_words(words: &'static str) {
+        on_main(move |mtm| {
+            let field = bar_view(mtm, FIND_FIELD).expect("the find field");
+            let editor: Option<Retained<AnyObject>> = unsafe { msg_send![&*field, currentEditor] };
+            let editor = editor.unwrap_or_else(|| finish(1, "failed: the find field has no field editor, so it is not taking the keys"));
+            unsafe {
+                let _: () = msg_send![&*editor, selectAll: std::ptr::null::<AnyObject>()];
+                let _: () = msg_send![&*editor, insertText: &*NSString::from_str(words)];
+            }
+        });
+    }
+
+    /// Sends the field a key's command, as its field editor does for Enter (`insertNewline:`) or Escape
+    /// (`cancelOperation:`).
+    fn press(command: Sel) {
+        on_main(move |mtm| {
+            let field = bar_view(mtm, FIND_FIELD).expect("the find field");
+            let editor: Option<Retained<AnyObject>> = unsafe { msg_send![&*field, currentEditor] };
+            let editor = editor.unwrap_or_else(|| finish(1, "failed: the find field has no field editor"));
+            let _: () = unsafe { msg_send![&*editor, doCommandBySelector: command] };
+        });
+    }
+
+    fn plugin_folder() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    }
+
+    /// Writes `representation` (an NSBitmapImageRep) as a PNG at `path`.
+    fn write_png(representation: &AnyObject, path: &Path) {
+        let properties: Retained<AnyObject> = unsafe { msg_send![AnyClass::get(c"NSDictionary").unwrap(), dictionary] };
+        // NSBitmapImageFileTypePNG
+        let png: Option<Retained<AnyObject>> = unsafe { msg_send![representation, representationUsingType: 4usize, properties: &*properties] };
+        let png = png.unwrap_or_else(|| finish(1, "failed: the picture could not be made a PNG"));
+        let written: bool = unsafe { msg_send![&*png, writeToFile: &*NSString::from_str(&path.to_string_lossy()), atomically: true] };
+        if !written {
+            finish(1, &format!("failed: could not write {}", path.display()));
+        }
+    }
+
+    /// The bar's own drawing, as AppKit draws it into a picture rather than on screen.
+    fn picture_of_bar() {
+        let path = plugin_folder().join("target/find-bar.png");
+        let written = path.clone();
+        on_main(move |mtm| {
+            let bar = bar_view(mtm, FIND_BAR).expect("the find bar");
+            let bounds = bar.bounds();
+            let Some(representation) = bar.bitmapImageRepForCachingDisplayInRect(bounds) else { finish(1, "failed: the bar has no picture") };
+            bar.cacheDisplayInRect_toBitmapImageRep(bounds, &representation);
+            write_png(&representation, &written);
+        });
+        println!("ok: the bar's picture is at {}", path.display());
+    }
+
+    /// WebKit's own picture of the page, with the matches marked, written out and searched for the marks' yellow.
+    fn picture_of_page(handle: &AppHandle<Wry>) {
+        let path = plugin_folder().join("target/find-page.png");
+        let (sent, answer) = mpsc::channel::<Result<(), String>>();
+        let window = handle.get_webview_window(MAIN).expect("the window");
+        let path_for_block = path.clone();
+        window
+            .with_webview(move |platform| {
+                let web_view = platform.inner() as *mut AnyObject;
+                let sent = sent.clone();
+                let path = path_for_block.clone();
+                let block = block2::RcBlock::new(move |image: *mut AnyObject, _error: *mut AnyObject| {
+                    let result = (|| {
+                        let image = unsafe { image.as_ref() }.ok_or("WebKit gave no picture of the page")?;
+                        let tiff: Option<Retained<AnyObject>> = unsafe { msg_send![image, TIFFRepresentation] };
+                        let tiff = tiff.ok_or("the page's picture has no data")?;
+                        let representation: Option<Retained<AnyObject>> = unsafe { msg_send![AnyClass::get(c"NSBitmapImageRep").unwrap(), imageRepWithData: &*tiff] };
+                        let representation = representation.ok_or("the page's picture could not be read")?;
+                        write_png(&representation, &path);
+                        let (wide, high): (isize, isize) = unsafe { (msg_send![&*representation, pixelsWide], msg_send![&*representation, pixelsHigh]) };
+                        let mut yellow = 0usize;
+                        for y in (0..high).step_by(2) {
+                            for x in (0..wide).step_by(2) {
+                                let color: Option<Retained<AnyObject>> = unsafe { msg_send![&*representation, colorAtX: x, y: y] };
+                                let Some(color) = color else { continue };
+                                let (r, g, b): (f64, f64, f64) = unsafe { (msg_send![&*color, redComponent], msg_send![&*color, greenComponent], msg_send![&*color, blueComponent]) };
+                                if r > 0.85 && g > 0.7 && b < 0.45 {
+                                    yellow += 1;
+                                }
+                            }
+                        }
+                        if yellow < 20 {
+                            return Err(format!("the page's picture holds no marked match ({yellow} yellow points)"));
+                        }
+                        Ok(())
+                    })();
+                    let _ = sent.send(result);
+                });
+                let _: () = unsafe { msg_send![web_view, takeSnapshotWithConfiguration: std::ptr::null::<AnyObject>(), completionHandler: &*block] };
+            })
+            .unwrap();
+        match answer.recv_timeout(GIVE_UP_AFTER) {
+            Ok(Ok(())) => println!("ok: the page's picture shows the matches marked, at {}", path.display()),
+            Ok(Err(why)) => finish(1, &format!("failed: {why}; the picture is at {}", path.display())),
+            Err(_) => finish(1, "failed: WebKit never answered with a picture of the page"),
+        }
+    }
+
+    pub fn main() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address: Url = format!("http://127.0.0.1:{}/", listener.local_addr().unwrap().port()).parse().unwrap();
+        std::thread::spawn(move || serve(listener));
+
+        let (loaded, loads) = mpsc::channel::<Url>();
+        let watcher = tauri::plugin::Builder::<Wry>::new("find-test")
+            .on_page_load(move |webview, payload| {
+                if webview.label() == MAIN && payload.event() == PageLoadEvent::Finished {
+                    let _ = loaded.send(payload.url().clone());
+                }
+            })
+            .build();
+        let site = Site::new(address.clone());
+        let window_site = site.clone();
+        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+        context.config_mut().identifier = "com.example.find".into();
+        let first = address.clone();
+        let app = tauri::Builder::default()
+            .activate_ignoring_other_apps(false)
+            .plugin(tauri_plugin_opener::init())
+            .plugin(site.plugin())
+            .plugin(watcher)
+            .menu(|app| AppMenu::new().build(app))
+            .setup(move |app| {
+                app.set_activation_policy(ActivationPolicy::Prohibited);
+                window_site.window(app, WebviewUrl::External(first)).build()?;
+                Ok(())
+            })
+            .build(context)
+            .unwrap();
+
+        let handle = app.handle().clone();
+        std::thread::spawn(move || {
+            let loaded_page = |what: &str| loop {
+                match loads.recv_timeout(GIVE_UP_AFTER) {
+                    Ok(url) if url.path() == "/" => return,
+                    Ok(_) => continue,
+                    Err(_) => finish(1, &format!("failed: {what} never finished loading")),
+                }
+            };
+            loaded_page("the page");
+            put_off_screen();
+            hold_off_screen("before Find… was chosen");
+
+            choose(&["Edit", "Find", "Find…"]);
+            wait_until("Find… never opened the find bar with its field taking the keys", bar_open);
+            hold_off_screen("once Find… showed the window");
+            println!("ok: Find… opens the find bar, its field taking the keys");
+            wait_for_count("just opened, the count is empty", "");
+
+            type_words("notice");
+            wait_for_count("typing a word with twelve matches, one in a frame and in three cases", "1 of 12");
+            choose(&["Edit", "Find", "Find Next"]);
+            wait_for_count("Find Next", "2 of 12");
+            choose(&["Edit", "Find", "Find Previous"]);
+            wait_for_count("Find Previous", "1 of 12");
+            choose(&["Edit", "Find", "Find Previous"]);
+            wait_for_count("Find Previous from the first wraps to the last", "12 of 12");
+            choose(&["Edit", "Find", "Find Next"]);
+            wait_for_count("Find Next from the last wraps to the first", "1 of 12");
+            press(sel!(insertNewline:));
+            wait_for_count("Enter in the field steps to the next", "2 of 12");
+
+            picture_of_bar();
+            picture_of_page(&handle);
+            hold_off_screen("while the matches were marked");
+
+            type_words("zzzz");
+            wait_for_count("a word that is not on the page", "Not found");
+            type_words("notice");
+            wait_for_count("the word again", "1 of 12");
+
+            handle.get_webview_window(MAIN).unwrap().reload().unwrap();
+            loaded_page("the page reloaded with the bar open");
+            wait_for_count("after a reload the words are found again on the new page", "1 of 12");
+
+            press(sel!(cancelOperation:));
+            wait_until("Escape never closed the bar and gave the page back the keys", bar_closed);
+            println!("ok: Escape closes the bar and the page takes the keys again");
+
+            choose(&["Edit", "Find", "Find Next"]);
+            wait_until("Find Next with the bar closed never opened it", bar_open);
+            println!("ok: Find Next with the bar closed opens it");
+            on_main(|mtm| {
+                let done = bar_view(mtm, FIND_DONE).expect("the Done button");
+                let _: () = unsafe { msg_send![&*done, performClick: std::ptr::null::<AnyObject>()] };
+            });
+            wait_until("Done never closed the bar", bar_closed);
+            println!("ok: Done closes the bar");
+
+            let url = handle.get_webview_window(MAIN).unwrap().url().unwrap();
+            if url.path() != "/" {
+                finish(1, &format!("failed: the window moved to {}", url.path()));
+            }
+            finish(0, "ok: Find, Find Next and Find Previous find words on the page with a count, and Escape and Done close the bar");
+        });
+        app.run(|_, _| {});
+        finish(1, "failed: the app ended before Find was chosen");
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn main() {
+    mac::main()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn main() {}

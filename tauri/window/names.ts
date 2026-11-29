@@ -112,6 +112,10 @@ export const MENU_CHECK_KIT_ITEMS: readonly { title: string; end?: true; history
   { title: 'Reload', lines: ['Reload chosen'] },
   { title: 'Back', history: true, lines: ['Back chosen'] },
   { title: 'Forward', history: true, lines: ['Forward chosen'] },
+  // Edit's Find submenu (plugin/src/find.rs), which logs each choice before it reaches the web view.
+  { title: 'Find…', lines: ['Find chosen, opening the find bar'] },
+  { title: 'Find Next', lines: ['Find Next chosen'] },
+  { title: 'Find Previous', lines: ['Find Previous chosen'] },
 ];
 
 /** The log target of the kit's window plugin: a warning or error under it during the menu check fails the check. */

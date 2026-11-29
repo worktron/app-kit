@@ -485,6 +485,21 @@ const HISTORY: Feature = {
   present: async (app) => has(app.grep(`(AppMenu::new|${HISTORY_ITEMS_CALL})`, SHELL_RUST).length > 0),
 }
 
+// A Mac app on the window plugin finds words in its page from Edit > Find (⌘F), with ⌘G and ⇧⌘G, as every Mac app with
+// a page does. `AppMenu` puts the items in Edit by itself; an app that builds its own menu bar from the kit's pieces
+// (`zoom_items`) adds them with `find_items`. An app on the plugin with no Mac menu of the kit's, as an iPhone shell, is
+// not asked.
+const FIND_ITEMS_CALL = 'find_items'
+const FIND: Feature = {
+  feature: 'Find in page on the Mac, from Edit',
+  readme: 'A window onto the hosted site',
+  names: ['tauri-plugin-app-kit-window', 'AppMenu', 'zoom_items', FIND_ITEMS_CALL],
+  appliesTo: (app) =>
+    app.grep('tauri-plugin-app-kit-window', [':(glob)**/Cargo.toml', ':(exclude,glob)**/node_modules/**']).length > 0 &&
+    app.grep('(AppMenu::new|zoom_items)', SHELL_RUST).length > 0,
+  present: async (app) => has(app.grep(`(AppMenu::new|${FIND_ITEMS_CALL}\\()`, SHELL_RUST).length > 0),
+}
+
 // A Mac app that releases (`"app-kit": { "mac-release": … }` in its root package.json) and builds a Windows installer in
 // a GitHub workflow has the Mac release sign and publish that installer too, so its Windows copies update themselves,
 // once the root package.json names the workflow (README's "Windows releases"). An app with no workflow that runs on
@@ -593,6 +608,7 @@ export const FEATURES: Feature[] = [
   OPEN_AT_LOGIN,
   DOWNLOADS,
   HISTORY,
+  FIND,
   WINDOWS_UPDATES,
   TOOLBAR_ICON,
 ]

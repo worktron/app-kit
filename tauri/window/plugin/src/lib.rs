@@ -15,7 +15,8 @@
 //!   until it is, since Android often ends an app behind the browser;
 //! - on the Mac: closing hides the window and a Dock click brings it back, the page keeps running hidden, Restart once
 //!   a newer build is installed, View's zoom kept across launches, the page told about full screen, and a window shown
-//!   only once it is back where it was and inside its screen (mac.rs, fit.rs), the menu bar every app shows, with Back and Forward on ⌘[ and ⌘] (menu.rs), updates from the app's
+//!   only once it is back where it was and inside its screen (mac.rs, fit.rs), the menu bar every app shows, with Back and Forward on ⌘[ and ⌘] (menu.rs), with
+//!   Edit's Find, which opens a find bar over the page that counts and marks the matches (find.rs), updates from the app's
 //!   releases when its tauri.conf.json has plugins.updater (updates.rs), and the kit's Settings window, with its switch
 //!   that opens the app at login (settings.rs, login_item.rs), for an app whose menu asks for it, on by itself once at
 //!   the first launch of a release for an app that asks for that too, and a download saved to the Downloads folder and
@@ -38,6 +39,8 @@ mod android;
 mod iphone;
 #[cfg(target_os = "macos")]
 mod downloads;
+#[cfg(target_os = "macos")]
+mod find;
 #[cfg(target_os = "macos")]
 mod login_item;
 #[cfg(target_os = "macos")]
@@ -404,6 +407,23 @@ pub fn history_items<R: Runtime, M: Manager<R>>(manager: &M) -> tauri::Result<[M
     ])
 }
 
+/// Edit's Find… (⌘F), Find Next (⌘G) and Find Previous (⇧⌘G), for an app that builds its own menu bar instead of
+/// `AppMenu`, which puts them in a Find submenu of Edit, as Safari and TextEdit have them. The plugin carries them out:
+/// a find bar at the top right of the window finds words on the page with WebKit's own find, every match marked and
+/// counted (find.rs).
+#[cfg(target_os = "macos")]
+pub fn find_items<R: Runtime, M: Manager<R>>(manager: &M) -> tauri::Result<[MenuItem<R>; 3]> {
+    Ok([
+        MenuItemBuilder::with_id(find::FIND_ITEM, "Find…").accelerator("CmdOrCtrl+F").build(manager)?,
+        MenuItemBuilder::with_id(find::FIND_NEXT_ITEM, "Find Next").accelerator("CmdOrCtrl+G").build(manager)?,
+        MenuItemBuilder::with_id(find::FIND_PREVIOUS_ITEM, "Find Previous").accelerator("Shift+CmdOrCtrl+G").build(manager)?,
+    ])
+}
+
+/// The identifiers of the find bar's views, by which a test of an app reads the bar.
+#[cfg(target_os = "macos")]
+pub use find::{FIND_BAR, FIND_COUNT, FIND_DONE, FIND_FIELD, FIND_STEPS};
+
 /// The line the window logs each time its page finishes loading, the start page and the site alike, with the page's
 /// scheme and host and never its path or fragment, which can hold a sign-in ticket. A check of an installed app reads
 /// it to know the window reached the site.
@@ -507,6 +527,9 @@ fn run_event<R: Runtime>(app: &AppHandle<R>, event: &RunEvent, site: &Site) {
         #[cfg(target_os = "macos")]
         RunEvent::MenuEvent(event) => {
             change_zoom(app, event.id().as_ref());
+            if let Some(ask) = find::Ask::of(event.id().as_ref()) {
+                find::chosen(app, ask);
+            }
             menu::menu_event(app, event.id().as_ref());
             updates::menu_event(app, event.id().as_ref());
         }
@@ -660,6 +683,7 @@ fn mac_page_loaded<R: Runtime>(webview: &Webview<R>) {
         let _ = webview.eval(script);
     }
     let _ = webview.set_zoom(state.zoom(app));
+    find::page_loaded(webview);
 }
 
 /// Restarts the app into the newer build installed, opening it again through macOS once this copy has quit, so it comes
