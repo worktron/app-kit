@@ -94,6 +94,9 @@ const openOf = (act: UndoAct): OpenAct => ({ id: act.id, kind: act.kind, itemId:
  * The server half, with its clock started: from here on, acts whose time is up are finished once a minute, so no app
  * has a step to forget. Each kind names how its acts are undone and finished.
  */
+/** The kind, item and words of a marker an undo leaves for an act it found no record of; no app's kind is empty. */
+const NO_ACT = '';
+
 /**
  * Holds one item of one kind until the transaction ends, so recording an act on it and the clock finishing an older
  * act on it never interleave. A Postgres advisory lock on a hash of the two: two items sharing a hash only wait on each
@@ -106,6 +109,7 @@ async function holdItem(tx: { execute: AnyDb['execute'] }, kind: string, itemId:
 export function undoable<TDb extends AnyDb>({ db, kinds, clockMs = UNDO_CLOCK_MS, print = console.log }: UndoOptions<TDb>): Undo<TDb> {
   const known = Object.keys(kinds);
   if (known.length === 0) throw new Error('undo: give at least one kind of act');
+  if (NO_ACT in kinds) throw new Error('undo: a kind of act needs a name');
   for (const [name, kind] of Object.entries(kinds)) {
     if (kind.keepMs !== undefined && !(kind.keepMs > 0)) throw new RangeError(`undo: ${name}'s keepMs must be above 0, not ${kind.keepMs}`);
   }
@@ -129,10 +133,12 @@ export function undoable<TDb extends AnyDb>({ db, kinds, clockMs = UNDO_CLOCK_MS
       .from(undoActs)
       .where(eq(undoActs.id, id))
       .then((rows) => rows.map(({ act, timeIsUp }) => ({ ...act, timeIsUp })));
+    if (found?.kind === NO_ACT) throw new Error(`undo: the act ${JSON.stringify(id)} was undone before it arrived; a new removal needs a new id`);
     if (!found || found.personId !== personId || found.kind !== kind || found.itemId !== itemId) {
       throw new Error(`undo: the act id ${JSON.stringify(id)} belongs to another act`);
     }
-    // Sent again after it was undone: doing it again would leave the item removed with an act nothing can undo or finish.
+    // Sent again after it was undone, or after an undo that came first: doing it would leave the item removed with an act
+    // nothing can undo or finish.
     if (found.undoneAt) throw new Error(`undo: the act ${JSON.stringify(id)} was already undone; a new removal needs a new id`);
     // Sent again once its time is up: the clock would finish the item at once, with no line to undo it from.
     if (found.timeIsUp) throw new Error(`undo: the act ${JSON.stringify(id)} is past its time; a new removal needs a new id`);
@@ -147,8 +153,18 @@ export function undoable<TDb extends AnyDb>({ db, kinds, clockMs = UNDO_CLOCK_MS
         .where(and(eq(undoActs.id, id), eq(undoActs.personId, personId), isNull(undoActs.undoneAt), gt(undoActs.endsAt, sql`now()`), inArray(undoActs.kind, known)))
         .returning();
       if (!claimed) {
-        const [found] = await tx.select().from(undoActs).where(and(eq(undoActs.id, id), eq(undoActs.personId, personId)));
-        if (!found) return null;
+        const [found] = await tx.select().from(undoActs).where(eq(undoActs.id, id));
+        if (!found) {
+          // No such act yet: the removal it names may still be on its way, its answer lost. A marker under its id, undone
+          // from the start, makes that removal's record refuse when it arrives, so its write rolls back rather than land
+          // after the page was told there was nothing to undo. The clock forgets the marker once its time is up.
+          await tx
+            .insert(undoActs)
+            .values({ id, personId, kind: NO_ACT, itemId: NO_ACT, words: NO_ACT, endsAt: sql`now() + make_interval(secs => ${UNDO_KEEP_MS / 1000})`, undoneAt: sql`now()` })
+            .onConflictDoNothing();
+          return null;
+        }
+        if (found.personId !== personId || found.kind === NO_ACT) return null;
         return found.undoneAt ? 'undone' : 'ended';
       }
       const outcome = await kinds[claimed.kind]!.undo(tx, claimed);

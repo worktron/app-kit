@@ -160,6 +160,18 @@ test('recording an act and finishing an older one each hold the item for their w
   expect(whileFinishing).toEqual(whileRecording);
 });
 
+test('an undo that arrives before its removal makes that removal refuse when it comes, so it never lands after the page was told nothing was there', async () => {
+  // The removal's answer was lost and it is still on its way: Undo finds nothing.
+  expect(await undo.undo('act-1', 'pat')).toBeNull();
+  await expect(remove('task-1', 'act-1')).rejects.toThrow('was undone before it arrived');
+  expect((await task('task-1'))!.removedAt).toBeNull();
+  // Asked again, it is still nothing to undo, never "undone"; and the clock forgets the marker once its time is up.
+  expect(await undo.undo('act-1', 'pat')).toBeNull();
+  await db.update(undoActs).set({ endsAt: sql`now() - interval '1 second'` }).where(eq(undoActs.id, 'act-1'));
+  await undo.finishEnded();
+  expect(await db.select().from(undoActs).where(eq(undoActs.id, 'act-1'))).toEqual([]);
+});
+
 test('an older act whose time is up leaves the item to a later act on it that is still open, whose own end finishes it', async () => {
   // Two tabs remove the same task; one undoes, then removes it again.
   await remove('task-1', 'act-a');
