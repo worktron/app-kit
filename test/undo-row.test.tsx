@@ -88,7 +88,12 @@ test("a removal whose answer was lost may have been written, so the line stays, 
   fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
   await act(async () => {});
   expect(unknown).toHaveBeenCalledTimes(1);
-  expect(line()).not.toContain('Undone.');
+  expect(line()).toBe('Removed Dish soap. Not undone: the server has no record of it.');
+  // An app whose list could not be drawn again leaves the line there: Try again asks once more and hands it back again.
+  answers = [{ status: 404, body: { error: 'There is nothing to undo by that id.' } }];
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  await act(async () => {});
+  expect(unknown).toHaveBeenCalledTimes(2);
 });
 
 test('an undo the server never answered says so with Try again, and trying again puts it back', async () => {

@@ -29,5 +29,7 @@ export const UNDO_WORDS = {
   unreachable: 'Undo failed: the server did not answer.',
   failed: (why: string) => `Undo failed: ${why}`,
   changed: 'Not undone: it was changed since.',
+  /** After a removal's answer was lost, the server has no record of it: the app's list, drawn again, shows where it is. */
+  unknown: 'Not undone: the server has no record of it.',
   ended: 'It can no longer be undone.',
 } as const;

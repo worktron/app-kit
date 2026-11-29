@@ -152,6 +152,8 @@ export function UndoRow({ act, pending, height, takeFocus = false, onUndone, com
       // from it: the row, nothing, or the server's own line for the act.
       if (!answered && error instanceof ApiError && error.status === 404) {
         console.log(`[app-kit undo] the server has no act ${act.id} after a lost answer, so the list is drawn again from the server`);
+        // Until the app's list replaces the line, it says so, with Try again, which asks and draws the list again.
+        setShown({ state: 'failed', why: UNDO_WORDS.unknown });
         done.current?.();
         return;
       }
