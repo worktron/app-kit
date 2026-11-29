@@ -97,6 +97,9 @@ const openOf = (act: UndoAct): OpenAct => ({ id: act.id, kind: act.kind, itemId:
 /** The kind, item and words of a marker an undo leaves for an act it found no record of; no app's kind is empty. */
 const NO_ACT = '';
 
+/** The longest act id an undo leaves a marker for: a page's ids are UUIDs, 36 characters. */
+const MARKER_ID_MAX = 128;
+
 /**
  * Holds one item of one kind until the transaction ends, so recording an act on it and the clock finishing an older
  * act on it never interleave. A Postgres advisory lock on a hash of the two: two items sharing a hash only wait on each
@@ -154,6 +157,8 @@ export function undoable<TDb extends AnyDb>({ db, kinds, clockMs = UNDO_CLOCK_MS
         .returning();
       if (!claimed) {
         const [found] = await tx.select().from(undoActs).where(eq(undoActs.id, id));
+        // An id no page makes (the line's are UUIDs) leaves no marker.
+        if (!found && id.length > MARKER_ID_MAX) return null;
         if (!found) {
           // No such act yet: the removal it names may still be on its way, its answer lost. A marker under its id, undone
           // from the start, makes that removal's record refuse when it arrives, so its write rolls back rather than land
