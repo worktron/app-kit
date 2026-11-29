@@ -74,9 +74,9 @@ export async function writePublicPages(options: PublicPagesOptions): Promise<str
 
   const written: string[] = [];
   for (const { address, title, page } of pages) {
-    const markup = renderToStaticMarkup(wrap(page));
+    const markup = darkWithoutScript(renderToStaticMarkup(wrap(page)));
     if (!words(markup)) throw new Error(`app-kit public pages: ${address} renders no words.`);
-    const html = finished(index, { markup, title: titleWith(title, appName), preloads, head: head + darkWithoutScript(markup), root });
+    const html = finished(index, { markup, title: titleWith(title, appName), preloads, head, root });
     const file = join(folder, `${address.slice(1)}.html`);
     await Bun.write(file, html);
     written.push(file);
@@ -93,17 +93,30 @@ function words(markup: string): string {
     .trim();
 }
 
-/** A theme's dark rule as Emotion writes it into the markup: the variables under the page's dark mark. */
-const DARK_RULE = new RegExp(`\\[${SCHEME_ATTRIBUTE}="dark"\\]\\{([^{}]*)\\}`, 'g');
+/** A style tag in the markup, as Emotion writes one beside the words. */
+const STYLE_TAG = /<style([^>]*)>([^<]*)<\/style>/g;
+/** A rule inside it with no rule inside it: its selectors and its declarations. */
+const RULE = /([^{}]*)\{([^{}]*)\}/g;
+const DARK_MARK = `[${SCHEME_ATTRIBUTE}="dark"]`;
+const NO_MARK = `:root:not([${SCHEME_ATTRIBUTE}])`;
 
 /**
- * The dark variables again, under the device's dark setting while the page has no scheme mark, so a reader that runs
- * no script, as a store's link check does, still sees the page dark on a dark device; or nothing, for a theme with no
- * dark rule under the mark.
+ * The markup with every rule written for the page's dark mark followed by its copy for a page no script has marked,
+ * under the device's dark setting, so a reader that runs no script, as a store's link check does, still sees the page
+ * dark on a dark device: the theme's dark variables, and the app's own dark styles from `theme.applyStyles('dark', …)`.
+ * Each copy sits right after its rule, inside any media rule around it, so it wins over the light rule before it as the
+ * original does.
  */
 function darkWithoutScript(markup: string): string {
-  const rules = [...markup.matchAll(DARK_RULE)].map((match) => match[1]);
-  return rules.length ? `<style>@media (prefers-color-scheme: dark) { :root:not([${SCHEME_ATTRIBUTE}]) { ${rules.join('')} } }</style>` : '';
+  return markup.replace(STYLE_TAG, (tag: string, attributes: string, css: string) =>
+    css.includes(DARK_MARK)
+      ? `<style${attributes}>${css.replace(RULE, (rule: string, selectors: string, declarations: string) => {
+          const marked = selectors.split(',').filter((selector) => selector.includes(DARK_MARK));
+          if (!marked.length) return rule;
+          return `${rule}@media (prefers-color-scheme: dark){${marked.map((selector) => selector.split(DARK_MARK).join(NO_MARK).trim()).join(',')}{${declarations}}}`;
+        })}</style>`
+      : tag,
+  );
 }
 
 /** The address a built font file is read at, from the name the app's stylesheet takes it under. */

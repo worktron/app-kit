@@ -16,6 +16,7 @@ const Privacy = () => (
   <main>
     <Typography variant="h1">Privacy policy</Typography>
     <Typography color="text.secondary">The shop reads only the orders you open, and keeps none of them.</Typography>
+    <Typography sx={(theme) => theme.applyStyles('dark', { color: '#abcdef' })}>Write to the shop with questions.</Typography>
   </main>
 );
 

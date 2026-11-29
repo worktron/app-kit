@@ -23,8 +23,10 @@ test('each form of a size in pixels is counted, in code and in styles', () => {
       '',
     ].join('\n'),
     'client/src/styles.css': '.title { font-size: 18px; }\n.note { font: italic 12px Georgia; }\n',
+    // A variant's size inside a theme's typography stays in pixels; only the base beside it becomes rem.
+    'client/src/theme.ts': 'createTheme({ typography: { fontSize: 14, body1: { fontSize: 13 }, caption: { fontSize: 11 } } });\n',
   });
-  expect(pixelFontSizes(counted)).toEqual({ count: 10, most: 'client/src/Title.tsx' });
+  expect(pixelFontSizes(counted)).toEqual({ count: 12, most: 'client/src/Title.tsx' });
 });
 
 test('zero, rem, a size that follows Text size, a size in a variable and a theme base are not counted', () => {

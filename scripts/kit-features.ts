@@ -804,7 +804,8 @@ export const appleServers: AppleLookup = async (host) => {
  * larger Text size, and the file with the most, for the apps report's page (README, "Text size", says how to move
  * them). A search, not a compiler: it counts `fontSize: 13`, `fontSize: '13px'`, `font-size: 13px`, `fontSize={13}`
  * and a `font:` shorthand in pixels, and leaves out zero, rem, a size in a variable, and a `fontSize` straight inside a
- * `typography: {` block, a MUI theme's base size, which MUI turns into rem. Built files are left out with the tests.
+ * `typography: {` block, a MUI theme's base size, which MUI turns into rem; one in a variant inside it, such as `body1`,
+ * stays in pixels and is counted. Built files are left out with the tests.
  */
 export function pixelFontSizes(app: Landed): { count: number; most: string | null } {
   const shipped = pathspecMatcher([...SHIPPED, ':(glob)**/*.css', ':(exclude,glob)**/dist/**', ':(exclude,glob)**/build/**'])
@@ -816,7 +817,7 @@ export function pixelFontSizes(app: Landed): { count: number; most: string | nul
     for (const [form, pattern] of PIXEL_FONT_SIZES) {
       for (const match of text.matchAll(pattern)) {
         if (Number(match.slice(1).find((group) => group !== undefined && /^\d*\.?\d+$/.test(group))) === 0) continue
-        if (form === 'property' && /typography\s*:\s*\{[^}]*$/.test(text.slice(Math.max(0, match.index - 200), match.index))) continue
+        if (form === 'property' && /typography\s*:\s*\{[^{}]*$/.test(text.slice(Math.max(0, match.index - 200), match.index))) continue
         here++
       }
     }
