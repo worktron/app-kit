@@ -40,6 +40,7 @@ import {
   MENU_CHECK_ANSWERED,
   MENU_CHECK_CHOOSING,
   MENU_CHECK_HOLDS,
+  MENU_CHECK_KIT_HISTORY,
   MENU_CHECK_KIT_ITEMS,
   MENU_CHECK_KIT_TARGET,
   MENU_CHECK_LEFT_ALONE,
@@ -114,6 +115,7 @@ test("the menu check's lines are the words the release's judge reads, and each k
   expect(constant(rust, 'MENU_CHECK_LINE')).toBe(MENU_CHECK_LINE);
   expect(constant(rust, 'STARTING')).toBe(MENU_CHECK_STARTING);
   expect(constant(rust, 'HOLDS')).toBe(MENU_CHECK_HOLDS);
+  expect(constant(rust, 'KIT_HISTORY')).toBe(MENU_CHECK_KIT_HISTORY);
   expect(constant(rust, 'CHOOSING')).toBe(MENU_CHECK_CHOOSING);
   expect(constant(rust, 'ANSWERED')).toBe(MENU_CHECK_ANSWERED);
   expect(constant(rust, 'LEFT_ALONE')).toBe(MENU_CHECK_LEFT_ALONE);

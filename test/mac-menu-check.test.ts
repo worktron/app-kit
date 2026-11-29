@@ -121,6 +121,23 @@ test('two items with one title are told apart by their place', () => {
   expect(judgeMenuCheck(lines, 'still').why).toBe('the app stopped answering after Enter Full Screen (2 of 3) was chosen');
 });
 
+test("Back and Forward owe the kit's line only as the kit's own items, so an app's own Back is any other item", () => {
+  const titles = ['About Example', 'Back', 'Back', 'Forward', 'Quit Example'];
+  // The check names items 3 and 4 as the kit's, by their shortcuts; item 2 is the app's own Back, in its Go menu.
+  const kit = (lines: string[]) => {
+    const at = lines.indexOf(line('menu check: choosing Back (3 of 5)'));
+    const next = lines.indexOf(line('menu check: choosing Forward (4 of 5)'));
+    const listed = [...lines.slice(0, 2), line(`menu check: the kit's Back and Forward are ["Back (3 of 5)","Forward (4 of 5)"]`), ...lines.slice(2, at + 1)];
+    return [...listed, line('Back chosen, going back a page', `${KIT}::menu`), ...lines.slice(at + 1, next + 1), line('Forward chosen, going forward a page', `${KIT}::menu`), ...lines.slice(next + 1)];
+  };
+  expect(judgeMenuCheck(run(titles, kit), 'exited')).toEqual({ passed: true, why: 'every one of the 4 menu items answered, and Quit ended the app' });
+  // The kit's own Back that logged nothing still fails.
+  const silent = run(titles, (lines) => kit(lines).filter((each) => !each.includes('Back chosen')));
+  expect(judgeMenuCheck(silent, 'exited').why).toBe("Back (3 of 5) answered, but the kit never logged that it acted on it (one of: Back chosen)");
+  expect(kitLines('Back')).toBeNull();
+  expect(kitLines('Back', true)).toEqual(['Back chosen']);
+});
+
 test("the update item is the kit's under each of its titles", () => {
   expect(kitLines('Check for Updates…')).toContain('no newer version is released');
   expect(kitLines('Example 0.1.4 Is Up to Date')).toContain('no newer version is released');

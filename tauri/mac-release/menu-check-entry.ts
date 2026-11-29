@@ -36,6 +36,7 @@ import {
   MENU_CHECK_ANSWERED,
   MENU_CHECK_CHOOSING,
   MENU_CHECK_HOLDS,
+  MENU_CHECK_KIT_HISTORY,
   MENU_CHECK_KIT_ITEMS,
   MENU_CHECK_KIT_TARGET,
   MENU_CHECK_LINE,
@@ -90,9 +91,12 @@ export function itemName(title: string, place: number, total: number): string {
   return `${title} (${place} of ${total})`;
 }
 
-/** The kit's lines that say it acted on an item of this title, or null for an item that is not the kit's. */
-export function kitLines(title: string): readonly string[] | null {
-  const item = MENU_CHECK_KIT_ITEMS.find((kit) => (kit.end ? title.endsWith(kit.title) : title === kit.title));
+/**
+ * The kit's lines that say it acted on an item of this title, or null for an item that is not the kit's. Back and Forward
+ * are the kit's only when the check named the item as the kit's (`history`), by its shortcut.
+ */
+export function kitLines(title: string, kitHistory = false): readonly string[] | null {
+  const item = MENU_CHECK_KIT_ITEMS.find((kit) => (kit.end ? title.endsWith(kit.title) : title === kit.title) && (!kit.history || kitHistory));
   return item?.lines ?? null;
 }
 
@@ -127,6 +131,13 @@ export function judgeMenuCheck(lines: string[], ending: Ending): Verdict {
     const where = ending === 'exited' ? 'the app ended' : 'the app stopped logging';
     return { passed: false, why: holds ? 'the menu bar holds no item a person could choose' : `${where} before the check listed the menu's items` };
   }
+  const historyLine = check.find((message) => message.startsWith(MENU_CHECK_KIT_HISTORY));
+  let kitHistory: string[] = [];
+  try {
+    kitHistory = historyLine ? (JSON.parse(historyLine.slice(MENU_CHECK_KIT_HISTORY.length)) as string[]) : [];
+  } catch {
+    return { passed: false, why: `the check's list of the kit's Back and Forward is not JSON: ${historyLine}` };
+  }
   const total = titles.length;
   const last = titles[total - 1]!;
   const hasQuit = last === 'Quit' || last.startsWith('Quit ');
@@ -137,7 +148,7 @@ export function judgeMenuCheck(lines: string[], ending: Ending): Verdict {
     const chosenAt = parsed.findIndex((line) => line.message === `${MENU_CHECK_LINE}${MENU_CHECK_CHOOSING}${name}`);
     if (chosenAt === -1) return { passed: false, why: `${name} was never chosen: ${ending === 'exited' ? 'the app ended' : 'the app stopped'} first` };
     if (!check.includes(`${name}${MENU_CHECK_ANSWERED}`)) return { passed: false, why: `the app stopped answering after ${name} was chosen` };
-    const wanted = kitLines(title);
+    const wanted = kitLines(title, kitHistory.includes(name));
     if (!wanted) continue;
     const acted = parsed.findIndex(
       (line, at) => at > chosenAt && !claimed.has(at) && line.target.startsWith(MENU_CHECK_KIT_TARGET) && wanted.some((words) => line.message.includes(words)),

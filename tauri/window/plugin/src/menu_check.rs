@@ -31,6 +31,8 @@ const MENU_CHECK_LINE: &str = "menu check: ";
 const STARTING: &str = "starting";
 /// Followed by the items as a JSON list of their titles, in the order they are chosen, Quit last.
 const HOLDS: &str = "the menu holds ";
+/// Followed by the names of the kit's Back and Forward as a JSON list; logged only when the menu has them.
+const KIT_HISTORY: &str = "the kit's Back and Forward are ";
 const CHOOSING: &str = "choosing ";
 const ANSWERED: &str = " answered";
 /// Followed by the titles a person could not choose, greyed out or hidden, as a JSON list, which the check leaves alone.
@@ -129,13 +131,16 @@ fn run<R: Runtime>(app: &AppHandle<R>, site: &Url) {
     let items = in_order(items);
     log::info!("{}", holds_line(&items));
     let total = items.len();
+    if let Some(line) = history_line(&items) {
+        log::info!("{line}");
+    }
     // The pages the app named for Back and Forward, opened just before the first of them is chosen, since a freshly
     // started app has nothing to go back to. Without them, Back and Forward are chosen as any other item.
     let mut pages = app.try_state::<NamedPages>().map(|pages| pages.inner().clone());
     let mut opened = false;
     for (place, item) in items.iter().enumerate() {
         let name = named(item, place + 1, total);
-        let way = way_of(&item.title);
+        let way = way_of(item);
         if let (Some(_), Some(named_pages), false) = (way, &pages, opened) {
             opened = true;
             if !open_pages(app, site, named_pages) {
@@ -185,9 +190,18 @@ impl NamedPages {
     }
 }
 
-/// Back or Forward, by the title the kit's History menu gives them.
-fn way_of(title: &str) -> Option<Way> {
-    [Way::Back, Way::Forward].into_iter().find(|way| way.title() == title)
+/// Back or Forward, by the title and the shortcut's key the kit gives them (`history_items`), in whatever menu an app
+/// puts them: an app's own Back, with another shortcut or none, is chosen as any other item.
+fn way_of(item: &Item) -> Option<Way> {
+    [Way::Back, Way::Forward].into_iter().find(|way| way.title() == item.title && way.key() == item.key)
+}
+
+/// The line naming the kit's Back and Forward among `items`, which the judge holds to the kit's lines, or None when the
+/// menu has neither.
+fn history_line(items: &[Item]) -> Option<String> {
+    let total = items.len();
+    let names: Vec<String> = items.iter().enumerate().filter(|(_, item)| way_of(item).is_some()).map(|(place, item)| named(item, place + 1, total)).collect();
+    (!names.is_empty()).then(|| format!("{MENU_CHECK_LINE}{KIT_HISTORY}{}", serde_json::to_string(&names).unwrap_or_default()))
 }
 
 /// The site's address for one of the named pages, or None for a path that leaves the site (`//other.example.com/page`,
@@ -341,7 +355,12 @@ mod tests {
     use super::*;
 
     fn item(title: &str) -> Item {
-        Item { path: vec![0, 0], title: title.into() }
+        Item { path: vec![0, 0], title: title.into(), key: String::new() }
+    }
+
+    /// The kit's Back or Forward, with the shortcut's key macOS gives it.
+    fn kits(title: &str) -> Item {
+        Item { key: if title == "Back" { "[" } else { "]" }.into(), ..item(title) }
     }
 
     #[test]
@@ -366,9 +385,16 @@ mod tests {
 
     #[test]
     fn back_and_forward_are_known_by_the_history_menus_titles_and_land_on_the_named_pages() {
-        assert_eq!(way_of("Back"), Some(Way::Back));
-        assert_eq!(way_of("Forward"), Some(Way::Forward));
-        assert_eq!(way_of("Back to Top"), None);
+        assert_eq!(way_of(&kits("Back")), Some(Way::Back));
+        assert_eq!(way_of(&kits("Forward")), Some(Way::Forward));
+        assert_eq!(way_of(&Item { title: "Back to Top".into(), ..kits("Back") }), None);
+        // An app's own Back, with no shortcut or another, is not the kit's: the check neither opens the pages for it nor
+        // names it, in any menu.
+        assert_eq!(way_of(&item("Back")), None);
+        assert_eq!(way_of(&Item { key: "b".into(), ..item("Back") }), None);
+        let items = [item("Back"), kits("Back"), kits("Forward"), item("Quit Example")];
+        assert_eq!(history_line(&items).as_deref(), Some(r#"menu check: the kit's Back and Forward are ["Back (2 of 4)","Forward (3 of 4)"]"#));
+        assert_eq!(history_line(&[item("Back"), item("Quit Example")]), None);
         let pages = NamedPages { from: "/inbox".into(), to: "/inbox?item=7".into() };
         assert_eq!(pages.expected(Way::Back), "/inbox");
         assert_eq!(pages.expected(Way::Forward), "/inbox?item=7");

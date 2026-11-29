@@ -219,6 +219,14 @@ impl Way {
         }
     }
 
+    /// The key of its shortcut with ⌘, as macOS holds it, by which the menu check knows the kit's item (menu_check.rs).
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Way::Back => "[",
+            Way::Forward => "]",
+        }
+    }
+
     /// The line logged once it is chosen, which the release's menu check requires (names.ts).
     pub(crate) fn chosen_line(self) -> String {
         match self {

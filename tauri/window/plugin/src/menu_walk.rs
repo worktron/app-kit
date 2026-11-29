@@ -6,11 +6,13 @@
 use objc2::rc::Retained;
 use objc2_app_kit::{NSMenu, NSMenuItem};
 
-/// An item of the menu bar: its place in each menu down from the bar, and its title.
+/// An item of the menu bar: its place in each menu down from the bar, its title, and the key of its shortcut, by which
+/// the kit's Back (⌘[) and Forward (⌘]) are told apart from an app's own item of the same title, in whatever menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Item {
     pub(crate) path: Vec<isize>,
     pub(crate) title: String,
+    pub(crate) key: String,
 }
 
 /// The actions of macOS's own items, known by what they do rather than their titles, so an app's own "Hide Sidebar"
@@ -63,7 +65,7 @@ fn walk(menu: &NSMenu, path: Vec<isize>, services: Option<&NSMenu>, choosable: b
                     walk(&submenu, place, services, choosable, items);
                 }
             }
-            None => items.push(Item { path: place, title }),
+            None => items.push(Item { path: place, title, key: item.keyEquivalent().to_string() }),
         }
     }
 }

@@ -399,8 +399,8 @@ pub fn zoom_items<R: Runtime, M: Manager<R>>(manager: &M) -> tauri::Result<[Menu
 #[cfg(target_os = "macos")]
 pub fn history_items<R: Runtime, M: Manager<R>>(manager: &M) -> tauri::Result<[MenuItem<R>; 2]> {
     Ok([
-        MenuItemBuilder::with_id(menu::BACK_ITEM, "Back").accelerator("CmdOrCtrl+[").build(manager)?,
-        MenuItemBuilder::with_id(menu::FORWARD_ITEM, "Forward").accelerator("CmdOrCtrl+]").build(manager)?,
+        MenuItemBuilder::with_id(menu::BACK_ITEM, menu::Way::Back.title()).accelerator(format!("CmdOrCtrl+{}", menu::Way::Back.key())).build(manager)?,
+        MenuItemBuilder::with_id(menu::FORWARD_ITEM, menu::Way::Forward.title()).accelerator(format!("CmdOrCtrl+{}", menu::Way::Forward.key())).build(manager)?,
     ])
 }
 

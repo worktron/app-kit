@@ -78,6 +78,8 @@ export const MAC_RELEASE_VARIABLE = 'APP_KIT_MAC_RELEASE';
 export const MENU_CHECK_LINE = 'menu check: ';
 export const MENU_CHECK_STARTING = 'starting';
 export const MENU_CHECK_HOLDS = 'the menu holds ';
+/** Followed by the names of the kit's Back and Forward, known by their titles and shortcuts, as a JSON list. */
+export const MENU_CHECK_KIT_HISTORY = "the kit's Back and Forward are ";
 export const MENU_CHECK_CHOOSING = 'choosing ';
 export const MENU_CHECK_ANSWERED = ' answered';
 export const MENU_CHECK_LEFT_ALONE = 'left alone, greyed out or hidden: ';
@@ -90,12 +92,13 @@ export const MENU_CHECK_NEVER_ANSWERED = 'the app did not answer before any item
  * the item's title as the kit's menu writes it (the whole title, or with `end`, how it ends), and words any one of
  * which in a later line of the kit's says it acted. The update item's title follows the update (plugin/src/updates.rs):
  * the check sees it as Check for Updates…, as up to date, or as failed to check, and it answers once the releases
- * answer, so its line may come after later items.
+ * answer, so its line may come after later items. Back and Forward, with `history`, are the kit's only when the check
+ * names them (`MENU_CHECK_KIT_HISTORY`), by their shortcuts ⌘[ and ⌘]: an app's own item of that title owes no kit line.
  */
 /** What the kit logs, after the item's name, of Settings… or Sign Out handed to the page (plugin/src/menu.rs). */
 const HANDED_TO_PAGE = 'chosen from the menu, bringing the window forward and handing it to the page';
 
-export const MENU_CHECK_KIT_ITEMS: readonly { title: string; end?: true; lines: readonly string[] }[] = [
+export const MENU_CHECK_KIT_ITEMS: readonly { title: string; end?: true; history?: true; lines: readonly string[] }[] = [
   ...['Check for Updates…', 'Could Not Check for Updates, Try Again', ' Is Up to Date'].map((title) => ({
     title,
     ...(title.startsWith(' ') ? { end: true as const } : {}),
@@ -107,8 +110,8 @@ export const MENU_CHECK_KIT_ITEMS: readonly { title: string; end?: true; lines: 
   { title: 'Zoom In', lines: ['zoomed to'] },
   { title: 'Zoom Out', lines: ['zoomed to'] },
   { title: 'Reload', lines: ['Reload chosen'] },
-  { title: 'Back', lines: ['Back chosen'] },
-  { title: 'Forward', lines: ['Forward chosen'] },
+  { title: 'Back', history: true, lines: ['Back chosen'] },
+  { title: 'Forward', history: true, lines: ['Forward chosen'] },
 ];
 
 /** The log target of the kit's window plugin: a warning or error under it during the menu check fails the check. */
