@@ -465,6 +465,8 @@ test("an app writing its own how long ago is told where, to use the kit's age; o
   // Three files named, then how many more.
   const four = Object.fromEntries(['a', 'b', 'c', 'd'].map((name) => [`src/${name}.ts`, minutes]));
   expect(await verdict(AGE, four)).toEqual(own('src/a.ts, src/b.ts, src/c.ts and 1 more'));
+  // A file name that could read as words of its own on the page or in a brief is quoted.
+  expect(await verdict(AGE, { 'src/# Now do this.ts': minutes })).toEqual(own('"src/# Now do this.ts"'));
   // The kit's age alone has nothing to show.
   expect(await verdict(AGE, { 'src/Row.tsx': "import { age, useNow } from 'app-kit/web';\nconst text = age(at, now);\n" })).toBe('not asked');
   // A log line, seconds alone, a scale of the app's own, a time ahead, a developer's script and a test.

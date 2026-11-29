@@ -633,8 +633,12 @@ function ownAges(app: Landed): string[] {
   const line = ereToRegExp(OWN_AGO)
   return app.grep(OWN_AGO, AGE_SHIPPED).filter((path) => app.show(path).split('\n').some((each) => line.test(each) && !LOG_LINE.test(each)))
 }
-/** Where, naming three files and how many more. */
-const where = (paths: string[]) => `its own in ${paths.slice(0, 3).join(', ')}${paths.length > 3 ? ` and ${paths.length - 3} more` : ''}`
+/**
+ * Where, naming three files and how many more. A path holding anything but letters, digits and `_ . / - @ +` is quoted as
+ * JSON, so an app's file name never reaches the page or an upgrade brief as words of its own (a line break, Markdown).
+ */
+const where = (paths: string[]) =>
+  `its own in ${paths.slice(0, 3).map((path) => (/^[\w./@+-]+$/.test(path) ? path : JSON.stringify(path))).join(', ')}${paths.length > 3 ? ` and ${paths.length - 3} more` : ''}`
 const AGE: Feature = {
   feature: "how long ago in the kit's words",
   readme: 'web/: the web client kit',
