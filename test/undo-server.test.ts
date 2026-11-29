@@ -170,9 +170,11 @@ test('an undo that arrives before its removal makes that removal refuse when it 
   await db.update(undoActs).set({ endsAt: sql`now() - interval '1 second'` }).where(eq(undoActs.id, 'act-1'));
   await undo.finishEnded();
   expect(await db.select().from(undoActs).where(eq(undoActs.id, 'act-1'))).toEqual([]);
-  // An id longer than any page makes leaves none.
+  // An id too long to record leaves none, and is refused by the removal that comes after.
   expect(await undo.undo('x'.repeat(129), 'pat')).toBeNull();
   expect(await db.select().from(undoActs)).toEqual([]);
+  await expect(remove('task-1', 'x'.repeat(129))).rejects.toThrow('at most 128 characters');
+  expect((await task('task-1'))!.removedAt).toBeNull();
 });
 
 test('an older act whose time is up leaves the item to a later act on it that is still open, whose own end finishes it', async () => {
