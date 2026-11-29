@@ -128,10 +128,14 @@ export function modelWay({ env = process.env, platform = process.platform, claud
   if (asked === 'api-key') {
     return hasKey ? { way: 'api-key', why: 'ASK_MODEL_WAY=api-key' } : { off: 'not-set-up', why: 'ASK_MODEL_WAY=api-key, and ANTHROPIC_API_KEY is not set' };
   }
-  const onPath = claudeOnPath ?? Bun.which('claude', { PATH: env.PATH ?? '' }) !== null;
-  if (!signInBlocked && onPath) return { way: 'sign-in', why: "the owner's Mac, not hosted" };
-  const because = signInBlocked ?? 'no claude on the PATH';
-  return hasKey ? { way: 'api-key', why: because } : { off: 'not-set-up', why: `${because}, and ANTHROPIC_API_KEY is not set` };
+  if (!signInBlocked) {
+    // The owner's Mac never falls to the key by itself: a development key sits in every app's local settings, and a
+    // server started without claude on its PATH would bill it on every call. ASK_MODEL_WAY=api-key asks for it.
+    const onPath = claudeOnPath ?? Bun.which('claude', { PATH: env.PATH ?? '' }) !== null;
+    if (onPath) return { way: 'sign-in', why: "the owner's Mac, not hosted" };
+    return { off: 'not-set-up', why: "the owner's Mac, and claude is not on this server's PATH; add it, or set ASK_MODEL_WAY=api-key to use the key" };
+  }
+  return hasKey ? { way: 'api-key', why: signInBlocked } : { off: 'not-set-up', why: `${signInBlocked}, and ANTHROPIC_API_KEY is not set` };
 }
 
 /** Dollars as the log line and messages write them: cents, four places under a cent, and under $0.0001 said so. */
@@ -200,10 +204,23 @@ export async function askModel(question: Question, options: AskOptions = {}): Pr
   const model = MODELS[question.model ?? 'best'];
   const effort = question.effort ?? 'medium';
   const timeoutMs = question.timeoutMs ?? TIME_LIMIT_MS;
-  const askedChars = question.system.length + question.user.length + (question.schema ? JSON.stringify(question.schema).length : 0);
-  // A token is about four characters of English; three counts high, so the most a call could cost is never short.
-  const mostIn = Math.ceil(askedChars / 3) + (choice.way === 'sign-in' ? SIGN_IN_OVERHEAD_TOKENS : 0);
+  // Claude's tokens are made from the text's UTF-8 bytes and each holds at least one, so the bytes are an upper bound
+  // on the question's tokens in any language, and the most a call could cost is never short.
+  const askedBytes = Buffer.byteLength(question.system) + Buffer.byteLength(question.user) + (question.schema ? Buffer.byteLength(JSON.stringify(question.schema)) : 0);
+  const mostIn = askedBytes + (choice.way === 'sign-in' ? SIGN_IN_OVERHEAD_TOKENS : 0);
   const most = dollarsFor(model.id, mostIn, question.maxTokens);
+  if (most > limit) {
+    return refuse('over-limit', `Claude is not asked: this question could cost up to ${money(most)}, more than the ${money(limit)} a day this app allows.`);
+  }
+
+  // The key way's client is built before anything is held against the day, since a call that never leaves the server
+  // cannot be billed.
+  let client: ApiClient | undefined;
+  if (choice.way === 'api-key') {
+    const built = options.client ?? (await sdkClient(env.ANTHROPIC_API_KEY?.trim() ?? '', timeoutMs));
+    if ('why' in built) return refuse('not-set-up', `Claude is not set up on this server: ${built.why}.`);
+    client = built;
+  }
 
   const day = now().toISOString().slice(0, 10);
   if (spend.day !== day) Object.assign(spend, { day, dollars: 0 });
@@ -221,10 +238,18 @@ export async function askModel(question: Question, options: AskOptions = {}): Pr
 
   let text: string;
   let answer: Omit<Answer, 'text' | 'json'>;
-  if (choice.way === 'sign-in') {
+  // The key way built its client above; the sign-in way has none.
+  if (!client) {
     const request: SignInRequest = { model: model.id, effort, system: question.system, user: question.user, maxTokens: question.maxTokens, schema: question.schema };
     const runner = options.runner ?? spawnRunner;
-    const run = await inSlot(options.slots ?? slotsHere, () => runner(signInCommand(request), question.user, signInEnv(env, question.maxTokens), timeoutMs));
+    let run;
+    try {
+      run = await inSlot(options.slots ?? slotsHere, () => runner(signInCommand(request), question.user, signInEnv(env, question.maxTokens), timeoutMs));
+    } catch (error) {
+      // Claude Code did not start (gone from the PATH, or it closed its input at once): nothing reached Claude.
+      settle(0);
+      return refuse('failed', `Claude gave no answer through the sign-in: Claude Code did not run: ${error instanceof Error ? error.message : String(error)}.`);
+    }
     const got = signInAnswerOf(run, request, timeoutMs);
     if ('why' in got) return refuse('failed', `Claude gave no answer through the sign-in: ${got.why}.`);
     const dollars = got.dollars ?? dollarsFor(got.model, got.tokensIn, got.tokensOut);
@@ -233,8 +258,6 @@ export async function askModel(question: Question, options: AskOptions = {}): Pr
     answer = { way: 'sign-in', model: got.model, tokensIn: got.tokensIn, tokensOut: got.tokensOut, dollars };
     log(`[ask-model] ${question.label}: sign-in (${claudeFolder(env)}), ${got.model} (${choice.why}), ${got.tokensIn} in, ${got.tokensOut} out, ${seconds()}, would have cost ${money(dollars)}, ${money(spend.dollars)} of ${money(limit)} today`);
   } else {
-    const client = options.client ?? (await sdkClient(env.ANTHROPIC_API_KEY?.trim() ?? '', timeoutMs));
-    if ('why' in client) return refuse('not-set-up', `Claude is not set up on this server: ${client.why}.`);
     const body: ApiRequest = {
       model: model.id,
       max_tokens: question.maxTokens,

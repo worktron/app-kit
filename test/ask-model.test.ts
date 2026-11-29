@@ -107,8 +107,11 @@ describe('the way a question goes', () => {
     expect(modelWay({ env: { ...MAC_DEV, NODE_ENV: 'test', ASK_MODEL_WAY: 'sign-in' }, platform: 'darwin', claudeOnPath: true })).toMatchObject({ way: 'sign-in' });
   });
 
-  test('a Mac without Claude Code takes the key, and with no key either nothing is set up', () => {
-    expect(modelWay({ env: MAC_DEV, platform: 'darwin', claudeOnPath: false })).toEqual({ way: 'api-key', why: 'no claude on the PATH' });
+  test("the owner's Mac without Claude Code never falls to the key by itself, and a host with no key has nothing set up", () => {
+    expect(modelWay({ env: MAC_DEV, platform: 'darwin', claudeOnPath: false })).toEqual({
+      off: 'not-set-up', why: "the owner's Mac, and claude is not on this server's PATH; add it, or set ASK_MODEL_WAY=api-key to use the key",
+    });
+    expect(modelWay({ env: { ...MAC_DEV, ASK_MODEL_WAY: 'api-key' }, platform: 'darwin', claudeOnPath: false })).toMatchObject({ way: 'api-key' });
     expect(modelWay({ env: { RAILWAY_ENVIRONMENT: 'production' }, platform: 'linux', claudeOnPath: false })).toEqual({
       off: 'not-set-up', why: 'hosted: RAILWAY_ENVIRONMENT is set, and ANTHROPIC_API_KEY is not set',
     });
@@ -161,6 +164,16 @@ describe('the sign-in way', () => {
     expect(bodies).toEqual([]);
     // A call with no answer keeps the most it could have cost against the day.
     expect(spend.dollars).toBeGreaterThan(0);
+  });
+
+  test('Claude Code that does not start is a NoAnswer with its line, and holds nothing against the day', async () => {
+    const runner: Runner = async () => { throw new Error('Executable not found in $PATH: "claude"'); };
+    const { options, spend, lines } = setup({ env: { ...MAC_DEV, ASK_MODEL_WAY: 'sign-in' }, runner });
+    const error = await noAnswer(askModel(question, options));
+    expect(error.reason).toBe('failed');
+    expect(error.message).toBe('Claude gave no answer through the sign-in: Claude Code did not run: Executable not found in $PATH: "claude".');
+    expect(lines).toEqual([`[ask-model] rank the projects: no answer, failed: ${error.message}`]);
+    expect(spend.dollars).toBe(0);
   });
 
   test('runs two at once in a server and queues the rest', async () => {
@@ -263,12 +276,35 @@ describe('the daily limit', () => {
 
   test('calls at once cannot pass it together', async () => {
     const { client, bodies } = recordingClient();
-    // The most one call could cost: its question at three characters a token, and its longest answer, on Opus.
-    const one = dollarsFor(MODELS.best.id, Math.ceil(('You rank projects.'.length + 'Which first?'.length) / 3), 1000);
+    // The most one call could cost: a token for each byte of its question, and its longest answer, on Opus.
+    const one = dollarsFor(MODELS.best.id, Buffer.byteLength('You rank projects.Which first?'), 1000);
     const { options } = setup({ env: HOSTED, client, dailyDollars: one * 2.5 });
     const settled = await Promise.allSettled([askModel(question, options), askModel(question, options), askModel(question, options)]);
     expect(bodies).toHaveLength(2);
     expect(settled.filter((each) => each.status === 'rejected')).toHaveLength(1);
+  });
+
+  test("holds a token for every byte of the question, so text in any language never counts short", async () => {
+    const release = Promise.withResolvers<void>();
+    const asked = Promise.withResolvers<void>();
+    const client: ApiClient = { messages: { stream: () => ({ finalMessage: async () => { asked.resolve(); await release.promise; return message(); } }) } };
+    const { options, spend } = setup({ env: HOSTED, client, dailyDollars: 100 });
+    const user = '日本語の質問'.repeat(100);
+    const call = askModel({ ...question, user }, options);
+    await asked.promise;
+    expect(spend.dollars).toBeCloseTo(dollarsFor(MODELS.best.id, Buffer.byteLength(question.system) + Buffer.byteLength(user), 1000));
+    release.resolve();
+    await call;
+  });
+
+  test('a question that alone could cost more than the day allows says so, rather than that it comes back tomorrow', async () => {
+    const { client, bodies } = recordingClient();
+    const { options, spend } = setup({ env: HOSTED, client, dailyDollars: 0.01 });
+    const error = await noAnswer(askModel(question, options));
+    expect(error.reason).toBe('over-limit');
+    expect(error.message).toBe('Claude is not asked: this question could cost up to $0.02, more than the $0.01 a day this app allows.');
+    expect(bodies).toEqual([]);
+    expect(spend.dollars).toBe(0);
   });
 
   test('ASK_MODEL_DAILY_DOLLARS sets it, and a setting that is not a number is said plainly', async () => {
