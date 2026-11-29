@@ -190,8 +190,10 @@ fn way_of(title: &str) -> Option<Way> {
     [Way::Back, Way::Forward].into_iter().find(|way| way.title() == title)
 }
 
+/// The site's address for one of the named pages, or None for a path that leaves the site (`//other.example.com/page`,
+/// a full address elsewhere), which the check never opens: the window would hand it to the browser.
 fn page_address(site: &Url, path: &str) -> Option<Url> {
-    site.join(path).ok()
+    site.join(path).ok().filter(|address| address.origin() == site.origin())
 }
 
 /// An address as the lines name it: one of the app's named pages, which the app wrote in its own code, or else by its
@@ -382,6 +384,11 @@ mod tests {
         // A path, a query or a fragment the app did not name can hold a sign-in ticket, so only the host is logged.
         assert_eq!(at("https://app.example.com/sign-in?ticket=abc"), "another address on https://app.example.com");
         assert_eq!(describe(None, &site, &pages), "no address the window would give");
+        // A named page that leaves the site is never opened, whatever form it takes.
+        assert_eq!(page_address(&site, "/inbox"), Some("https://app.example.com/inbox".parse().unwrap()));
+        for elsewhere in ["//other.example.com/inbox", "https://other.example.com/inbox", "http://app.example.com/inbox"] {
+            assert_eq!(page_address(&site, elsewhere), None, "{elsewhere}");
+        }
         let name = named(&item("Back"), 3, 9);
         assert_eq!(opened_line(&pages), "menu check: opened /inbox, then /inbox?item=7 for Back and Forward to step between");
         assert_eq!(moved_line(&name, "/inbox?item=7", "/inbox"), "menu check: the page was at /inbox?item=7 before Back (3 of 9) and is at /inbox after");
