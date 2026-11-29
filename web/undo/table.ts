@@ -14,7 +14,7 @@ export const undoActs = pgTable(
     personId: text('person_id').notNull(),
     /** Which of the app's kinds of act, each with its own way back. */
     kind: text('kind').notNull(),
-    /** The item the act was done to, in the app's own table. */
+    /** The item the act was done to, in the app's own table: its id names one item for the kind, whoever acts on it. */
     itemId: text('item_id').notNull(),
     /** What happened, as the line in the item's slot says it: "Removed Dish soap." */
     words: text('words').notNull(),

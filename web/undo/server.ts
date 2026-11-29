@@ -72,8 +72,8 @@ export type UndoOptions<TDb extends AnyDb> = {
 export type Undo<TDb extends AnyDb> = {
   /**
    * Records an act inside the app's own removal or change transaction, and gives it back as the page draws it. The
-   * same id again for the same person, kind and item is the same act; for anything else, or once that act was undone,
-   * it throws, so the app's write rolls back rather than leave an item removed with nothing to undo or finish it.
+   * same id again for the same person, kind and item is the same act; for anything else, or once that act was undone
+   * or its time is up, it throws, so the app's write rolls back rather than leave an item removed with nothing to undo or finish it.
    */
   record: (tx: TDb | TransactionOf<TDb>, act: ActToRecord) => Promise<OpenAct>;
   /** The kit's undo route, `POST /:id`, which the app mounts at UNDO_PATH behind its own sign-in. */
@@ -114,12 +114,18 @@ export function undoable<TDb extends AnyDb>({ db, kinds, clockMs = UNDO_CLOCK_MS
       .onConflictDoNothing()
       .returning();
     if (made) return openOf(made);
-    const [found] = await tx.select().from(undoActs).where(eq(undoActs.id, id));
+    const [found] = await tx
+      .select({ act: undoActs, timeIsUp: sql<boolean>`${undoActs.endsAt} <= now()` })
+      .from(undoActs)
+      .where(eq(undoActs.id, id))
+      .then((rows) => rows.map(({ act, timeIsUp }) => ({ ...act, timeIsUp })));
     if (!found || found.personId !== personId || found.kind !== kind || found.itemId !== itemId) {
       throw new Error(`undo: the act id ${JSON.stringify(id)} belongs to another act`);
     }
     // Sent again after it was undone: doing it again would leave the item removed with an act nothing can undo or finish.
     if (found.undoneAt) throw new Error(`undo: the act ${JSON.stringify(id)} was already undone; a new removal needs a new id`);
+    // Sent again once its time is up: the clock would finish the item at once, with no line to undo it from.
+    if (found.timeIsUp) throw new Error(`undo: the act ${JSON.stringify(id)} is past its time; a new removal needs a new id`);
     return openOf(found);
   };
 

@@ -125,6 +125,14 @@ test('the same act sent again after it was undone refuses, and the removal it ca
   expect((await task('task-1'))!.removedAt).toBeNull();
 });
 
+test('the same act sent again once its time is up refuses, and the removal it came with rolls back', async () => {
+  await remove('task-1', 'act-1');
+  await db.update(undoActs).set({ endsAt: sql`now() - interval '1 second'` }).where(eq(undoActs.id, 'act-1'));
+  await db.update(tasks).set({ removedAt: null }).where(eq(tasks.id, 'task-1'));
+  await expect(remove('task-1', 'act-1')).rejects.toThrow('is past its time');
+  expect((await task('task-1'))!.removedAt).toBeNull();
+});
+
 test('an older act whose time is up leaves the item to a later act on it that is still open, whose own end finishes it', async () => {
   // Two tabs remove the same task; one undoes, then removes it again.
   await remove('task-1', 'act-a');
