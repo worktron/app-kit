@@ -236,11 +236,18 @@ test("an app with the kit's new-deploy line that moves between screens in place 
   const own = "const navigate = (href: string) => {\n  window.history.pushState(null, '', href);\n";
   expect(await verdict(MOVE, { ...line, 'src/App.tsx': `import { loadWaitingBuild } from 'app-kit/web';\n${own}  if (loadWaitingBuild()) return;\n  setAddress(href);\n};\n` })).toBe('has');
   expect(await verdict(MOVE, { ...line, 'src/App.tsx': `${own}  setAddress(href);\n};\n` })).toBe('lacks');
-  // A router's links, with the kit's line drawn by the hook.
-  const routed = "import { useNewBuild } from 'app-kit/web';\nimport { Link } from 'react-router';\nexport const Menu = () => <Link to=\"/later\">Later</Link>;\n";
-  expect(await verdict(MOVE, { 'client/src/Menu.tsx': routed })).toBe('lacks');
+  // A router among an app's dependencies moves in place, however its links are written: here a Link over several
+  // lines in a client folder, with the kit's line drawn by the hook.
+  const dependsOn = (router: string) => ({ 'client/package.json': `{ "dependencies": { "${router}": "^7.18.1", "app-kit": "github:worktron/app-kit#v0.86.0" } }\n` });
+  const row = "import { useNewBuild } from 'app-kit/web';\nimport { Link } from 'react-router-dom';\nexport const Row = () => (\n  <Link\n    to=\"/later\"\n    className=\"row\"\n  >\n    Later\n  </Link>\n);\n";
+  expect(await verdict(MOVE, { ...dependsOn('react-router-dom'), 'client/src/Row.tsx': row })).toBe('lacks');
+  expect(await verdict(MOVE, { ...line, ...dependsOn('@solidjs/router') })).toBe('lacks');
+  // The same Link with no router among the dependencies is not one the report can tell moves in place.
+  expect(await verdict(MOVE, { 'client/package.json': '{ "dependencies": { "@mui/material": "^9.0.0" } }\n', 'client/src/Row.tsx': row })).toBe('not asked');
   // Every move a page load: the browser already fetches the newest page.
   expect(await verdict(MOVE, { ...line, 'src/Menu.tsx': 'export const Menu = () => <a href="/later">Later</a>;\n' })).toBe('not asked');
+  // MUI's Link is a plain link too, whose every move loads a page.
+  expect(await verdict(MOVE, { ...line, 'src/Menu.tsx': "import { Link } from '@mui/material';\nexport const Menu = () => <Link href=\"/later\">Later</Link>;\n" })).toBe('not asked');
   // Moves in place but no line of the kit's: nothing found to load.
   expect(await verdict(MOVE, { 'src/App.tsx': `${own}  setAddress(href);\n};\n` })).toBe('not asked');
 });

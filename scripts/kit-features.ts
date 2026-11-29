@@ -351,14 +351,18 @@ const FIELDS_NEVER_ZOOM: Feature = {
 
 // An app drawing the kit's new-deploy line that also moves between its screens in place: once a newer build is found,
 // its navigate loads it at a move the person chose, since a page whose screens always hold text never reloads by
-// itself. An app whose every move is a page load already gets the newest page and is not asked.
+// itself. An app whose every move is a page load (plain links, MUI's Link) already gets the newest page and is not asked.
+// Moving in place is the kit's link provider or the history's own push in its code, or a router among the dependencies
+// of any of its package.json files, read there because a router's Link may be written over several lines, which a
+// search line by line never joins.
+const ROUTER_DEPENDENCY = /"(react-router(-dom)?|@tanstack\/react-router|wouter|@remix-run\/react|@solidjs\/router|@reach\/router)"\s*:/
+const routed = (app: Landed) =>
+  app.tracked.some((path) => /(^|\/)package\.json$/.test(path) && !path.includes('node_modules/') && ROUTER_DEPENDENCY.test(app.show(path)))
 const LOAD_AT_A_MOVE: Feature = {
   feature: 'a waiting new build loaded at a move to another screen',
   readme: 'A newer build at a move to another screen',
   names: ['loadWaitingBuild', 'NewBuildLine', 'UpdateLine', 'useNewBuild', 'useUpdate', 'NavigateProvider'],
-  appliesTo: (app) =>
-    ships(app, '(NewBuildLine|UpdateLine|useNewBuild|useUpdate)') &&
-    ships(app, '(NavigateProvider|pushState\\(|useNavigate\\(|<Link[[:space:]>])'),
+  appliesTo: (app) => ships(app, '(NewBuildLine|UpdateLine|useNewBuild|useUpdate)') && (ships(app, '(NavigateProvider|pushState\\()') || routed(app)),
   present: async (app) => has(ships(app, 'loadWaitingBuild\\(')),
 }
 
