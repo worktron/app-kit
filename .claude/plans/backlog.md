@@ -1427,3 +1427,10 @@ This is a fault. `scripts/gates.sh` exports one `CARGO_TARGET_DIR` (`$HOME/Libra
 Seen once, by mac-back-forward (2026-11-29): `tests/back_forward.rs` failed with "the menu bar has no History menu". `strings` on the test binary showed no `app-kit-history`, so the program came from a checkout without the change. The same test passed in a build folder only that branch used. How often this happens is unknown: one sighting, no count.
 
 To reproduce: build the window plugin's tests in two checkouts with different menu code at once, both on the shared folder, then run the first checkout's `cargo test --test menu` without rebuilding.
+
+## health-route-own-check · The kit's health route takes the app's own check, so apps with a richer one can start from appServer
+Written by: app-kit/own-copies-report
+
+Goal: appServer (server/start/index.ts) answers `GET /api/health` with `{ ok: true, service, commit }` and takes no check of the app's own, so an app whose health route says whether it can serve cannot move onto appServer without losing that. On 2026-11-29 four apps on the kit wrote their own route for this reason: Getter's answers 503 when its database does not answer; Sightline's answers 503 until its latest migration is applied, which Railway waits on before it moves traffic to a new deploy; Reminder X's answers 503 while its scheduler has not ticked; Mosquito's names the deploy its deploy script waits for. The apps report lists each of them under "server started with the kit's appServer", which they cannot take as it stands. An option such as `health: () => Promise<{ ok: boolean, ...details }>` on appServer, answered 503 when not ok, would let them. Found by the own-copies-report thread.
+
+Done when: appServer takes an app's own health check whose answer and status the route sends, the README's "Starting the server" says how, unit tests hold a passing, a failing and a throwing check, and CHANGES.md names the four apps' own routes as what it replaces.
