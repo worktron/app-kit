@@ -1376,3 +1376,11 @@ Written by: app-kit/android-support
 Goal: A fault, not an idea. The `app-kit` emulator image that `app-kit android run emulator` boots lets the Play Store update Google apps on its own. In one run of `bun scripts/android-e2e.ts` on 2026-11-27 at 15:32, com.google.android.gms was removed and added again mid-run (logcat PACKAGE_REMOVED and PACKAGE_ADDED from Finsky), Chrome's tab closed half a second later without opening the app's sign-in link, and the step "5-ended-behind-chrome the app signed in" failed; the two runs after passed. Any emulator run of any app can fail this way at random. A likely fix is switching off the Play Store's automatic updates on the image when tauri/android-run makes or boots it; unknown whether a setting alone stops Play services updating. Found by the android-support thread.
 
 Done when: an emulator `app-kit android run emulator` boots never updates an app by itself during a run, shown by no PACKAGE_REMOVED or PACKAGE_ADDED for anything but the app under test in the logcat of several runs of scripts/android-e2e.ts.
+
+## health-readme-write-reason · The iPhone Health README says a phone build needs NSHealthUpdateUsageDescription too
+Written by: mosquito/iphone-app
+
+A fault, found by mosquito's iphone-app thread on 2026-11-26. README's iPhone Health Info.plist sample lists only NSHealthShareUsageDescription, and says NSHealthUpdateUsageDescription is needed only for simulatorSleep on the Simulator. App Store Connect refused mosquito's TestFlight upload without it (error 90683), because the HealthKit entitlement asks for both reasons even in an app that never writes. Mosquito's iphone/src-tauri/gen/apple/project.yml carries both, with a comment naming the error.
+Done when: the README's sample carries both reasons, says why a read-only app still needs the write one (90683), and a README test holds it.
+Needs: nothing.
+Touches: README.md, its README test.
