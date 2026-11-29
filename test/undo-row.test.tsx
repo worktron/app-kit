@@ -78,16 +78,17 @@ test("a removal whose answer was lost may have been written, so the line stays, 
   expect(written).toHaveBeenCalledTimes(1);
   cleanup();
 
-  // Never written (a 502 from a proxy, say): the server has no such act, so the row comes back.
-  const never = mock(() => {});
+  // No such act on the server (a 502 from a proxy, say): never written, or written and finished since. The line claims
+  // neither, and hands the list to the app to draw again from the server.
+  const unknown = mock(() => {});
   const gateway = Promise.reject(new ApiError('Bad gateway', 502, null));
   gateway.catch(() => {});
-  render(<UndoRow act={act1} pending={gateway} onUndone={never} />);
+  render(<UndoRow act={act1} pending={gateway} onUndone={unknown} />);
   answers = [{ status: 404, body: { error: 'There is nothing to undo by that id.' } }];
   fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
   await act(async () => {});
-  expect(never).toHaveBeenCalledTimes(1);
-  expect(line()).toBe('Removed Dish soap. Undone.');
+  expect(unknown).toHaveBeenCalledTimes(1);
+  expect(line()).not.toContain('Undone.');
 });
 
 test('an undo the server never answered says so with Try again, and trying again puts it back', async () => {

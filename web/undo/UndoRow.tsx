@@ -18,14 +18,18 @@ export type UndoRowProps = {
    * The removal or change still on its way to the server. Undo waits for it, since an undo that arrives first finds
    * nothing to undo. One the server refused (a 4xx) changed nothing, so the line hands the row back at once, Undo
    * pressed or not. One whose answer never came (unreachable, a 5xx) may have been written, so the line stays, and
-   * Undo asks the server: an act it never recorded hands the row back too.
+   * Undo asks the server; when it has no such act, the line calls `onUndone` for the app to draw the list again from
+   * the server, which alone knows whether the item is there.
    */
   pending?: Promise<unknown>;
   /** The removed row's height in pixels, read as it went, so the line holds the slot and nothing below it moves. */
   height?: number;
   /** Whether the keyboard was on the removed row; only then does the line take it, onto Undo. Never after a reload. */
   takeFocus?: boolean;
-  /** Called once the item is back, for the app to draw its row again. */
+  /**
+   * Called once the item is back, and after a lost answer when only the server knows where it is: the app draws its
+   * list again from the server.
+   */
   onUndone?: () => void;
   /** The element the line is, `li` unless given, for a list that is not a `ul`. */
   component?: ElementType;
@@ -143,9 +147,11 @@ export function UndoRow({ act, pending, height, takeFocus = false, onUndone, com
       setShown({ state: 'undone' });
       done.current?.();
     } catch (error) {
-      // The removal's answer was lost and the server has no such act: it was never written, so the row comes back.
+      // The removal's answer was lost and the server has no such act: it was never written, or written and finished
+      // since, or still on its way. Only the server knows, so the line claims nothing and the app draws the list again
+      // from it: the row, nothing, or the server's own line for the act.
       if (!answered && error instanceof ApiError && error.status === 404) {
-        setShown({ state: 'undone' });
+        console.log(`[app-kit undo] the server has no act ${act.id} after a lost answer, so the list is drawn again from the server`);
         done.current?.();
         return;
       }
