@@ -348,6 +348,20 @@ test("a Mac app on the window plugin gives its reason for the Downloads folder i
   expect(await verdict(DOWNLOADS, { 'src-tauri/Cargo.toml': 'tauri = "2"\n', 'src-tauri/src/lib.rs': 'AppMenu::new()\n' })).toBe('not asked');
 });
 
+test("a Mac app on the kit's menu goes back and forward on ⌘[ and ⌘], and one that builds its own menu adds the History piece", async () => {
+  const HISTORY = 'Back and Forward on ⌘[ and ⌘] in the Mac menu';
+  const cargo = { 'src-tauri/Cargo.toml': 'tauri-plugin-app-kit-window = { path = "../node_modules/app-kit/tauri/window/plugin" }\n' };
+  // Matter's shell, on the kit's whole menu.
+  expect(await verdict(HISTORY, { ...cargo, 'src-tauri/src/lib.rs': 'let menu = AppMenu::new().settings_window().sign_out().commit(COMMIT).build(app)?;\n' })).toBe('has');
+  // Timescale's shell, which builds its own bar from the kit's pieces, before and after.
+  const own = 'let zoom = zoom_items(app)?;\nMenuBuilder::new(app).items(&[&first, &file, &edit, &view, &window]).build()\n';
+  expect(await verdict(HISTORY, { ...cargo, 'src-tauri/src/mac.rs': own })).toBe('lacks');
+  expect(await verdict(HISTORY, { ...cargo, 'src-tauri/src/mac.rs': `let history = history_items(app)?;\n${own}` })).toBe('has');
+  // An iPhone shell, with no Mac menu, and a Tauri app not on the window plugin.
+  expect(await verdict(HISTORY, { ...cargo, 'src-tauri/src/lib.rs': 'let window = site.start_page_window(app, page).build()?;\n' })).toBe('not asked');
+  expect(await verdict(HISTORY, { 'src-tauri/Cargo.toml': 'tauri = "2"\n', 'src-tauri/src/lib.rs': 'zoom_items(app)\n' })).toBe('not asked');
+});
+
 test("an extension drawn in one toolbar colour turns on the toolbar icon for dark mode in its worker; the kit's copies alone are not it", async () => {
   const TOOLBAR_ICON = 'toolbar icon that follows dark mode';
   const icons = { 'package.json': JSON.stringify({ scripts: { icons: "app-kit icons render --extension extension/icons --toolbar-color '#1f1f1f'" } }) };

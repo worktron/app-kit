@@ -15,7 +15,7 @@
 //!   until it is, since Android often ends an app behind the browser;
 //! - on the Mac: closing hides the window and a Dock click brings it back, the page keeps running hidden, Restart once
 //!   a newer build is installed, View's zoom kept across launches, the page told about full screen, and a window shown
-//!   only once it is back where it was and inside its screen (mac.rs, fit.rs), the menu bar every app shows (menu.rs), updates from the app's
+//!   only once it is back where it was and inside its screen (mac.rs, fit.rs), the menu bar every app shows, with Back and Forward on ⌘[ and ⌘] (menu.rs), updates from the app's
 //!   releases when its tauri.conf.json has plugins.updater (updates.rs), and the kit's Settings window, with its switch
 //!   that opens the app at login (settings.rs, login_item.rs), for an app whose menu asks for it, on by itself once at
 //!   the first launch of a release for an app that asks for that too, and a download saved to the Downloads folder and
@@ -259,7 +259,7 @@ impl Site {
     pub fn plugin<R: Runtime>(&self) -> TauriPlugin<R> {
         let for_navigation = self.clone();
         let for_events = self.clone();
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
         let for_setup = self.clone();
         let for_load = self.clone();
         let builder = Builder::new("app-kit-window").on_webview_ready(|webview| {
@@ -297,7 +297,7 @@ impl Site {
                     // After the log plugin's setup, so the first launch's line reaches the log.
                     login_item::ready(app);
                     updates::start(app);
-                    menu_check::start_if_asked(app);
+                    menu_check::start_if_asked(app, &for_setup.address);
                 }
                 #[cfg(target_os = "windows")]
                 {
@@ -390,6 +390,17 @@ pub fn zoom_items<R: Runtime, M: Manager<R>>(manager: &M) -> tauri::Result<[Menu
         MenuItemBuilder::with_id(mac::ACTUAL_SIZE, "Actual Size").accelerator("CmdOrCtrl+0").build(manager)?,
         MenuItemBuilder::with_id(mac::ZOOM_IN, "Zoom In").accelerator("CmdOrCtrl+=").build(manager)?,
         MenuItemBuilder::with_id(mac::ZOOM_OUT, "Zoom Out").accelerator("CmdOrCtrl+-").build(manager)?,
+    ])
+}
+
+/// History's Back (⌘[) and Forward (⌘]), for an app that builds its own menu bar instead of `AppMenu`, which puts them
+/// in a History menu between View and Window, where Safari and Chrome keep them. The plugin carries them out: the
+/// window's page goes back or forward a page, as the browser's buttons do.
+#[cfg(target_os = "macos")]
+pub fn history_items<R: Runtime, M: Manager<R>>(manager: &M) -> tauri::Result<[MenuItem<R>; 2]> {
+    Ok([
+        MenuItemBuilder::with_id(menu::BACK_ITEM, "Back").accelerator("CmdOrCtrl+[").build(manager)?,
+        MenuItemBuilder::with_id(menu::FORWARD_ITEM, "Forward").accelerator("CmdOrCtrl+]").build(manager)?,
     ])
 }
 

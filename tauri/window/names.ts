@@ -62,7 +62,10 @@ export const OPEN_AT_LOGIN_STATES = ['enabled', 'requires-approval', 'off', 'not
  * `the menu holds ["About Example", …, "Quit Example"]`,
  * `choosing <title> (<n> of <total>)`, `<title> (<n> of <total>) answered`,
  * `the app stopped answering after <title> (<n> of <total>) was chosen`, or that the app did not answer before any
- * item was chosen.
+ * item was chosen. For an app that names two pages for Back and Forward (`AppMenu::check_back_and_forward`), also
+ * `opened <from>, then <to> for Back and Forward to step between` and
+ * `the page was at <to> before Back (<n> of <total>) and is at <from> after`, and, logged as an error, which the judge
+ * fails on as any warning or error of the kit's, `Back (<n> of <total>) did not land on <from>: the page is at <where>`.
  */
 export const MENU_CHECK_VARIABLE = 'APP_KIT_MENU_CHECK';
 
@@ -104,6 +107,8 @@ export const MENU_CHECK_KIT_ITEMS: readonly { title: string; end?: true; lines: 
   { title: 'Zoom In', lines: ['zoomed to'] },
   { title: 'Zoom Out', lines: ['zoomed to'] },
   { title: 'Reload', lines: ['Reload chosen'] },
+  { title: 'Back', lines: ['Back chosen'] },
+  { title: 'Forward', lines: ['Forward chosen'] },
 ];
 
 /** The log target of the kit's window plugin: a warning or error under it during the menu check fails the check. */

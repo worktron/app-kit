@@ -471,6 +471,20 @@ const DOWNLOADS: Feature = {
   },
 }
 
+// A Mac app on the window plugin's menu goes back and forward a page on ⌘[ and ⌘], as a browser does, from History's
+// Back and Forward. AppMenu has them from the version that added them; an app that builds its own menu bar from the
+// kit's pieces, as Timescale's does with the zoom items, adds the History piece itself.
+const HISTORY_ITEMS_CALL = 'history_items'
+const HISTORY: Feature = {
+  feature: 'Back and Forward on ⌘[ and ⌘] in the Mac menu',
+  readme: 'A window onto the hosted site',
+  names: ['tauri-plugin-app-kit-window', 'AppMenu', 'zoom_items', HISTORY_ITEMS_CALL],
+  appliesTo: (app) =>
+    app.grep('tauri-plugin-app-kit-window', [':(glob)**/Cargo.toml', ':(exclude,glob)**/node_modules/**']).length > 0 &&
+    app.grep('(AppMenu::new|zoom_items)', SHELL_RUST).length > 0,
+  present: async (app) => has(app.grep(`(AppMenu::new|${HISTORY_ITEMS_CALL})`, SHELL_RUST).length > 0),
+}
+
 // A Mac app that releases (`"app-kit": { "mac-release": … }` in its root package.json) and builds a Windows installer in
 // a GitHub workflow has the Mac release sign and publish that installer too, so its Windows copies update themselves,
 // once the root package.json names the workflow (README's "Windows releases"). An app with no workflow that runs on
@@ -578,6 +592,7 @@ export const FEATURES: Feature[] = [
   START_PAGE,
   OPEN_AT_LOGIN,
   DOWNLOADS,
+  HISTORY,
   WINDOWS_UPDATES,
   TOOLBAR_ICON,
 ]

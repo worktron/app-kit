@@ -1,11 +1,12 @@
 //! The Mac menu bar every window app on the kit shows, as practices' desktop app rule lists it: the app's menu with
 //! About, Check for Updates… when the app updates itself (updates.rs), Settings… (⌘,) and Sign Out when the app has
 //! them, Services, Hide and Quit; File's Close Window (⌘W); the Edit
-//! menu, without which a text field loses ⌘C and ⌘V; View's zoom, Reload (⌘R) and full screen; and Window's Minimize
-//! (⌘M), Zoom and Bring All to Front, where macOS lists the open windows. Close Window, Minimize and the rest of macOS's
-//! own items are macOS's, with its shortcuts and its handling. The window carries out Reload and the zoom; Settings
-//! and Sign Out are the page's, which the window brings forward and tells (`MENU_EVENT`), unless the app asks for the
-//! kit's own Settings window (`settings_window`, settings.rs), which the plugin opens.
+//! menu, without which a text field loses ⌘C and ⌘V; View's zoom, Reload (⌘R) and full screen; History's Back (⌘[) and
+//! Forward (⌘]), where Safari and Chrome keep them; and Window's Minimize (⌘M), Zoom and Bring All to Front, where
+//! macOS lists the open windows. Close Window, Minimize and the rest of macOS's own items are macOS's, with its shortcuts
+//! and its handling. The window carries out Reload, the zoom, Back and Forward; Settings and Sign Out are the page's,
+//! which the window brings forward and tells (`MENU_EVENT`), unless the app asks for the kit's own Settings window
+//! (`settings_window`, settings.rs), which the plugin opens.
 //! The page's names are tauri/window/names.ts's, and test/tauri-window.test.ts holds them to it.
 
 use tauri::menu::{AboutMetadata, Menu, MenuBuilder, MenuItem, MenuItemBuilder, SubmenuBuilder, WINDOW_SUBMENU_ID};
@@ -22,6 +23,9 @@ const SETTINGS_ITEM: &str = "app-kit-settings";
 pub(crate) const SETTINGS_WINDOW_ITEM: &str = "app-kit-settings-window";
 const SIGN_OUT_ITEM: &str = "app-kit-sign-out";
 pub(crate) const RELOAD_ITEM: &str = "app-kit-reload";
+pub(crate) const BACK_ITEM: &str = "app-kit-back";
+pub(crate) const FORWARD_ITEM: &str = "app-kit-forward";
+const HISTORY_MENU: &str = "app-kit-history";
 
 /// The ids of the File and View menus, where an app adds items of its own: `menu.get(FILE_MENU)`, then the
 /// submenu's `insert`, `prepend` or `append`.
@@ -35,6 +39,7 @@ pub struct AppMenu {
     sign_out: bool,
     commit: Option<String>,
     open_at_login_by_default: bool,
+    back_and_forward_pages: Option<crate::menu_check::NamedPages>,
 }
 
 /// What Settings… does, if the app has it: hand it to the page, or open the kit's own Settings window.
@@ -88,6 +93,15 @@ impl AppMenu {
         self
     }
 
+    /// Two of the site's pages, by their path from the site's address (`"/inbox"`, `"/inbox?item=7"`), for the release's
+    /// menu check to step between: it opens `from`, then `to`, and requires Back to land on `from` and Forward on `to`
+    /// again, logging the page's address before and after each (menu_check.rs). Only a copy started with
+    /// `APP_KIT_MENU_CHECK=1` reads them, so the pages must stay on the site for every release to pass.
+    pub fn check_back_and_forward(mut self, from: impl Into<String>, to: impl Into<String>) -> Self {
+        self.back_and_forward_pages = Some(crate::menu_check::NamedPages { from: from.into(), to: to.into() });
+        self
+    }
+
     /// What About shows: the app's name, its version, and the commit, which macOS writes in brackets after it.
     fn about(&self, info: &tauri::PackageInfo, copyright: Option<String>) -> AboutMetadata<'static> {
         AboutMetadata {
@@ -111,6 +125,9 @@ impl AppMenu {
     pub fn build<R: Runtime>(&self, app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         if self.open_at_login_by_default {
             crate::login_item::asked(app);
+        }
+        if let Some(pages) = &self.back_and_forward_pages {
+            app.manage(pages.clone());
         }
         let info = app.package_info();
         let about = self.about(info, app.config().bundle.copyright.clone());
@@ -139,6 +156,10 @@ impl AppMenu {
             .separator()
             .fullscreen_with_text("Enter Full Screen")
             .build()?;
+        let history = crate::history_items(app)?;
+        let history = SubmenuBuilder::with_id(app, HISTORY_MENU, "History")
+            .items(&history.each_ref().map(|item| item as &dyn tauri::menu::IsMenuItem<R>))
+            .build()?;
         // Under Tauri's id, macOS lists the app's windows in it.
         let window = SubmenuBuilder::with_id(app, WINDOW_SUBMENU_ID, "Window")
             .minimize()
@@ -146,7 +167,7 @@ impl AppMenu {
             .separator()
             .bring_all_to_front()
             .build()?;
-        MenuBuilder::new(app).items(&[&first, &file, &edit, &view, &window]).build()
+        MenuBuilder::new(app).items(&[&first, &file, &edit, &view, &history, &window]).build()
     }
 }
 
@@ -175,8 +196,70 @@ pub(crate) fn page_script(command: &str) -> String {
     format!("window.dispatchEvent(new CustomEvent({MENU_EVENT:?}, {{ detail: {command:?} }}));")
 }
 
-/// Carries out the window's own menu items: Reload, the kit's Settings window, and Settings and Sign Out handed to the
-/// page, with the window brought forward, since either can be chosen with it closed. The zoom is `change_zoom`'s.
+/// Which way Back or Forward moves the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Way {
+    Back,
+    Forward,
+}
+
+impl Way {
+    pub(crate) fn of(id: &str) -> Option<Way> {
+        match id {
+            BACK_ITEM => Some(Way::Back),
+            FORWARD_ITEM => Some(Way::Forward),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn title(self) -> &'static str {
+        match self {
+            Way::Back => "Back",
+            Way::Forward => "Forward",
+        }
+    }
+
+    /// The line logged once it is chosen, which the release's menu check requires (names.ts).
+    pub(crate) fn chosen_line(self) -> String {
+        match self {
+            Way::Back => "Back chosen, going back a page".into(),
+            Way::Forward => "Forward chosen, going forward a page".into(),
+        }
+    }
+}
+
+/// Moves the window's page back or forward a page as the browser's buttons do, through the web view's own list of the
+/// pages it has shown, its in-page moves included: Tauri passes no such call on, so it is made on the live WKWebView,
+/// as iphone.rs turns on the swipe. With nothing that way it does nothing, as Safari does, and says so.
+fn go<R: Runtime>(window: &tauri::WebviewWindow<R>, way: Way) {
+    log::info!("{}", way.chosen_line());
+    let reached = window.with_webview(move |platform| {
+        use objc2::msg_send;
+        use objc2::runtime::AnyObject;
+        // The WKWebView, held by wry for as long as this closure runs; the pointer is not kept past it.
+        let Some(view) = (unsafe { (platform.inner() as *const AnyObject).as_ref() }) else { return };
+        let can: bool = match way {
+            Way::Back => unsafe { msg_send![view, canGoBack] },
+            Way::Forward => unsafe { msg_send![view, canGoForward] },
+        };
+        if !can {
+            log::info!("{} did nothing: the page has nothing to go {} to", way.title(), if way == Way::Back { "back" } else { "forward" });
+            return;
+        }
+        // Each answers the navigation it started, which nothing here needs.
+        let _: *mut AnyObject = match way {
+            Way::Back => unsafe { msg_send![view, goBack] },
+            Way::Forward => unsafe { msg_send![view, goForward] },
+        };
+    });
+    if reached.is_err() {
+        log::warn!("could not reach the window's web view to go {}", if way == Way::Back { "back" } else { "forward" });
+    }
+}
+
+/// Carries out the window's own menu items: Reload, Back and Forward, the kit's Settings window, and Settings and Sign
+/// Out handed to the page, with the window brought forward, since either can be chosen with it closed. The zoom is
+/// `change_zoom`'s.
 /// It runs inside the plugin's event handler, where no window may be built (`settings::open_after_event`).
 pub(crate) fn menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
     if id == SETTINGS_WINDOW_ITEM {
@@ -188,6 +271,8 @@ pub(crate) fn menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
     if id == RELOAD_ITEM {
         log::info!("Reload chosen, reloading the page");
         let _ = window.reload();
+    } else if let Some(way) = Way::of(id) {
+        go(&window, way);
     } else if let Some(command) = page_command(id) {
         log::info!("{command} chosen from the menu, bringing the window forward and handing it to the page");
         crate::show(app);
@@ -264,6 +349,18 @@ mod tests {
             let line = format!("{command} chosen from the menu, bringing the window forward and handing it to the page");
             choose_from_menu(item, |_| {}, move |_, lines| logged(lines, &line).then_some(()));
         }
+    }
+
+    #[test]
+    fn back_and_forward_from_the_menu_move_the_page_without_freezing_the_app() {
+        // The mock runtime has no web view to move, so this holds that each reaches the window and says so; the move
+        // itself is tests/back_forward.rs's, in a real web view.
+        for (item, way) in [(BACK_ITEM, Way::Back), (FORWARD_ITEM, Way::Forward)] {
+            let line = way.chosen_line();
+            choose_from_menu(item, |_| {}, move |_, lines| logged(lines, &line).then_some(()));
+        }
+        assert_eq!(Way::of(RELOAD_ITEM), None);
+        assert_eq!(page_command(BACK_ITEM), None);
     }
 
     #[test]

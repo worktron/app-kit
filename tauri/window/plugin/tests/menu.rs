@@ -173,6 +173,9 @@ const WITH_BOTH: &str = "
       Reload ⌘R
       -
       Enter Full Screen ⌃⌘F
+    History
+      Back ⌘[
+      Forward ⌘]
     Window
       Minimize ⌘M
       Zoom
@@ -212,6 +215,9 @@ const WITH_UPDATES: &str = "
       Reload ⌘R
       -
       Enter Full Screen ⌃⌘F
+    History
+      Back ⌘[
+      Forward ⌘]
     Window
       Minimize ⌘M
       Zoom
@@ -250,6 +256,9 @@ const WITH_NEITHER: &str = "
       Reload ⌘R
       -
       Enter Full Screen ⌃⌘F
+    History
+      Back ⌘[
+      Forward ⌘]
     Window
       Minimize ⌘M
       Zoom
@@ -290,6 +299,9 @@ const WITH_SETTINGS_WINDOW: &str = "
       Reload ⌘R
       -
       Enter Full Screen ⌃⌘F
+    History
+      Back ⌘[
+      Forward ⌘]
     Window
       Minimize ⌘M
       Zoom

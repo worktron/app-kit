@@ -11,12 +11,17 @@
 //! does not validate the menu, so each submenu is updated first, and an item a person could not choose, greyed out or
 //! hidden, is left alone. Submenus are walked to any depth, but for macOS's own (Services, Writing Tools, Speech).
 //!
+//! A freshly started app has nothing to go back to, so for an app that names two of its pages
+//! (`AppMenu::check_back_and_forward`), the check opens them just before Back or Forward, by the web view's own loads,
+//! and requires Back to land on the first and Forward on the second, logging the page's address before and after each.
+//!
 //! The line words are tauri/window/names.ts's, which test/tauri-window.test.ts holds these to.
 
 use std::sync::mpsc;
 use std::time::Duration;
-use tauri::{AppHandle, Runtime};
+use tauri::{AppHandle, Manager, Runtime, Url};
 
+use crate::menu::Way;
 use crate::menu_walk::{menu_at, skipped, walk_bar, Item};
 
 /// The variable that starts the check, which only the release's run on a worker sets.
@@ -34,6 +39,13 @@ const STOPPED: &str = "the app stopped answering after ";
 const STOPPED_END: &str = " was chosen";
 /// The menu walked before any item was chosen, when the app did not answer even that.
 const NEVER_ANSWERED: &str = "the app did not answer before any item was chosen";
+/// For an app that names two pages for Back and Forward: that the check opened them, where the page was before and after
+/// each, and that one did not land where it should, which is logged as an error and so fails the check.
+const OPENED: &str = "opened ";
+const OPENED_END: &str = " for Back and Forward to step between";
+const PAGE_WAS: &str = "the page was at ";
+const MISSED: &str = " did not land on ";
+const OTHER_ADDRESS: &str = "another address on ";
 
 /// How long after the plugin's setup the check starts: the window is up and its page loading by then.
 const START_AFTER: Duration = Duration::from_secs(3);
@@ -77,17 +89,19 @@ fn stopped_line(name: &str) -> String {
     format!("{MENU_CHECK_LINE}{STOPPED}{name}{STOPPED_END}")
 }
 
-/// Starts the check when the app was started with `APP_KIT_MENU_CHECK=1`.
-pub(crate) fn start_if_asked<R: Runtime>(app: &AppHandle<R>) {
+/// Starts the check when the app was started with `APP_KIT_MENU_CHECK=1`. `site` is the site's address, which the
+/// pages an app names for Back and Forward are paths from.
+pub(crate) fn start_if_asked<R: Runtime>(app: &AppHandle<R>, site: &Url) {
     if std::env::var(MENU_CHECK_VARIABLE).as_deref() != Ok("1") {
         return;
     }
     log::info!("{MENU_CHECK_LINE}{STARTING}");
     let app = app.clone();
-    std::thread::spawn(move || run(&app));
+    let site = site.clone();
+    std::thread::spawn(move || run(&app, &site));
 }
 
-fn run<R: Runtime>(app: &AppHandle<R>) {
+fn run<R: Runtime>(app: &AppHandle<R>, site: &Url) {
     std::thread::sleep(START_AFTER);
     // The app asks the releases as it starts, and its update item is greyed out until they answer, so the check waits
     // for that, or the item would be left out as one a person could not choose.
@@ -115,8 +129,20 @@ fn run<R: Runtime>(app: &AppHandle<R>) {
     let items = in_order(items);
     log::info!("{}", holds_line(&items));
     let total = items.len();
+    // The pages the app named for Back and Forward, opened just before the first of them is chosen, since a freshly
+    // started app has nothing to go back to. Without them, Back and Forward are chosen as any other item.
+    let mut pages = app.try_state::<NamedPages>().map(|pages| pages.inner().clone());
+    let mut opened = false;
     for (place, item) in items.iter().enumerate() {
         let name = named(item, place + 1, total);
+        let way = way_of(&item.title);
+        if let (Some(_), Some(named_pages), false) = (way, &pages, opened) {
+            opened = true;
+            if !open_pages(app, site, named_pages) {
+                pages = None;
+            }
+        }
+        let before = way.and(pages.as_ref()).and_then(|_| settled_address(app, |_| true));
         log::info!("{}", choosing_line(&name));
         let path = item.path.clone();
         if is_quit(&item.title) {
@@ -129,8 +155,130 @@ fn run<R: Runtime>(app: &AppHandle<R>) {
             return;
         }
         log::info!("{}", answered_line(&name));
+        if let (Some(way), Some(named_pages)) = (way, &pages) {
+            let expected = page_address(site, named_pages.expected(way));
+            let after = settled_address(app, |address| Some(address) == expected.as_ref());
+            log::info!("{}", moved_line(&name, &describe(before.as_ref(), site, named_pages), &describe(after.as_ref(), site, named_pages)));
+            if after.is_none() || after != expected {
+                log::error!("{}", missed_line(&name, named_pages.expected(way), &describe(after.as_ref(), site, named_pages)));
+            }
+        }
         std::thread::sleep(BETWEEN);
     }
+}
+
+/// The two pages an app names for the check to step between (`AppMenu::check_back_and_forward`), as paths from the
+/// site's address.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct NamedPages {
+    pub(crate) from: String,
+    pub(crate) to: String,
+}
+
+impl NamedPages {
+    /// Where Back or Forward must land, once the check has opened `from` and then `to`.
+    fn expected(&self, way: Way) -> &str {
+        match way {
+            Way::Back => &self.from,
+            Way::Forward => &self.to,
+        }
+    }
+}
+
+/// Back or Forward, by the title the kit's History menu gives them.
+fn way_of(title: &str) -> Option<Way> {
+    [Way::Back, Way::Forward].into_iter().find(|way| way.title() == title)
+}
+
+fn page_address(site: &Url, path: &str) -> Option<Url> {
+    site.join(path).ok()
+}
+
+/// An address as the lines name it: one of the app's named pages, which the app wrote in its own code, or else by its
+/// host alone, as the plugin logs every address, since a path can hold a sign-in ticket.
+fn describe(address: Option<&Url>, site: &Url, pages: &NamedPages) -> String {
+    let Some(address) = address else { return "no address the window would give".into() };
+    [&pages.from, &pages.to]
+        .into_iter()
+        .find(|path| page_address(site, path).as_ref() == Some(address))
+        .cloned()
+        .unwrap_or_else(|| format!("{OTHER_ADDRESS}{}", crate::links::loggable(address)))
+}
+
+fn opened_line(pages: &NamedPages) -> String {
+    format!("{MENU_CHECK_LINE}{OPENED}{}, then {}{OPENED_END}", pages.from, pages.to)
+}
+
+fn moved_line(name: &str, before: &str, after: &str) -> String {
+    format!("{MENU_CHECK_LINE}{PAGE_WAS}{before} before {name} and is at {after} after")
+}
+
+fn missed_line(name: &str, expected: &str, after: &str) -> String {
+    format!("{MENU_CHECK_LINE}{name}{MISSED}{expected}: the page is at {after}")
+}
+
+/// Opens the named pages in the main window, `from` and then `to`, each by the web view's own load rather than a script,
+/// so WebKit keeps both in its list of pages the way it keeps pages a person opened. Answers whether both opened.
+fn open_pages<R: Runtime>(app: &AppHandle<R>, site: &Url, pages: &NamedPages) -> bool {
+    let Some(window) = app.get_webview_window(crate::MAIN) else { return false };
+    for path in [&pages.from, &pages.to] {
+        let Some(address) = page_address(site, path) else {
+            log::error!("{MENU_CHECK_LINE}{path} is not a path on the site, so Back and Forward are not checked");
+            return false;
+        };
+        let _ = window.navigate(address.clone());
+        let reached = settled_address(app, |loaded| *loaded == address);
+        if reached.as_ref() != Some(&address) {
+            log::error!("{MENU_CHECK_LINE}could not open {path} for Back and Forward to step between: the page is at {}", describe(reached.as_ref(), site, pages));
+            return false;
+        }
+    }
+    log::info!("{}", opened_line(pages));
+    true
+}
+
+/// How often the check looks at where the page is while it waits for it to get somewhere.
+const LOOK_EVERY: Duration = Duration::from_millis(100);
+
+/// The main window's address once its page has finished loading and the address is one `wanted` takes, looked at until
+/// it is or `ANSWER_WITHIN` has passed; then the last address the finished page had, or None if it never finished.
+fn settled_address<R: Runtime>(app: &AppHandle<R>, wanted: impl Fn(&Url) -> bool) -> Option<Url> {
+    let started = std::time::Instant::now();
+    let mut last = None;
+    while started.elapsed() < ANSWER_WITHIN {
+        if let Some(address) = loaded_address(app) {
+            if wanted(&address) {
+                return Some(address);
+            }
+            last = Some(address);
+        }
+        std::thread::sleep(LOOK_EVERY);
+    }
+    last
+}
+
+/// The main window's address, read from the live WKWebView on the main thread, or None while a page is still loading.
+fn loaded_address<R: Runtime>(app: &AppHandle<R>) -> Option<Url> {
+    let window = app.get_webview_window(crate::MAIN)?;
+    let (sent, answer) = mpsc::channel();
+    window
+        .with_webview(move |platform| {
+            use objc2::msg_send;
+            use objc2::rc::Retained;
+            use objc2::runtime::AnyObject;
+            use objc2_foundation::NSURL;
+            // The WKWebView, held by wry for as long as this closure runs; the pointer is not kept past it.
+            let Some(view) = (unsafe { (platform.inner() as *const AnyObject).as_ref() }) else {
+                let _ = sent.send(None);
+                return;
+            };
+            let loading: bool = unsafe { msg_send![view, isLoading] };
+            let address: Option<Retained<NSURL>> = unsafe { msg_send![view, URL] };
+            let address = address.and_then(|address| address.absoluteString()).map(|text| text.to_string());
+            let _ = sent.send(if loading { None } else { address });
+        })
+        .ok()?;
+    answer.recv_timeout(ANSWER_WITHIN).ok().flatten().and_then(|address| address.parse().ok())
 }
 
 /// Runs `work` on the main thread from macOS's main queue, as a click's action arrives, and waits for its answer.
@@ -212,6 +360,32 @@ mod tests {
         assert_eq!(titles, ["About Example", "Settings…", "Copy", "Quit Example"]);
         assert!(is_quit("Quit"));
         assert!(!is_quit("Quitting Time"));
+    }
+
+    #[test]
+    fn back_and_forward_are_known_by_the_history_menus_titles_and_land_on_the_named_pages() {
+        assert_eq!(way_of("Back"), Some(Way::Back));
+        assert_eq!(way_of("Forward"), Some(Way::Forward));
+        assert_eq!(way_of("Back to Top"), None);
+        let pages = NamedPages { from: "/inbox".into(), to: "/inbox?item=7".into() };
+        assert_eq!(pages.expected(Way::Back), "/inbox");
+        assert_eq!(pages.expected(Way::Forward), "/inbox?item=7");
+    }
+
+    #[test]
+    fn an_address_is_named_by_the_apps_own_path_for_it_and_any_other_by_its_host_alone() {
+        let site: Url = "https://app.example.com".parse().unwrap();
+        let pages = NamedPages { from: "/inbox".into(), to: "/inbox?item=7".into() };
+        let at = |address: &str| describe(Some(&address.parse().unwrap()), &site, &pages);
+        assert_eq!(at("https://app.example.com/inbox"), "/inbox");
+        assert_eq!(at("https://app.example.com/inbox?item=7"), "/inbox?item=7");
+        // A path, a query or a fragment the app did not name can hold a sign-in ticket, so only the host is logged.
+        assert_eq!(at("https://app.example.com/sign-in?ticket=abc"), "another address on https://app.example.com");
+        assert_eq!(describe(None, &site, &pages), "no address the window would give");
+        let name = named(&item("Back"), 3, 9);
+        assert_eq!(opened_line(&pages), "menu check: opened /inbox, then /inbox?item=7 for Back and Forward to step between");
+        assert_eq!(moved_line(&name, "/inbox?item=7", "/inbox"), "menu check: the page was at /inbox?item=7 before Back (3 of 9) and is at /inbox after");
+        assert_eq!(missed_line(&name, "/inbox", "another address on https://app.example.com"), "menu check: Back (3 of 9) did not land on /inbox: the page is at another address on https://app.example.com");
     }
 
     #[test]
