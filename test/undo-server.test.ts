@@ -133,6 +133,33 @@ test('the same act sent again once its time is up refuses, and the removal it ca
   expect((await task('task-1'))!.removedAt).toBeNull();
 });
 
+test('recording an act and finishing an older one each hold the item for their whole transaction, so they never interleave', async () => {
+  // Postgres advisory locks this transaction holds; PGlite runs one transaction at a time, so the hold is read, not raced.
+  const held = async (tx: { execute: (query: ReturnType<typeof sql>) => Promise<unknown> }) => {
+    const answer = (await tx.execute(sql`select objid::text as objid from pg_locks where locktype = 'advisory' and pid = pg_backend_pid()`)) as { rows: { objid: string }[] };
+    return answer.rows.map((row) => row.objid);
+  };
+  const whileRecording = await db.transaction(async (tx) => {
+    await undo.record(tx, { id: 'act-a', personId: 'pat', kind: 'remove-task', itemId: 'task-1', words: 'Removed task-1.' });
+    return held(tx);
+  });
+  let whileFinishing: string[] = [];
+  const watching = undoable({
+    db,
+    clockMs: 3_600_000,
+    print: () => {},
+    kinds: { 'remove-task': { undo: async () => 'undone', finish: async (tx) => void (whileFinishing = await held(tx as never)) } },
+  });
+  try {
+    await db.update(undoActs).set({ endsAt: sql`now() - interval '1 second'` }).where(eq(undoActs.id, 'act-a'));
+    expect(await watching.finishEnded()).toBe(1);
+  } finally {
+    await watching.stop();
+  }
+  expect(whileRecording).toHaveLength(1);
+  expect(whileFinishing).toEqual(whileRecording);
+});
+
 test('an older act whose time is up leaves the item to a later act on it that is still open, whose own end finishes it', async () => {
   // Two tabs remove the same task; one undoes, then removes it again.
   await remove('task-1', 'act-a');

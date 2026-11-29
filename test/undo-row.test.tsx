@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { resetConnection } from '../web/connection';
+import { ApiError } from '../web/fetch';
 import { UndoRow } from '../web/undo/UndoRow';
 
 const realFetch = globalThis.fetch;
@@ -50,15 +51,43 @@ test('Undo waits for the removal to reach the server, then sends the undo and ha
   expect(line()).toBe('Removed Dish soap. Undone.');
 });
 
-test('a removal that failed changed nothing, so the line hands the row back at once, without Undo pressed or the server asked', async () => {
+test('a removal the server refused changed nothing, so the line hands the row back at once, without Undo pressed or the server asked', async () => {
   const undone = mock(() => {});
   let refuse!: (error: Error) => void;
   const pending = new Promise((_, reject) => (refuse = reject));
   render(<UndoRow act={act1} pending={pending} onUndone={undone} />);
   expect(undone).not.toHaveBeenCalled();
-  await act(async () => refuse(new Error('the server refused')));
+  await act(async () => refuse(new ApiError('There is no such task.', 404, null)));
   expect(undone).toHaveBeenCalledTimes(1);
   expect(sent).toEqual([]);
+});
+
+test("a removal whose answer was lost may have been written, so the line stays, and Undo asks the server", async () => {
+  // Written, answer lost: Undo puts it back as usual.
+  const written = mock(() => {});
+  const lost = Promise.reject(new ApiError('The server could not be reached.', 0, null));
+  lost.catch(() => {});
+  render(<UndoRow act={act1} pending={lost} onUndone={written} />);
+  await act(async () => {});
+  expect(written).not.toHaveBeenCalled();
+  expect(line()).toBe('Removed Dish soap.');
+  answers = [{ status: 200, body: { state: 'undone' } }];
+  fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+  await act(async () => {});
+  expect(sent).toEqual([{ url: '/api/undo/act-1', method: 'POST' }]);
+  expect(written).toHaveBeenCalledTimes(1);
+  cleanup();
+
+  // Never written (a 502 from a proxy, say): the server has no such act, so the row comes back.
+  const never = mock(() => {});
+  const gateway = Promise.reject(new ApiError('Bad gateway', 502, null));
+  gateway.catch(() => {});
+  render(<UndoRow act={act1} pending={gateway} onUndone={never} />);
+  answers = [{ status: 404, body: { error: 'There is nothing to undo by that id.' } }];
+  fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+  await act(async () => {});
+  expect(never).toHaveBeenCalledTimes(1);
+  expect(line()).toBe('Removed Dish soap. Undone.');
 });
 
 test('an undo the server never answered says so with Try again, and trying again puts it back', async () => {

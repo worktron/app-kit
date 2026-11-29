@@ -16,7 +16,9 @@ export type UndoRowProps = {
   act: UndoLineAct;
   /**
    * The removal or change still on its way to the server. Undo waits for it, since an undo that arrives first finds
-   * nothing to undo. One that fails changed nothing, so the line hands the row back at once, Undo pressed or not.
+   * nothing to undo. One the server refused (a 4xx) changed nothing, so the line hands the row back at once, Undo
+   * pressed or not. One whose answer never came (unreachable, a 5xx) may have been written, so the line stays, and
+   * Undo asks the server: an act it never recorded hands the row back too.
    */
   pending?: Promise<unknown>;
   /** The removed row's height in pixels, read as it went, so the line holds the slot and nothing below it moves. */
@@ -35,6 +37,11 @@ type Shown = { state: 'ready' } | { state: 'undoing' } | { state: 'undone' } | {
 
 /** The longest a timer holds: an end further off is checked again then. */
 const LONGEST_TIMER_MS = 2_147_483_647;
+
+/** Whether the server answered a removal with a refusal (a 4xx), so nothing was written; a lost answer or a 5xx may have been. */
+function refused(error: unknown): boolean {
+  return error instanceof ApiError && error.status >= 400 && error.status < 500;
+}
 
 /** Whether the pointer is over the element, or the keyboard is inside it: the line never changes under either. */
 function inUse(element: HTMLElement | null): boolean {
@@ -68,13 +75,19 @@ export function UndoRow({ act, pending, height, takeFocus = false, onUndone, com
   }, []);
   const said = useId();
 
-  // A removal that failed left the item as it was: the screen says so by drawing its row again.
+  // A removal the server refused left the item as it was: the screen says so by drawing its row again. One whose
+  // answer was lost may have been written, so the line stays with Undo, which asks the server.
   useEffect(() => {
     if (!pending) return;
     let current = true;
     pending.catch((error: unknown) => {
       if (!current) return;
-      console.log(`[app-kit undo] the act ${act.id} did not reach the server, so its row is drawn again: ${error instanceof Error ? error.message : String(error)}`);
+      const why = error instanceof Error ? error.message : String(error);
+      if (!refused(error)) {
+        console.log(`[app-kit undo] the act ${act.id} got no answer, so the line stays and Undo will ask the server: ${why}`);
+        return;
+      }
+      console.log(`[app-kit undo] the server refused the act ${act.id}, so its row is drawn again: ${why}`);
       setShown({ state: 'undone' });
       done.current?.();
     });
@@ -117,17 +130,25 @@ export function UndoRow({ act, pending, height, takeFocus = false, onUndone, com
 
   const send = async () => {
     setShown({ state: 'undoing' });
+    let answered = true;
     try {
       await pending;
-    } catch {
-      // The effect above has handed the row back.
-      return;
+    } catch (error) {
+      // Refused: the effect above has handed the row back.
+      if (refused(error)) return;
+      answered = false;
     }
     try {
       await request(`${UNDO_PATH}/${encodeURIComponent(act.id)}`, { method: 'POST' });
       setShown({ state: 'undone' });
       done.current?.();
     } catch (error) {
+      // The removal's answer was lost and the server has no such act: it was never written, so the row comes back.
+      if (!answered && error instanceof ApiError && error.status === 404) {
+        setShown({ state: 'undone' });
+        done.current?.();
+        return;
+      }
       if (error instanceof ApiError && error.status === 409) return setShown({ state: 'changed' });
       // 410 while the clock has yet to finish it, 404 once it has.
       if (error instanceof ApiError && (error.status === 410 || error.status === 404)) return setShown({ state: 'ended' });

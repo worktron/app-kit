@@ -94,6 +94,15 @@ const openOf = (act: UndoAct): OpenAct => ({ id: act.id, kind: act.kind, itemId:
  * The server half, with its clock started: from here on, acts whose time is up are finished once a minute, so no app
  * has a step to forget. Each kind names how its acts are undone and finished.
  */
+/**
+ * Holds one item of one kind until the transaction ends, so recording an act on it and the clock finishing an older
+ * act on it never interleave. A Postgres advisory lock on a hash of the two: two items sharing a hash only wait on each
+ * other.
+ */
+async function holdItem(tx: { execute: AnyDb['execute'] }, kind: string, itemId: string): Promise<void> {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`undo ${kind} ${itemId}`}, 0))`);
+}
+
 export function undoable<TDb extends AnyDb>({ db, kinds, clockMs = UNDO_CLOCK_MS, print = console.log }: UndoOptions<TDb>): Undo<TDb> {
   const known = Object.keys(kinds);
   if (known.length === 0) throw new Error('undo: give at least one kind of act');
@@ -108,6 +117,7 @@ export function undoable<TDb extends AnyDb>({ db, kinds, clockMs = UNDO_CLOCK_MS
     if (!kindOf) throw new Error(`undo: no kind of act named ${JSON.stringify(kind)}; the kinds are ${known.join(', ')}`);
     if (!id) throw new Error('undo: an act needs the id the page made for it');
     const keepSeconds = (kindOf.keepMs ?? UNDO_KEEP_MS) / 1000;
+    await holdItem(tx, kind, itemId);
     const [made] = await tx
       .insert(undoActs)
       .values({ id, personId, kind, itemId, words, before: before ?? null, endsAt: sql`now() + make_interval(secs => ${keepSeconds})` })
@@ -164,6 +174,9 @@ export function undoable<TDb extends AnyDb>({ db, kinds, clockMs = UNDO_CLOCK_MS
             .where(and(eq(undoActs.id, id), isNull(undoActs.undoneAt), lte(undoActs.endsAt, sql`now()`)))
             .returning();
           if (!act) return;
+          // Held until this transaction ends, so an act being recorded on the item now either commits first, and is
+          // found below, or waits until the item is finished.
+          await holdItem(tx, act.kind, act.itemId);
           // A later act on the same item still open (removed again after an undo, or from another tab) owns it now: its
           // own end finishes it, so this one is forgotten without its last step.
           const [later] = await tx
