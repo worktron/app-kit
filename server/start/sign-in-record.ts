@@ -40,6 +40,9 @@ const isStep = (value: unknown): value is string => {
   return name.length <= APP_SCREEN_CHARACTERS && APP_SCREEN.test(name);
 };
 
+/** The latest page clock a date can hold once moved by a time zone: past it, the time is refused, not written. */
+const LATEST_AT = 8.64e15 - 24 * 60 * 60_000;
+
 /** The body as the record takes it, or null when anything in it is not. */
 function bodyOf(value: unknown): SignInRecordBody | null {
   if (typeof value !== 'object' || value === null) return null;
@@ -52,7 +55,7 @@ function bodyOf(value: unknown): SignInRecordBody | null {
     if (typeof step !== 'object' || step === null) return null;
     const { surface, step: name, line, own, at, n } = step as Record<string, unknown>;
     if (!isSurface(surface) || !isStep(name)) return null;
-    if (typeof at !== 'number' || !Number.isFinite(at) || at < 0) return null;
+    if (typeof at !== 'number' || !Number.isFinite(at) || at < 0 || at > LATEST_AT) return null;
     if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > 100_000) return null;
     if (line !== undefined && !isLine(line)) return null;
     if (own !== undefined && typeof own !== 'boolean') return null;

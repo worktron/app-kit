@@ -6,9 +6,9 @@ import { GATE_SHOWS_ATTRIBUTE, SignInGate, useSignIn, useSignOut } from '../web/
 import { SIGN_IN_RECORD_PATH } from '../web/sign-in/record-names';
 import { ensureSignInRecord, recordSignInScreen, recordSignInStep, resetSignInRecord, signInRecordId } from '../web/sign-in/record';
 import { googleCallback } from '../web/sign-in/remembered';
-import { desktopSignInAddress, desktopSignInRequest, listenForDesktopSignIn, resetDesktopSignIn } from '../tauri/sign-in';
+import { appLink, desktopSignInAddress, desktopSignInRequest, listenForDesktopSignIn, resetDesktopSignIn } from '../tauri/sign-in';
 import { DESKTOP_SIGN_IN_EVENT } from '../tauri/sign-in/names';
-import { iphoneSignInForGate } from '../tauri/iphone-sign-in';
+import { iphoneSignInForGate, type Invoke } from '../tauri/iphone-sign-in';
 import { standInSignIn, type StandInSignIn } from '../authentication/stand-in';
 import { beacons, sentBeacons } from './dom';
 import { serveDesktopSignIn } from './desktop-sign-in-server';
@@ -201,6 +201,43 @@ test('a window taking the sign-in handed back holds its line until the server ha
   await waitFor(() => expect(left).toBe(1));
   expect(document.documentElement.getAttribute(GATE_SHOWS_ATTRIBUTE)).toBe('placeholder-with-line');
   expect(await steps()).not.toContain('app');
+});
+
+test("the iPhone's sign-in through Apple's sheet records the sheet opening and handing back, then the window's steps, under one id until the app shows", async () => {
+  listenForDesktopSignIn();
+  const { codeFor } = serveDesktopSignIn(() => 'ana@example.com');
+  // Apple's sheet, closing on the app's link with the code the browser page in it got for the window's fingerprint.
+  const invoke: Invoke = async (_command, args) => {
+    const nonce = new URL((args as { payload: { url: string } }).payload.url).searchParams.get('nonce')!;
+    return { callbackUrl: appLink('example-app', await codeFor(nonce), nonce) };
+  };
+  render(
+    <SignInGate
+      provider={standInSignIn()}
+      placeholder={<div role="progressbar" />}
+      placeholderWithLine={(line: string) => <p role="status">{line}</p>}
+      iphoneSignIn={{ ...iphoneSignInForGate({ scheme: 'example-app', invoke }), opensSheet: () => true }}
+      signedOut={<SignInScreen />}
+    >
+      <h1>The app</h1>
+    </SignInGate>,
+  );
+  await act(async () => screen.getByRole('button', { name: 'Continue with Google' }).click());
+  await waitFor(() => expect(screen.getByRole('heading').textContent).toBe('The app'));
+  await waitFor(async () => expect((await steps()).at(-1)).toBe('app'));
+  expect(await steps()).toEqual([
+    'sign-in',
+    'asked-browser',
+    'sheet-opened',
+    'placeholder-with-line signing-in-with-google',
+    'sheet-returned',
+    'link-arrived',
+    'window-signing-in',
+    'signed-in',
+    'window-signed-in',
+    'app',
+  ]);
+  expect(new Set((await sent()).map((step) => step.id)).size).toBe(1);
 });
 
 test('Sign out starts a record, so the log has the sign-out and the sign-in screen after it', async () => {

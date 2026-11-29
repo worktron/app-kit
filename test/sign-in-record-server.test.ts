@@ -35,7 +35,7 @@ function closedApp() {
 
 const record = () => printed.filter((line) => line.startsWith('[sign-in]'));
 
-test('each step is one line naming the sign-in, the page clock in its own zone, where, its count and what it showed, before the app\'s own sign-in check', async () => {
+test("each step is one line naming the sign-in, the page clock in its own zone, where, its count and what it showed, before the app's own sign-in check", async () => {
   const answer = await send(closedApp(), {
     id: ID,
     zone: NEW_YORK,
@@ -75,6 +75,9 @@ test('anything not in the record\'s own words is refused whole, and nothing of i
     { id: ID, zone: 0, steps: [step({ step: 'placeholder-with-line', line: 'Opening Google.' })] },
     { id: ID, zone: 0, steps: [step({ line: 'opening-google' })] },
     { id: ID, zone: 0, steps: [step({ at: 'now' })] },
+    // Past what a date can hold, which would throw as the time is written.
+    { id: ID, zone: 0, steps: [step({ at: 1e300 })] },
+    { id: ID, zone: 24 * 60, steps: [step({ at: 8.64e15 })] },
     { id: ID, zone: 0, steps: [step({ n: 0 })] },
     { id: ID, zone: 0, steps: [step(), 'and more'] },
     { id: ID, zone: 0, steps: Array.from({ length: 21 }, (_, i) => step({ n: i + 1 })) },
