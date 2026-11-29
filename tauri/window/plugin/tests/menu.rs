@@ -35,6 +35,14 @@ fn main() {
         assert_eq!(read, expected, "{name}");
         println!("ok: the menu bar for {name}");
     }
+    // The menu check knows the kit's Back and Forward by their shortcut, ⌘ with its key alone: read off the bar macOS
+    // holds, Back and Forward give their keys, Reload its own, and Enter Full Screen, ⌃⌘F, none.
+    let bar = mac.mainMenu().expect("the menu bar was set");
+    let keys: Vec<(String, String)> = menu_walk::walk_bar(&bar, None, false).into_iter().map(|item| (item.title, item.command_key)).collect();
+    for (title, key) in [("Back", "["), ("Forward", "]"), ("Reload", "r"), ("Enter Full Screen", "")] {
+        assert!(keys.contains(&(title.to_string(), key.to_string())), "{title} has the shortcut key {key:?} with ⌘ alone: {keys:?}");
+    }
+    println!("ok: the menu check reads Back's and Forward's shortcuts, ⌘ with [ and ], off the menu bar");
     let windows = mac.windowsMenu().map(|menu| menu.title().to_string());
     assert_eq!(windows.as_deref(), Some("Window"), "macOS lists the windows in the Window menu");
     println!("ok: macOS lists the open windows in the Window menu");

@@ -190,10 +190,10 @@ impl NamedPages {
     }
 }
 
-/// Back or Forward, by the title and the shortcut's key the kit gives them (`history_items`), in whatever menu an app
-/// puts them: an app's own Back, with another shortcut or none, is chosen as any other item.
+/// Back or Forward, by the title and the shortcut the kit gives them, ⌘ with its key alone (`history_items`), in whatever
+/// menu an app puts them: an app's own Back, with another shortcut (⌥⌘[ too) or none, is chosen as any other item.
 fn way_of(item: &Item) -> Option<Way> {
-    [Way::Back, Way::Forward].into_iter().find(|way| way.title() == item.title && way.key() == item.key)
+    [Way::Back, Way::Forward].into_iter().find(|way| way.title() == item.title && way.key() == item.command_key)
 }
 
 /// The line naming the kit's Back and Forward among `items`, which the judge holds to the kit's lines, or None when the
@@ -355,12 +355,12 @@ mod tests {
     use super::*;
 
     fn item(title: &str) -> Item {
-        Item { path: vec![0, 0], title: title.into(), key: String::new() }
+        Item { path: vec![0, 0], title: title.into(), command_key: String::new() }
     }
 
-    /// The kit's Back or Forward, with the shortcut's key macOS gives it.
+    /// The kit's Back or Forward, with its shortcut's key, ⌘ alone.
     fn kits(title: &str) -> Item {
-        Item { key: if title == "Back" { "[" } else { "]" }.into(), ..item(title) }
+        Item { command_key: if title == "Back" { "[" } else { "]" }.into(), ..item(title) }
     }
 
     #[test]
@@ -391,7 +391,7 @@ mod tests {
         // An app's own Back, with no shortcut or another, is not the kit's: the check neither opens the pages for it nor
         // names it, in any menu.
         assert_eq!(way_of(&item("Back")), None);
-        assert_eq!(way_of(&Item { key: "b".into(), ..item("Back") }), None);
+        assert_eq!(way_of(&Item { command_key: "b".into(), ..item("Back") }), None);
         let items = [item("Back"), kits("Back"), kits("Forward"), item("Quit Example")];
         assert_eq!(history_line(&items).as_deref(), Some(r#"menu check: the kit's Back and Forward are ["Back (2 of 4)","Forward (3 of 4)"]"#));
         assert_eq!(history_line(&[item("Back"), item("Quit Example")]), None);

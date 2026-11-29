@@ -4,15 +4,16 @@
 //! test never runs on.
 
 use objc2::rc::Retained;
-use objc2_app_kit::{NSMenu, NSMenuItem};
+use objc2_app_kit::{NSEventModifierFlags, NSMenu, NSMenuItem};
 
-/// An item of the menu bar: its place in each menu down from the bar, its title, and the key of its shortcut, by which
-/// the kit's Back (⌘[) and Forward (⌘]) are told apart from an app's own item of the same title, in whatever menu.
+/// An item of the menu bar: its place in each menu down from the bar, its title, and the key of its shortcut when the
+/// shortcut is ⌘ with that key alone (empty otherwise), by which the kit's Back (⌘[) and Forward (⌘]) are told apart
+/// from an app's own item of the same title, in whatever menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Item {
     pub(crate) path: Vec<isize>,
     pub(crate) title: String,
-    pub(crate) key: String,
+    pub(crate) command_key: String,
 }
 
 /// The actions of macOS's own items, known by what they do rather than their titles, so an app's own "Hide Sidebar"
@@ -31,6 +32,16 @@ pub(crate) fn skipped(title: &str) -> bool {
         || title == "Speech"
         || title.starts_with("Update to ")
         || title.starts_with("Could Not Update to ")
+}
+
+/// The key of the item's shortcut when it is ⌘ and that key alone, or empty for no shortcut or one with other modifiers.
+fn command_key(item: &NSMenuItem) -> String {
+    let only_command = item.keyEquivalentModifierMask() & NSEventModifierFlags::DeviceIndependentFlagsMask == NSEventModifierFlags::Command;
+    if only_command {
+        item.keyEquivalent().to_string()
+    } else {
+        String::new()
+    }
 }
 
 fn macos_action(item: &NSMenuItem) -> bool {
@@ -65,7 +76,7 @@ fn walk(menu: &NSMenu, path: Vec<isize>, services: Option<&NSMenu>, choosable: b
                     walk(&submenu, place, services, choosable, items);
                 }
             }
-            None => items.push(Item { path: place, title, key: item.keyEquivalent().to_string() }),
+            None => items.push(Item { path: place, title, command_key: command_key(&item) }),
         }
     }
 }
