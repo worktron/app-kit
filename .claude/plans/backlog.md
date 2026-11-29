@@ -1399,3 +1399,12 @@ A fault. Found by matter's graph-download-faults thread, 2026-11-29: the owner p
 Goal: the line the window shows when a newer version is released (web/lines.tsx:16, `{ message: \`${appName} has an update.\`, action: 'Update' }`) names what the press does. Today the button reads "Update", and pressing it installs the new version and restarts the app at once (tauri/window/plugin/src/updates.rs, "installed, restarting into it"), with nothing before the restart saying it will. The desktop-app rule (practices rules/desktop-apps.md) says the installed app "offers Update and restart". The button reads "Update and restart", and the kit's browser tests that find it by name (web/e2e/kit.e2e.ts around lines 348 and 369, web/e2e/look.e2e.ts:292) look for those words.
 
 Done when: the update line's button reads "Update and restart" in every app on the window, held by web/e2e/kit.e2e.ts, with a CHANGES.md entry.
+
+## update-check-answer · Check for Updates… answers where the person is looking, not only inside the closed menu
+Written by: matter/graph-download-faults
+
+A fault. Found by matter's graph-download-faults thread, 2026-11-29: the owner chose Matter > Check for Updates… in Matter for Mac 0.1.9 and saw nothing happen. Only on opening the menu again did they find the item now read "Update to 0.1.11".
+
+Goal: the menu's Check for Updates… shows its answer somewhere the person sees it. Today the answer is only the item's own words (tauri/window/plugin/src/updates.rs, `update_item_text`: "Checking for Updates…", "<name> <version> Is Up to Date", "Update to <version>", "Could Not Check for Updates, Try Again"). They change after the menu has closed, so a check reads as silence. The desktop-app rule says the result is "shown in place", and the menu item alone is not seen. When asked from the menu, the answer also goes where the window shows it: the page's update line for a newer version (the same line the hourly check shows), and a short line that the app is up to date or that the check failed. The menu item's words stay as they are. A test holds that a check from the menu, newer or not, sends the page its answer.
+
+Done when: choosing Check for Updates… with a newer version released shows the update line in the window, and with none shows that the app is up to date, each held by a test of the plugin's answer to the page, with a CHANGES.md entry.
