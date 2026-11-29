@@ -40,7 +40,7 @@ try {
       </ThemeProvider>
     ),
     fonts: [which === 'missing-font' ? 'nowhere-latin.woff2' : 'figtree-latin-wght-normal.woff2'],
-    style: ':root { --shop-line: #ddd; }',
+    style: ':root { --shop-line: #ddd; } [data-scheme="dark"] .shop-note { color: #fedcba; }',
   });
   console.log(JSON.stringify(written));
 } catch (error) {

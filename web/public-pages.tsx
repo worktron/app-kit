@@ -43,7 +43,10 @@ export interface PublicPagesOptions {
    * 'figtree-latin-wght-normal.woff2', so a first visit draws in them rather than in a fallback that swaps.
    */
   fonts?: string[];
-  /** CSS of the app's own the page needs that its theme does not write, such as colors it sets from a script. */
+  /**
+   * CSS of the app's own the page needs that its theme does not write, such as colors it sets from a script. A rule under
+   * the page's dark mark here gets its copy for a reader that runs no script, as the theme's do.
+   */
   style?: string;
   /** The id of the element the app draws into, `root` unless the app says otherwise. */
   root?: string;
@@ -68,7 +71,7 @@ export async function writePublicPages(options: PublicPagesOptions): Promise<str
   }
   const preloads = await Promise.all(fonts.map((font) => builtFont(folder, font)));
   const head = [
-    style ? `<style>${style}</style>` : '',
+    style ? darkWithoutScript(`<style>${style}</style>`) : '',
     `<script>${textSizeScript()}</script>`,
   ].join('');
 
@@ -103,7 +106,8 @@ const NO_MARK = `:root:not([${SCHEME_ATTRIBUTE}])`;
 /**
  * The markup with every rule written for the page's dark mark followed by its copy for a page no script has marked,
  * under the device's dark setting, so a reader that runs no script, as a store's link check does, still sees the page
- * dark on a dark device: the theme's dark variables, and the app's own dark styles from `theme.applyStyles('dark', …)`.
+ * dark on a dark device: the theme's dark variables, the app's own dark styles from `theme.applyStyles('dark', …)`, and
+ * those in its `style`.
  * Each copy sits right after its rule, inside any media rule around it, so it wins over the light rule before it as the
  * original does.
  */

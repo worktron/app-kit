@@ -77,6 +77,8 @@ describe('writePublicPages', () => {
     // The app's own dark style, written through the theme, comes along the same way, right after its marked rule.
     expect(privacy).toMatch(/\*:where\(\[data-scheme="dark"\]\) (\.[\w-]+)\{color:#abcdef;\}@media \(prefers-color-scheme: dark\)\{\*:where\(:root:not\(\[data-scheme\]\)\) \1\{color:#abcdef;\}\}/);
     expect(privacy).toContain(':root { --shop-line: #ddd; }');
+    // And the app's own dark rule in its style.
+    expect(privacy).toContain('[data-scheme="dark"] .shop-note { color: #fedcba; }@media (prefers-color-scheme: dark){:root:not([data-scheme]) .shop-note{ color: #fedcba; }}');
   });
 
   test('the named font is asked for first in the head, and only that one', () => {
