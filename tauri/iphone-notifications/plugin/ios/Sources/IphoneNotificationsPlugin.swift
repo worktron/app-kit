@@ -178,7 +178,10 @@ private let answerSession = URLSession(configuration: .ephemeral, delegate: NoRe
 private func sendAnswer(button: String, request: URLRequest, sent: Double?, _ completionHandler: @escaping () -> Void) {
     let (state, dataAvailable) = appState()
     let address = request.url?.absoluteString ?? ""
-    let once = Once()
+    // Held while a finish checks and saves, so a second finish, such as iOS's handler, returns only once the record of
+    // the first is saved, and iOS is never told the press is handled before it is recorded.
+    let finishing = NSLock()
+    var finished = false
     let ended = Once()
     var backgroundTask = UIBackgroundTaskIdentifier.invalid
     var dataTask: URLSessionDataTask?
@@ -190,17 +193,24 @@ private func sendAnswer(button: String, request: URLRequest, sent: Double?, _ co
         if backgroundTask != .invalid { UIApplication.shared.endBackgroundTask(backgroundTask) }
     }
     let finish = { (status: Int?, error: String?) in
-        guard once.first() else { return }
+        finishing.lock()
+        if finished {
+            finishing.unlock()
+            return
+        }
+        finished = true
         if let status = status {
             NSLog("[iphone-notifications] press of %@: %@ answered %d", button, address, status)
         } else {
             NSLog("[iphone-notifications] press of %@: %@ did not answer, %@", button, address, error ?? "")
         }
         saveKeepRecord(KeepRecord(source: buttonSource, state: state, sent: sent, keep: nil, button: button, status: status, error: error), dataAvailable: dataAvailable)
+        finishing.unlock()
         if Thread.isMainThread { end() } else { DispatchQueue.main.async(execute: end) }
     }
     // iOS runs this on the main thread. It ends the task itself before returning, even when the site's answer already
-    // finished the press and queued its end, which would otherwise run only after this returns.
+    // finished the press and queued its end, which would otherwise run only after this returns; its finish waits for
+    // that answer's record to be saved first.
     backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "app-kit notification button") {
         finish(nil, "iOS ended the background time")
         end()

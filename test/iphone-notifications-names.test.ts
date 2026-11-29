@@ -178,6 +178,10 @@ test('the buttons are registered at plugin start, run in the background, and ans
   const finish = send.match(/let finish = \{[\s\S]*?\n {4}\}/)![0];
   expect(finish.indexOf('saveKeepRecord(')).toBeGreaterThan(-1);
   expect(finish.indexOf('saveKeepRecord(')).toBeLessThan(finish.indexOf('end()'));
+  // A second finish, iOS's handler among them, waits for the first's record: the check and the save are under one lock.
+  expect(finish.indexOf('finishing.lock()')).toBeLessThan(finish.indexOf('if finished'));
+  expect(finish.indexOf('saveKeepRecord(')).toBeLessThan(finish.lastIndexOf('finishing.unlock()'));
+  expect(finish.lastIndexOf('finishing.unlock()')).toBeLessThan(finish.indexOf('end()'));
   expect(send.match(/let end = \{[\s\S]*?\n {4}\}/)![0]).toContain('completionHandler()');
   expect(send.split('completionHandler()').length - 1).toBe(1);
 });
