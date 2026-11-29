@@ -118,6 +118,28 @@ test('the same act sent twice is recorded once; an id that is already another ac
   expect((await task('task-2'))!.removedAt).toBeNull();
 });
 
+test('the same act sent again after it was undone refuses, and the removal it came with rolls back', async () => {
+  await remove('task-1', 'act-1');
+  expect(await undo.undo('act-1', 'pat')).toBe('undone');
+  await expect(remove('task-1', 'act-1')).rejects.toThrow('was already undone');
+  expect((await task('task-1'))!.removedAt).toBeNull();
+});
+
+test('an older act whose time is up leaves the item to a later act on it that is still open, whose own end finishes it', async () => {
+  // Two tabs remove the same task; one undoes, then removes it again.
+  await remove('task-1', 'act-a');
+  await remove('task-1', 'act-b');
+  expect(await undo.undo('act-a', 'pat')).toBe('undone');
+  await remove('task-1', 'act-c');
+  await db.update(undoActs).set({ endsAt: sql`now() - interval '1 second'` }).where(eq(undoActs.id, 'act-b'));
+
+  expect(await undo.finishEnded()).toBe(0);
+  expect((await task('task-1'))!.removedAt).not.toBeNull();
+  expect((await undo.open('pat')).map((act) => act.id)).toEqual(['act-c']);
+  expect(await undo.undo('act-c', 'pat')).toBe('undone');
+  expect((await task('task-1'))!.removedAt).toBeNull();
+});
+
 test('a change undone writes back what it replaced; one changed since answers changed, leaves the item, and is forgotten', async () => {
   const mark = (actId: string) =>
     db.transaction(async (tx) => {

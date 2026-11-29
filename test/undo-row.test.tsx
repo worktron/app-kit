@@ -50,15 +50,15 @@ test('Undo waits for the removal to reach the server, then sends the undo and ha
   expect(line()).toBe('Removed Dish soap. Undone.');
 });
 
-test('a removal that failed left nothing to undo, so Undo hands the row back without asking the server', async () => {
+test('a removal that failed changed nothing, so the line hands the row back at once, without Undo pressed or the server asked', async () => {
   const undone = mock(() => {});
-  const pending = Promise.reject(new Error('the server refused'));
-  pending.catch(() => {});
+  let refuse!: (error: Error) => void;
+  const pending = new Promise((_, reject) => (refuse = reject));
   render(<UndoRow act={act1} pending={pending} onUndone={undone} />);
-  fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
-  await act(async () => {});
-  expect(sent).toEqual([]);
+  expect(undone).not.toHaveBeenCalled();
+  await act(async () => refuse(new Error('the server refused')));
   expect(undone).toHaveBeenCalledTimes(1);
+  expect(sent).toEqual([]);
 });
 
 test('an undo the server never answered says so with Try again, and trying again puts it back', async () => {

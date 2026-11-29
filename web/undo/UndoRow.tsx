@@ -16,7 +16,7 @@ export type UndoRowProps = {
   act: UndoLineAct;
   /**
    * The removal or change still on its way to the server. Undo waits for it, since an undo that arrives first finds
-   * nothing to undo. A removal that failed left nothing to undo, so the line counts it as undone.
+   * nothing to undo. One that fails changed nothing, so the line hands the row back at once, Undo pressed or not.
    */
   pending?: Promise<unknown>;
   /** The removed row's height in pixels, read as it went, so the line holds the slot and nothing below it moves. */
@@ -68,6 +68,21 @@ export function UndoRow({ act, pending, height, takeFocus = false, onUndone, com
   }, []);
   const said = useId();
 
+  // A removal that failed left the item as it was: the screen says so by drawing its row again.
+  useEffect(() => {
+    if (!pending) return;
+    let current = true;
+    pending.catch((error: unknown) => {
+      if (!current) return;
+      console.log(`[app-kit undo] the act ${act.id} did not reach the server, so its row is drawn again: ${error instanceof Error ? error.message : String(error)}`);
+      setShown({ state: 'undone' });
+      done.current?.();
+    });
+    return () => {
+      current = false;
+    };
+  }, [pending, act.id]);
+
   const endsAt = act.endsAt === undefined ? undefined : new Date(act.endsAt).getTime();
   useEffect(() => {
     if (endsAt === undefined || Number.isNaN(endsAt)) return;
@@ -105,8 +120,7 @@ export function UndoRow({ act, pending, height, takeFocus = false, onUndone, com
     try {
       await pending;
     } catch {
-      setShown({ state: 'undone' });
-      done.current?.();
+      // The effect above has handed the row back.
       return;
     }
     try {

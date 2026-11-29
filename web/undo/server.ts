@@ -38,7 +38,8 @@ export type UndoKind<Tx> = {
   undo: (tx: Tx, act: UndoAct) => Promise<'undone' | 'changed'>;
   /**
    * The last step once the time is up, such as deleting the soft-removed item for good; none for a change, which has
-   * nothing left to do. Never called for an undone act. Check the item is still removed: it may have changed since.
+   * nothing left to do. Never called for an undone act, nor while a later act on the same item of the same kind is
+   * still open, since that one's end finishes it. Check the item is still removed: it may have changed since.
    */
   finish?: (tx: Tx, act: UndoAct) => Promise<unknown>;
 };
@@ -71,8 +72,8 @@ export type UndoOptions<TDb extends AnyDb> = {
 export type Undo<TDb extends AnyDb> = {
   /**
    * Records an act inside the app's own removal or change transaction, and gives it back as the page draws it. The
-   * same id again for the same person, kind and item is the same act; for anything else it throws, so the app's write
-   * rolls back rather than leave an item removed with nothing to undo or finish it.
+   * same id again for the same person, kind and item is the same act; for anything else, or once that act was undone,
+   * it throws, so the app's write rolls back rather than leave an item removed with nothing to undo or finish it.
    */
   record: (tx: TDb | TransactionOf<TDb>, act: ActToRecord) => Promise<OpenAct>;
   /** The kit's undo route, `POST /:id`, which the app mounts at UNDO_PATH behind its own sign-in. */
@@ -114,8 +115,12 @@ export function undoable<TDb extends AnyDb>({ db, kinds, clockMs = UNDO_CLOCK_MS
       .returning();
     if (made) return openOf(made);
     const [found] = await tx.select().from(undoActs).where(eq(undoActs.id, id));
-    if (found && found.personId === personId && found.kind === kind && found.itemId === itemId) return openOf(found);
-    throw new Error(`undo: the act id ${JSON.stringify(id)} belongs to another act`);
+    if (!found || found.personId !== personId || found.kind !== kind || found.itemId !== itemId) {
+      throw new Error(`undo: the act id ${JSON.stringify(id)} belongs to another act`);
+    }
+    // Sent again after it was undone: doing it again would leave the item removed with an act nothing can undo or finish.
+    if (found.undoneAt) throw new Error(`undo: the act ${JSON.stringify(id)} was already undone; a new removal needs a new id`);
+    return openOf(found);
   };
 
   const undo: Undo<TDb>['undo'] = (id, personId) =>
@@ -153,6 +158,14 @@ export function undoable<TDb extends AnyDb>({ db, kinds, clockMs = UNDO_CLOCK_MS
             .where(and(eq(undoActs.id, id), isNull(undoActs.undoneAt), lte(undoActs.endsAt, sql`now()`)))
             .returning();
           if (!act) return;
+          // A later act on the same item still open (removed again after an undo, or from another tab) owns it now: its
+          // own end finishes it, so this one is forgotten without its last step.
+          const [later] = await tx
+            .select({ id: undoActs.id })
+            .from(undoActs)
+            .where(and(eq(undoActs.kind, act.kind), eq(undoActs.itemId, act.itemId), isNull(undoActs.undoneAt), gt(undoActs.endsAt, sql`now()`)))
+            .limit(1);
+          if (later) return;
           await kinds[act.kind]!.finish?.(tx, act);
           finished += 1;
         });
