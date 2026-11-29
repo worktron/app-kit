@@ -1390,3 +1390,12 @@ Written by: app-kit/update-between-screens
 Goal: v0.87.0's loadWaitingBuild loads a waiting deploy at a move to another screen, but useNewBuild looks for a deploy only when the page comes back in front (onPageReturn: focus, visibility, a back-forward restore), at most once a minute. A doctor who keeps Icarus Labs in front all day without switching windows never has a deploy found, so never gets it at a move. A look started at a move, a minute or more after the last, that records the build as waiting without showing the update line, would let the following move load it, and the line still never appears while the person works. Weighed in update-between-screens' plan review (2026-11-29) and left out of v0.87.0 because it adds a second place where looks start; named in CHANGES.md v0.87.0.
 Done when: with a newer deploy served and the page never hidden or blurred, a move a minute after load looks quietly (no line), and the next move loads the newer build at its address; held by a browser test in web/e2e/kit.e2e.ts and a unit test of the minute between looks.
 Touches: web/new-build.ts, README.md "A newer build at a move to another screen".
+
+## update-offer-words · The page's update offer says Update and restart, since pressing it restarts the app
+Written by: matter/graph-download-faults
+
+A fault. Found by matter's graph-download-faults thread, 2026-11-29: the owner pressed the offer to move Matter for Mac from 0.1.9 to 0.1.11 and found it "a little jarring" that a button labeled "Update" quit and reopened the app.
+
+Goal: the line the window shows when a newer version is released (web/lines.tsx:16, `{ message: \`${appName} has an update.\`, action: 'Update' }`) names what the press does. Today the button reads "Update", and pressing it installs the new version and restarts the app at once (tauri/window/plugin/src/updates.rs, "installed, restarting into it"), with nothing before the restart saying it will. The desktop-app rule (practices rules/desktop-apps.md) says the installed app "offers Update and restart". The button reads "Update and restart", and the kit's browser tests that find it by name (web/e2e/kit.e2e.ts around lines 348 and 369, web/e2e/look.e2e.ts:292) look for those words.
+
+Done when: the update line's button reads "Update and restart" in every app on the window, held by web/e2e/kit.e2e.ts, with a CHANGES.md entry.
