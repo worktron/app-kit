@@ -220,6 +220,17 @@ test("a server calling Google's APIs with a grant reads the answers through the 
   expect(await verdict(GOOGLE, notCalls)).toBe('not asked');
 });
 
+test("a server that asks Claude does it through the kit's askModel; one naming no model is not asked", async () => {
+  const ASK = "Claude asked through the kit's askModel";
+  const sdk = "import Anthropic from '@anthropic-ai/sdk';\nconst client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });\n";
+  expect(await verdict(ASK, { 'server/analyze.ts': sdk })).toBe('lacks');
+  expect(await verdict(ASK, { 'server/rank.ts': "import { anthropic } from '@ai-sdk/anthropic';\n" })).toBe('lacks');
+  expect(await verdict(ASK, { 'server/index.ts': "const on = Boolean(process.env.ANTHROPIC_API_KEY);\n" })).toBe('lacks');
+  // One call moved is enough: a conversation with tools stays on the app's own client.
+  expect(await verdict(ASK, { 'server/agent.ts': sdk, 'server/draft.ts': "import { askModel } from 'app-kit/server/ask-model';\n" })).toBe('has');
+  expect(await verdict(ASK, { 'server/analyze.test.ts': sdk, 'server/index.ts': 'export {};\n' })).toBe('not asked');
+});
+
 test('an iPhone app on MUI keeps its fields from zooming with the kit; a web app alone is not asked', async () => {
   const ZOOM = 'fields that never zoom on the iPhone';
   const iphone = { 'src-tauri/gen/apple/app_iOS/app_iOS.entitlements': '<plist/>\n' };

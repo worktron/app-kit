@@ -1,0 +1,301 @@
+// app-kit/server/ask-model: which way a question goes from each kind of server, what the sign-in's Claude Code is
+// started with, what the key's request holds, the daily limit on both ways, and the line each call writes. The runner and
+// the API client are stand-ins: no test here calls a model.
+import { describe, expect, test } from 'bun:test';
+import type Anthropic from '@anthropic-ai/sdk';
+import {
+  DAILY_DOLLARS, MODELS, NoAnswer, SIGN_IN_ENV, askModel, dollarsFor, modelWay, money,
+  type ApiClient, type ApiMessage, type ApiRequest, type AskOptions, type Question, type RunResult, type Runner, type Slots, type Spend,
+} from '../server/ask-model/index.ts';
+
+// The real SDK's client is what the key way is handed in an app; this fails the kit's typecheck if the SDK's shape moves.
+// It is a type only: the SDK refuses to be built under the tests' simulated page.
+type RealClientFits = Anthropic extends ApiClient ? true : never;
+const realClientFits: RealClientFits = true;
+void realClientFits;
+
+const MAC_DEV = { PATH: '/usr/bin', ANTHROPIC_API_KEY: 'sk-ant-dev-key' };
+const HOSTED = { RAILWAY_ENVIRONMENT: 'production', ANTHROPIC_API_KEY: 'sk-ant-prod-key' };
+const question: Question = { label: 'rank the projects', system: 'You rank projects.', user: 'Which first?', maxTokens: 1000 };
+const NOON = () => new Date('2026-11-29T12:00:00Z');
+
+/** Claude Code's JSON envelope for a successful run. */
+const envelope = (fields: Record<string, unknown> = {}) =>
+  JSON.stringify({
+    subtype: 'success', is_error: false, result: 'Matter first.', total_cost_usd: 0.021,
+    usage: { input_tokens: 1200, output_tokens: 40, cache_read_input_tokens: 3 }, modelUsage: { 'claude-opus-5-5': {} },
+    ...fields,
+  });
+
+function recordingRunner(result: RunResult | (() => Promise<RunResult>) = { code: 0, out: envelope(), err: '' }) {
+  const calls: { cmd: string[]; stdin: string; env: Record<string, string | undefined> }[] = [];
+  const runner: Runner = async (cmd, stdin, env) => {
+    calls.push({ cmd, stdin, env });
+    return typeof result === 'function' ? result() : result;
+  };
+  return { runner, calls };
+}
+
+const message = (fields: Partial<ApiMessage> = {}): ApiMessage => ({
+  model: 'claude-opus-5-5', stop_reason: 'end_turn', content: [{ type: 'text', text: 'Matter first.' }],
+  usage: { input_tokens: 1000, output_tokens: 50 }, ...fields,
+});
+
+function recordingClient(reply: ApiMessage | Error = message()) {
+  const bodies: ApiRequest[] = [];
+  const client: ApiClient = {
+    messages: {
+      stream: (body) => {
+        bodies.push(body);
+        return { finalMessage: async () => { if (reply instanceof Error) throw reply; return reply; } };
+      },
+    },
+  };
+  return { client, bodies };
+}
+
+/** Options for one test: its own spend and slots, a fixed clock, and its log lines kept. */
+function setup(extra: AskOptions = {}) {
+  const lines: string[] = [];
+  const spend: Spend = { day: '', dollars: 0 };
+  const slots: Slots = { free: 2, waiting: [] };
+  const options: AskOptions = { platform: 'darwin', claudeOnPath: true, now: NOON, log: (line) => lines.push(line), spend, slots, ...extra };
+  return { options, lines, spend };
+}
+
+async function noAnswer(promise: Promise<unknown>): Promise<NoAnswer> {
+  try {
+    await promise;
+  } catch (error) {
+    if (error instanceof NoAnswer) return error;
+    throw error;
+  }
+  throw new Error('it answered');
+}
+
+describe('the way a question goes', () => {
+  test("the owner's Mac takes the sign-in even with the app's key set", () => {
+    expect(modelWay({ env: MAC_DEV, platform: 'darwin', claudeOnPath: true })).toEqual({ way: 'sign-in', why: "the owner's Mac, not hosted" });
+  });
+
+  test('a hosted server takes the key, for each of the ways it says it is hosted', () => {
+    expect(modelWay({ env: HOSTED, platform: 'darwin', claudeOnPath: true })).toEqual({ way: 'api-key', why: 'hosted: RAILWAY_ENVIRONMENT is set' });
+    expect(modelWay({ env: { RAILWAY_PROJECT_ID: 'p', ANTHROPIC_API_KEY: 'k' }, platform: 'linux', claudeOnPath: true })).toEqual({ way: 'api-key', why: 'hosted: RAILWAY_PROJECT_ID is set' });
+    expect(modelWay({ env: { NODE_ENV: 'production', ANTHROPIC_API_KEY: 'k' }, platform: 'darwin', claudeOnPath: true })).toEqual({ way: 'api-key', why: 'a production build: NODE_ENV=production' });
+  });
+
+  test('a server that is not a Mac never takes the sign-in', () => {
+    expect(modelWay({ env: MAC_DEV, platform: 'linux', claudeOnPath: true })).toEqual({ way: 'api-key', why: 'not a Mac (linux)' });
+  });
+
+  test('the sign-in is refused on a hosted server or off a Mac even when ASK_MODEL_WAY names it', () => {
+    expect(modelWay({ env: { ...HOSTED, ASK_MODEL_WAY: 'sign-in' }, platform: 'darwin', claudeOnPath: true })).toEqual({
+      off: 'sign-in-refused', why: "the sign-in is for the owner's Mac only, and this server is hosted: RAILWAY_ENVIRONMENT is set",
+    });
+    expect(modelWay({ env: { ASK_MODEL_WAY: 'sign-in' }, platform: 'linux', claudeOnPath: true })).toMatchObject({ off: 'sign-in-refused' });
+  });
+
+  test('ASK_MODEL_WAY sends a Mac call through the key, or turns asking off', () => {
+    expect(modelWay({ env: { ...MAC_DEV, ASK_MODEL_WAY: 'api-key' }, platform: 'darwin', claudeOnPath: true })).toEqual({ way: 'api-key', why: 'ASK_MODEL_WAY=api-key' });
+    expect(modelWay({ env: { ...MAC_DEV, ASK_MODEL_WAY: 'off' }, platform: 'darwin', claudeOnPath: true })).toEqual({ off: 'turned-off', why: 'ASK_MODEL_WAY=off' });
+    expect(modelWay({ env: { ASK_MODEL_WAY: 'api-key' }, platform: 'darwin', claudeOnPath: true })).toMatchObject({ off: 'not-set-up' });
+    expect(modelWay({ env: { ASK_MODEL_WAY: 'codex' }, platform: 'darwin', claudeOnPath: true })).toMatchObject({ off: 'not-set-up' });
+  });
+
+  test("an app's tests never reach a real model unless ASK_MODEL_WAY says so", () => {
+    expect(modelWay({ env: { ...MAC_DEV, NODE_ENV: 'test' }, platform: 'darwin', claudeOnPath: true })).toMatchObject({ off: 'turned-off' });
+    expect(modelWay({ env: { ...MAC_DEV, NODE_ENV: 'test', ASK_MODEL_WAY: 'sign-in' }, platform: 'darwin', claudeOnPath: true })).toMatchObject({ way: 'sign-in' });
+  });
+
+  test('a Mac without Claude Code takes the key, and with no key either nothing is set up', () => {
+    expect(modelWay({ env: MAC_DEV, platform: 'darwin', claudeOnPath: false })).toEqual({ way: 'api-key', why: 'no claude on the PATH' });
+    expect(modelWay({ env: { RAILWAY_ENVIRONMENT: 'production' }, platform: 'linux', claudeOnPath: false })).toEqual({
+      off: 'not-set-up', why: 'hosted: RAILWAY_ENVIRONMENT is set, and ANTHROPIC_API_KEY is not set',
+    });
+  });
+
+  test('no way throws NoAnswer with a line an app can show, and logs it', async () => {
+    const { options, lines } = setup({ env: { RAILWAY_ENVIRONMENT: 'production' } });
+    const error = await noAnswer(askModel(question, options));
+    expect(error.reason).toBe('not-set-up');
+    expect(error.message).toBe('Claude is not set up on this server: hosted: RAILWAY_ENVIRONMENT is set, and ANTHROPIC_API_KEY is not set.');
+    expect(lines).toEqual([`[ask-model] rank the projects: no answer, not-set-up: ${error.message}`]);
+  });
+});
+
+describe('the sign-in way', () => {
+  test("starts Claude Code bare of the Mac's setup, without any variable that would bill instead, and logs the call", async () => {
+    const { runner, calls } = recordingRunner();
+    const { options, lines } = setup({ env: { ...MAC_DEV, ANTHROPIC_AUTH_TOKEN: 't', CLAUDE_CODE_OAUTH_TOKEN: 'o', HOME_THING: 'kept' }, runner });
+    const answer = await askModel({ ...question, effort: 'high' }, options);
+    expect(answer).toEqual({ text: 'Matter first.', way: 'sign-in', model: 'claude-opus-5-5', tokensIn: 1203, tokensOut: 40, dollars: 0.021 });
+    expect(calls[0].cmd).toEqual([
+      'claude', '-p', '--safe-mode', '--model', 'claude-opus-5-5', '--effort', 'high', '--tools=', '--strict-mcp-config',
+      '--no-session-persistence', '--system-prompt', 'You rank projects.', '--output-format', 'json',
+    ]);
+    expect(calls[0].stdin).toBe('Which first?');
+    for (const name of SIGN_IN_ENV) expect(calls[0].env[name]).toBeUndefined();
+    expect(calls[0].env.HOME_THING).toBe('kept');
+    expect(calls[0].env.CLAUDE_CODE_MAX_OUTPUT_TOKENS).toBe('1000');
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/^\[ask-model\] rank the projects: sign-in \(~\/\.claude\), claude-opus-5-5 \(the owner's Mac, not hosted\), 1203 in, 40 out, \d+\.\ds, would have cost \$0\.02, \$0\.02 of \$5\.00 today$/);
+  });
+
+  test('a schema goes to Claude Code and the structured answer comes back as json', async () => {
+    const schema = { type: 'object', properties: { first: { type: 'string' } }, required: ['first'], additionalProperties: false };
+    const { runner, calls } = recordingRunner({ code: 0, out: envelope({ structured_output: { first: 'matter' } }), err: '' });
+    const { options } = setup({ env: MAC_DEV, runner });
+    const answer = await askModel({ ...question, schema, model: 'fast' }, options);
+    expect(calls[0].cmd.slice(-2)).toEqual(['--json-schema', JSON.stringify(schema)]);
+    expect(calls[0].cmd).toContain('claude-haiku-5-5');
+    expect(answer.json).toEqual({ first: 'matter' });
+  });
+
+  test("a failed run gives Claude Code's own reason and never falls back to the key", async () => {
+    const { runner } = recordingRunner({ code: 1, out: envelope({ subtype: 'error_during_execution', is_error: true, result: 'Claude usage limit reached' }), err: '' });
+    const { client, bodies } = recordingClient();
+    const { options, spend } = setup({ env: MAC_DEV, runner, client });
+    const error = await noAnswer(askModel(question, options));
+    expect(error.reason).toBe('failed');
+    expect(error.message).toBe('Claude gave no answer through the sign-in: Claude usage limit reached (error_during_execution, exit 1).');
+    expect(bodies).toEqual([]);
+    // A call with no answer keeps the most it could have cost against the day.
+    expect(spend.dollars).toBeGreaterThan(0);
+  });
+
+  test('runs two at once in a server and queues the rest', async () => {
+    // Each run is held until the test lets it go, so the order is the test's, never a guess at time.
+    const held: (() => void)[] = [];
+    let heldChanged = () => {};
+    const { runner } = recordingRunner(async () => {
+      const run = Promise.withResolvers<void>();
+      held.push(run.resolve);
+      heldChanged();
+      await run.promise;
+      return { code: 0, out: envelope(), err: '' };
+    });
+    const untilHeld = (count: number) => new Promise<void>((resolve) => {
+      heldChanged = () => held.length >= count && resolve();
+      heldChanged();
+    });
+    const { options } = setup({ env: MAC_DEV, runner, dailyDollars: 100 });
+    const slots = options.slots as Slots;
+    const asked = Array.from({ length: 3 }, () => askModel(question, options));
+    await untilHeld(2);
+    expect(slots.waiting).toHaveLength(1);
+    held[0]();
+    await untilHeld(3);
+    expect(slots.waiting).toHaveLength(0);
+    held[1]();
+    held[2]();
+    await Promise.all(asked);
+    expect(slots.free).toBe(2);
+  });
+});
+
+describe('the key way', () => {
+  test('sends the question with effort and the model from the table, and logs the cost', async () => {
+    const { client, bodies } = recordingClient(message({ model: 'claude-haiku-5-5' }));
+    const { options, lines } = setup({ env: HOSTED, client, platform: 'linux' });
+    const answer = await askModel({ ...question, model: 'fast', effort: 'low' }, options);
+    expect(bodies).toEqual([{
+      model: 'claude-haiku-5-5', max_tokens: 1000, system: 'You rank projects.',
+      messages: [{ role: 'user', content: 'Which first?' }], output_config: { effort: 'low' },
+    }]);
+    expect(answer).toEqual({ text: 'Matter first.', way: 'api-key', model: 'claude-haiku-5-5', tokensIn: 1000, tokensOut: 50, dollars: dollarsFor('claude-haiku-5-5', 1000, 50) });
+    expect(lines[0]).toMatch(/^\[ask-model\] rank the projects: api key, claude-haiku-5-5 \(hosted: RAILWAY_ENVIRONMENT is set\), 1000 in, 50 out, \d+\.\ds, \$0\.0001, \$0\.0001 of \$5\.00 today$/);
+  });
+
+  test('a schema becomes the structured output format and its answer comes back as json', async () => {
+    const schema = { type: 'object', properties: { first: { type: 'string' } }, required: ['first'], additionalProperties: false };
+    const { client, bodies } = recordingClient(message({ content: [{ type: 'text', text: '{"first":"matter"}' }] }));
+    const { options } = setup({ env: HOSTED, client });
+    const answer = await askModel({ ...question, schema }, options);
+    expect(bodies[0].output_config).toEqual({ effort: 'medium', format: { type: 'json_schema', schema } });
+    expect(answer.json).toEqual({ first: 'matter' });
+  });
+
+  test("a refusal, a cut-off answer and the API's error each say why, and the billed tokens still count", async () => {
+    for (const [reply, why] of [
+      [message({ stop_reason: 'refusal', content: [] }), 'Claude declined to answer (refusal)'],
+      [message({ stop_reason: 'max_tokens' }), 'the answer reached the longest answer allowed before it ended (max_tokens)'],
+      [new Error('529 overloaded'), '529 overloaded'],
+    ] as const) {
+      const { client } = recordingClient(reply);
+      const { options, spend } = setup({ env: HOSTED, client });
+      const error = await noAnswer(askModel(question, options));
+      expect(error.message).toBe(`Claude gave no answer through the key: ${why}.`);
+      expect(spend.dollars).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe('the daily limit', () => {
+  test('stops a call that could pass it, on the key, saying how long until it comes back', async () => {
+    const { client, bodies } = recordingClient();
+    const { options, spend, lines } = setup({ env: HOSTED, client });
+    Object.assign(spend, { day: '2026-11-29', dollars: DAILY_DOLLARS - 0.001 });
+    const error = await noAnswer(askModel(question, options));
+    expect(error.reason).toBe('over-limit');
+    expect(error.message).toBe("Claude has used today's $5.00 for this app and comes back in about 12 hours.");
+    expect(bodies).toEqual([]);
+    expect(lines[0]).toContain('no answer, over-limit');
+  });
+
+  test('stops the sign-in too, so a loop on the Mac cannot eat the plan', async () => {
+    const { runner, calls } = recordingRunner();
+    const { options, spend } = setup({ env: MAC_DEV, runner, dailyDollars: 1 });
+    Object.assign(spend, { day: '2026-11-29', dollars: 0.999 });
+    expect((await noAnswer(askModel(question, options))).reason).toBe('over-limit');
+    expect(calls).toEqual([]);
+  });
+
+  test("counts each call's real cost once it ends, and starts again on a new day", async () => {
+    const { client } = recordingClient(message({ usage: { input_tokens: 1_000_000, output_tokens: 0 } }));
+    let now = new Date('2026-11-29T23:59:00Z');
+    const { options, spend } = setup({ env: HOSTED, client, now: () => now, dailyDollars: 10 });
+    await askModel(question, options);
+    expect(spend).toEqual({ day: '2026-11-29', dollars: 4 });
+    now = new Date('2026-11-30T00:01:00Z');
+    await askModel(question, options);
+    expect(spend).toEqual({ day: '2026-11-30', dollars: 4 });
+  });
+
+  test('calls at once cannot pass it together', async () => {
+    const { client, bodies } = recordingClient();
+    // The most one call could cost: its question at three characters a token, and its longest answer, on Opus.
+    const one = dollarsFor(MODELS.best.id, Math.ceil(('You rank projects.'.length + 'Which first?'.length) / 3), 1000);
+    const { options } = setup({ env: HOSTED, client, dailyDollars: one * 2.5 });
+    const settled = await Promise.allSettled([askModel(question, options), askModel(question, options), askModel(question, options)]);
+    expect(bodies).toHaveLength(2);
+    expect(settled.filter((each) => each.status === 'rejected')).toHaveLength(1);
+  });
+
+  test('ASK_MODEL_DAILY_DOLLARS sets it, and a setting that is not a number is said plainly', async () => {
+    const { client } = recordingClient();
+    const { options, spend } = setup({ env: { ...HOSTED, ASK_MODEL_DAILY_DOLLARS: '0.01' }, client });
+    expect((await noAnswer(askModel(question, options))).reason).toBe('over-limit');
+    expect(spend.dollars).toBe(0);
+    const bad = setup({ env: { ...HOSTED, ASK_MODEL_DAILY_DOLLARS: 'five' }, client });
+    expect((await noAnswer(askModel(question, bad.options))).message).toBe("Claude is not set up on this server: ASK_MODEL_DAILY_DOLLARS is 'five', not a number of dollars.");
+  });
+});
+
+describe('the model table', () => {
+  test('names each model once and prices it', () => {
+    expect(Object.fromEntries(Object.entries(MODELS).map(([name, model]) => [name, model.id]))).toEqual({
+      best: 'claude-opus-5-5', balanced: 'claude-sonnet-5-5', fast: 'claude-haiku-5-5',
+    });
+    expect(dollarsFor('claude-opus-5-5', 1_000_000, 1_000_000)).toBe(24);
+  });
+
+  test('writes a tiny cost as under a hundredth of a cent rather than $0.0000', () => {
+    expect([money(0.000028), money(0.000125), money(0.021), money(0), money(5)]).toEqual(['under $0.0001', '$0.0001', '$0.02', '$0.00', '$5.00']);
+  });
+
+  test("prices Haiku's long prompts at their own rate, and a model the table lacks at its highest", () => {
+    expect(dollarsFor('claude-haiku-5-5', 100_000, 0)).toBeCloseTo(0.01);
+    expect(dollarsFor('claude-haiku-5-5', 200_000, 0)).toBeCloseTo(0.1);
+    expect(dollarsFor('claude-some-other', 1_000_000, 1_000_000)).toBe(24);
+  });
+});

@@ -1,12 +1,12 @@
 import type { Context, MiddlewareHandler } from 'hono';
+import { isHosted } from './hosted';
+
+export { isHosted };
 
 /** Where a server listens when it runs open: this machine only. */
 export const THIS_MACHINE = '127.0.0.1';
 /** Where a server listens when it requires sign-in: every interface, as a host such as Railway reaches it. */
 export const EVERY_INTERFACE = '0.0.0.0';
-
-/** The variables that say the server is hosted rather than on the dev Mac: any of Railway's, or a production build. */
-const RAILWAY_NAMES = ['RAILWAY_ENVIRONMENT', 'RAILWAY_ENVIRONMENT_NAME', 'RAILWAY_PROJECT_ID'];
 
 export type ServerSignIn =
   | { required: true; values: Record<string, string>; hostname: typeof EVERY_INTERFACE }
@@ -21,11 +21,6 @@ export interface ServerSignInOptions {
   log?: (line: string) => void;
   /** The port the server listens on, for the log line that names the open server's address. */
   port?: number;
-}
-
-/** Whether the environment says this server runs hosted rather than on the dev Mac. */
-export function isHosted(env: Record<string, string | undefined>): boolean {
-  return RAILWAY_NAMES.some((name) => Boolean(env[name]?.trim())) || env.NODE_ENV === 'production';
 }
 
 /**

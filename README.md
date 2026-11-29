@@ -10,7 +10,7 @@ The baseline every app of ours ships with, written once instead of copied from t
 | `swift/` | the Swift files of `swift/menu-bar` and `swift/mac-app`, built by the app | Mac apps built in Swift: the menu bar theme, with its panel, pieces, tokens and bundled font, and a window's pieces and controls in the plain look; and the Mac app package: the log, launch at login, the Dock icon while a window is open, the native messaging host, the build for About, the refresh after wake and a program run with a time limit. |
 | `command-line/` | `app-kit/command-line` | Command-line tools: the `--version` line with the commit it runs from, help and wrong usage with their exit codes, color on a terminal only, opening the browser with an off switch, the warning when installed from a worktree, a secret read from 1Password, and the runner for outside programs with a time limit. |
 | `authentication/` | `app-kit/authentication/clerk`, `.../clerk/server`, `.../clerk/playwright`, `.../clerk/testing`, `.../stand-in`, `.../stand-in/playwright`, `.../agent-keys`, `.../agent-keys/openapi`, `.../agent-keys/testing`, `.../server-sign-in` | Who is calling: Clerk's adapter, with its test steps and a stand-in for its server API, the test stand-in, keys for agents with their API reference and a check of every route, and whether a server requires sign-in. |
-| `server/` | `app-kit/server/start`, `app-kit/server/every`, `app-kit/server/process-usage`, `app-kit/server/google`, `app-kit/server/postgres`, `app-kit/amazon-orders`, `app-kit/amazon-cart` | Server-only pieces no kind of app owns: the server's start and its clean stop, a job on a clock, one reading of what a Mac process has used and the cores each used between two readings, what a refusal from Google means, the Postgres database opener on Drizzle, and reading Amazon's order, cart and product pages, the last into the request that adds to a cart. |
+| `server/` | `app-kit/server/start`, `app-kit/server/every`, `app-kit/server/process-usage`, `app-kit/server/ask-model`, `app-kit/server/google`, `app-kit/server/postgres`, `app-kit/amazon-orders`, `app-kit/amazon-cart` | Server-only pieces no kind of app owns: the server's start and its clean stop, a job on a clock, one reading of what a Mac process has used and the cores each used between two readings, what a refusal from Google means, the Postgres database opener on Drizzle, and reading Amazon's order, cart and product pages, the last into the request that adds to a cart. |
 | `icons/` | the `app-kit icons render` command | Every icon an app ships, drawn from the drawings it commits: Mac and iPhone icon sets, a Tauri app's icons, the menu bar image, the extension's icons and the web's. |
 | `look/` | `app-kit/look` | The two looks' colors and sizes, the only owner of them: the plain look, the system typeface on warm paper with the app's accent, or on the app's own paper with its own highlight, and the console look. Every web theme, extension stylesheet and Swift view takes its values from here. |
 | `bin/`, `scripts/`, `test/` | the `app-kit` command | The command, the gates and the landing, and every unit test. |
@@ -2903,6 +2903,44 @@ listen(app, { onStop: async () => { await stopTriage(); await db.close(); } });
 - **Stopping.** `stop()` ends the clock and waits for a run in progress, so the database is closed after the last run, not under it. Bun.cron's stop does not wait.
 - `runAtStart` runs the job as soon as `every` is called, rather than first after one interval. An interval that is not a number of milliseconds above 0, or is past the longest delay a timer holds (`LONGEST_DELAY_MS`, about 24.8 days, which Bun cuts to 1ms), is refused, since the job would run back to back.
 - It imports nothing, so a worker with no web server takes it too. It is for one server: two copies of the app on two machines each run it, and a job that must run once across them takes a lock of its own.
+
+### Asking a model
+
+`app-kit/server/ask-model`: one question to Claude from an app's server, with instructions, the question, an optional shape for the answer, effort and the longest answer allowed. On the owner's Mac it goes through their own signed-in Claude Code, so their Claude plan answers it rather than a metered key; hosted, it goes through the app's `ANTHROPIC_API_KEY`. Both stop at a daily dollar limit, and each call writes one line saying which way it went and why.
+
+```ts
+import { askModel, NoAnswer } from 'app-kit/server/ask-model';
+
+try {
+  const answer = await askModel({
+    label: 'rank the projects',
+    system: 'You rank projects by what to work on next.',
+    user: digest,
+    schema: { type: 'object', properties: { first: { type: 'string' } }, required: ['first'], additionalProperties: false },
+    model: 'balanced',
+    effort: 'low',
+    maxTokens: 2000,
+  });
+  return answer.json; // the schema's value; answer.text without a schema
+} catch (error) {
+  if (error instanceof NoAnswer) return c.json({ error: error.message }, 503); // a line written to show as it is
+  throw error;
+}
+```
+
+- **The way, decided on every call** (`modelWay()` says which, for a start-up line or a health route):
+  - `ASK_MODEL_WAY` is `sign-in`, `api-key` or `off` when it is set: `api-key` on the Mac tests the key on purpose.
+  - Unset, it is off under tests (`bun test` sets `NODE_ENV=test`), so an app's tests never reach a real model.
+  - Then the sign-in, on a Mac that is not hosted with `claude` on its PATH, even when the app's key is set, since development keys sit in every app's local settings.
+  - Then the key, when `ANTHROPIC_API_KEY` is set; else nothing is set up.
+- **The sign-in is the owner's alone.** Anthropic's terms keep a plan's sign-in to the owner's own ordinary use of Claude Code and forbid routing other people's requests through it (https://code.claude.com/docs/en/legal-and-compliance). So the sign-in way is refused, even when `ASK_MODEL_WAY` names it, on a server that is hosted (any of Railway's variables, or `NODE_ENV=production`) or is not a Mac. An app that lets other people in from the owner's Mac sets `ASK_MODEL_WAY=api-key` there.
+- **What runs on the Mac.** `claude -p` with `--safe-mode` (none of the Mac's instructions, plugins, hooks or MCP servers), no tools, no saved session, the instructions as the whole system prompt and the question on standard input, and a schema through `--json-schema`. It starts without `SIGN_IN_ENV`, the variables that would bill in place of the sign-in: in print mode an `ANTHROPIC_API_KEY` silently wins over it. `CLAUDE_CONFIG_DIR` picks the account, `~/.claude` otherwise. A server runs two at once and queues the rest. A failed call (the plan's usage limit, signed out) fails with Claude Code's own reason and never falls back to the key.
+- **What goes to the key.** `@anthropic-ai/sdk` (0.78 or later, which the app installs; loaded only on this way), streamed, with `output_config` carrying the effort and a schema as the structured output format. A refusal or an answer cut off at `maxTokens` fails with that reason.
+- **Model names.** `best`, `balanced` or `fast`, never an id: `MODELS` is the one table (Opus, Sonnet and Haiku today), so a kit release moves every app to the next model.
+- **The daily limit.** $5 a day unless `ASK_MODEL_DAILY_DOLLARS` or `dailyDollars` says otherwise, counted on both ways: the key's cost, and on the Mac what Claude Code says the call would have cost, so a loop in development cannot eat the plan the owner's coding sessions share. Before a call, the most it could cost (its question and its longest answer) must fit in what is left; once it ends its real cost replaces that, and a call that failed keeps it, since Anthropic may bill a call that never answered. The day is the UTC date, as Anthropic's cost report counts it. The count lives in the server's memory, so a restart starts it again: it stops a runaway inside a running server, and the spending limits set in Anthropic's console stay the hard stop.
+- **The line.** `[ask-model] rank the projects: sign-in (~/.claude), claude-opus-5-5 (the owner's Mac, not hosted), 1203 in, 40 out, 6.2s, would have cost $0.02, $0.41 of $5.00 today`, or `api key, ... (hosted: RAILWAY_ENVIRONMENT is set), ... $0.0021, ...`, or `no answer, over-limit: Claude has used today's $5.00 for this app and comes back in about 5 hours.` It never holds the question.
+- **What it is not for.** A conversation with tools, web search, images or text streamed to the page stays on the app's own client; this answers one question. The free API credits that come with a Claude Max or Ultra plan need nothing here: Anthropic spends them first for every key in the Console organization linked to the plan.
+- **Moving an app.** Each call that sends one question and reads one answer becomes `askModel`, its model a name from the table, its "key not set" branch a catch of `NoAnswer`. A script that only ever runs on the Mac, such as a demo's story writer, takes the same call and never needs the SDK. A tool that runs Claude Code its own way imports `SIGN_IN_ENV` rather than keeping a copy.
 
 ### What a Mac process has used
 

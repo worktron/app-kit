@@ -339,6 +339,17 @@ const GOOGLE_ANSWERS: Feature = {
   present: async (app) => has(ships(app, importing('app-kit/server/google'))),
 }
 
+// A server that asks Claude: through the kit's askModel, a call takes the owner's sign-in on their Mac and the app's key
+// only when hosted, under a daily limit, with one line saying which way it went. An app that has moved any call has it,
+// since calls with tools, web search, images or streaming to the page stay on the app's own client.
+const ASK_MODEL: Feature = {
+  feature: "Claude asked through the kit's askModel",
+  readme: 'Asking a model',
+  names: ['app-kit/server/ask-model', 'askModel'],
+  appliesTo: (app) => ships(app, `ANTHROPIC_API_KEY|${importing('@anthropic-ai/sdk')}|${importing('@ai-sdk/anthropic')}`),
+  present: async (app) => has(ships(app, importing('app-kit/server/ask-model'))),
+}
+
 // An iPhone app on MUI: a field under 16 pixels makes the iPhone zoom into it as it takes focus. A field set to 16
 // pixels by hand stops the zoom but no longer grows with Text Size, which fieldsNeverZoom's max(16px, 1rem) does.
 const FIELDS_NEVER_ZOOM: Feature = {
@@ -601,6 +612,7 @@ export const FEATURES: Feature[] = [
   NAME_BEFORE_THE_CODE,
   NO_FRAME_BEFORE_THE_NAME,
   GOOGLE_ANSWERS,
+  ASK_MODEL,
   FIELDS_NEVER_ZOOM,
   LOAD_AT_A_MOVE,
   PUBLIC_PAGES,
