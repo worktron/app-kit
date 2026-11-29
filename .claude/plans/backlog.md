@@ -1415,3 +1415,15 @@ Written by: app-kit/find-in-page
 Goal: the Mac window's Edit > Find submenu has Find…, Find Next and Find Previous, with a find bar that counts and marks matches through WebKit's own find. Safari, TextEdit and most Mac apps also have Use Selection for Find (⌘E), which puts the selected text in the find field (and the system find pasteboard) without opening the bar, and Jump to Selection (⌘J), which scrolls the selection back into view. People who use ⌘E then ⌘G expect it in every Mac app; without it they copy, open the bar and paste. The selection would be read from the page with WebKit's own selection, still granting the page nothing. Left out of the first build to keep it small. Found by the find-in-page thread, 2026-11-29.
 
 Done when: in an app on AppMenu, selecting a word on the page and choosing Use Selection for Find, then Find Next, moves to its next match with the count shown, Jump to Selection scrolls a selection back into view, both are held by a real web view test off screen like the find test, the release's menu check knows their lines, and the shared find pasteboard is written so ⌘G in another app finds the same words.
+
+## gates-own-rust-build-folder · Fault: the gates' Rust tests can run another checkout's test program
+Written by: app-kit/mac-back-forward
+
+Goal: The gates' Rust tests always run the code of the checkout being landed.
+Done when: each checkout's gates build into a Rust folder of their own (for example, one keyed by the checkout's path), or the gates otherwise can't run a test program another checkout built, and a test holds that.
+
+This is a fault. `scripts/gates.sh` exports one `CARGO_TARGET_DIR` (`$HOME/Library/Caches/app-kit/cargo-target`) for every checkout of app-kit on the machine. When two branches build the window plugin's tests at the same time, the second build replaces the first one's test binary, and one branch's gates can then run the other branch's code.
+
+Seen once, by mac-back-forward (2026-11-29): `tests/back_forward.rs` failed with "the menu bar has no History menu". `strings` on the test binary showed no `app-kit-history`, so the program came from a checkout without the change. The same test passed in a build folder only that branch used. How often this happens is unknown: one sighting, no count.
+
+To reproduce: build the window plugin's tests in two checkouts with different menu code at once, both on the shared folder, then run the first checkout's `cargo test --test menu` without rebuilding.
