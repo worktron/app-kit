@@ -1,6 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { announceSignedOut, setCurrentSession } from './current';
 import type { IphoneSignIn } from './iphone-sign-in';
+import { OPENING_GOOGLE, OPENING_MICROSOFT, SIGNING_IN_WITH_GOOGLE, SIGNING_IN_WITH_MICROSOFT } from './lines';
+import { ensureSignInRecord, recordSignInStep, signInRecordEnds, type LineKey } from './record';
 import type { Outcome, ProviderSession, SignedInPerson, SignInProvider, SignInWith } from './provider';
 import {
   currentAddress,
@@ -29,13 +31,7 @@ export const SIGN_IN_NOT_LOADED = 'Sign-in could not load. Check your connection
 /** How long a sign-in pressed in an open app before the provider has loaded waits for it. */
 export const PROVIDER_LOAD_WAIT_MS = 20_000;
 
-/** The line under the wordmark on the page Apple's sheet opens, while it goes to Google, unless the app gives its own. */
-export const OPENING_GOOGLE = 'Opening Google.';
-/** The line under the wordmark in the iPhone app, from the tap until the app's screen, unless the app gives its own. */
-export const SIGNING_IN_WITH_GOOGLE = 'Signing in with Google.';
-/** The same two lines for Microsoft. */
-export const OPENING_MICROSOFT = 'Opening Microsoft.';
-export const SIGNING_IN_WITH_MICROSOFT = 'Signing in with Microsoft.';
+export { OPENING_GOOGLE, OPENING_MICROSOFT, SIGNING_IN_WITH_GOOGLE, SIGNING_IN_WITH_MICROSOFT };
 
 /**
  * The attribute the gate puts on `<html>` saying what it shows: `placeholder`, `placeholder-with-line`, `sign-in` (the
@@ -354,7 +350,9 @@ function Gate({
         noteTripWith(signInWith);
         const address = currentAddress();
         rememberReturn(address);
+        ensureSignInRecord();
         if (!latest.current.loaded && !(await providerLoaded())) return { ok: false, message: SIGN_IN_NOT_LOADED };
+        recordSignInStep(signInWith === 'microsoft' ? 'went-to-microsoft' : 'went-to-google');
         return latest.current[signInWith]({ callbackPath: googleCallback(callbackPath, address), account: accountFor(account, lastAccount()) });
       };
     return {
@@ -374,7 +372,9 @@ function Gate({
         setNotice(null);
         // No provider's trip: an account signed in this way reads as Google's, as before the kit knew Microsoft.
         noteTripWith(null);
+        ensureSignInRecord();
         if (!latest.current.loaded && !(await providerLoaded())) return { ok: false, message: SIGN_IN_NOT_LOADED };
+        recordSignInStep('emailed-code');
         return latest.current.sendEmailCode(address, { signUp });
       },
       checkEmailCode: async (code, address) => {
@@ -431,9 +431,16 @@ function Gate({
     return () => window.removeEventListener('pageshow', restored);
   }, [iphoneSignIn]);
 
-  const withLine = (line: string): [GateShows, ReactNode] => ['placeholder-with-line', placeholderWithLine?.(line) ?? placeholder];
+  // Which line is drawn, for the sign-in record: read only when the gate shows the wordmark with a line.
+  let shownLine: { key: LineKey; own: boolean } | null = null;
+  const withLine = (key: LineKey, own: string | undefined, kits: string): [GateShows, ReactNode] => {
+    shownLine = { key, own: own !== undefined };
+    return ['placeholder-with-line', placeholderWithLine?.(own ?? kits) ?? placeholder];
+  };
   const signingInLine = () =>
-    withLine(sheetWith === 'microsoft' ? (lines?.signingInWithMicrosoft ?? SIGNING_IN_WITH_MICROSOFT) : (lines?.signingInWithGoogle ?? SIGNING_IN_WITH_GOOGLE));
+    sheetWith === 'microsoft'
+      ? withLine('signing-in-with-microsoft', lines?.signingInWithMicrosoft, SIGNING_IN_WITH_MICROSOFT)
+      : withLine('signing-in-with-google', lines?.signingInWithGoogle, SIGNING_IN_WITH_GOOGLE);
   // Signed in through Apple's sheet, the line stays up until the app is drawn, so it never drops away just before.
   const throughSheet = iphoneSignIn !== undefined && (inSheet || signedInThroughSheet);
   const signInScreen: [GateShows, ReactNode] = ['sign-in', <SignInContext.Provider value={signIn}>{signedOut}</SignInContext.Provider>];
@@ -483,6 +490,7 @@ function Gate({
               onUnfinished={() => {
                 const back = takeReturn();
                 console.log(`[app-kit sign-in] back from Google: the sign-in did not finish in this tab, back to ${new URL(back, window.location.origin).pathname}`);
+                recordSignInStep('back-unfinished');
                 window.history.replaceState(null, '', back);
                 setNotice(tripWith() === 'microsoft' ? MICROSOFT_UNFINISHED : GOOGLE_UNFINISHED);
                 setReturningFromGoogle(false);
@@ -494,7 +502,9 @@ function Gate({
       if (iphoneSignIn) {
         const leaving = tripStep === 'leaving' || (tripStep === 'undecided' && !iphoneSignIn.wentToGoogle());
         if (leaving && iphoneSignIn.asked()) {
-          return withLine(iphoneSignIn.askedWith?.() === 'microsoft' ? (lines?.openingMicrosoft ?? OPENING_MICROSOFT) : (lines?.openingGoogle ?? OPENING_GOOGLE));
+          return iphoneSignIn.askedWith?.() === 'microsoft'
+            ? withLine('opening-microsoft', lines?.openingMicrosoft, OPENING_MICROSOFT)
+            : withLine('opening-google', lines?.openingGoogle, OPENING_GOOGLE);
         }
         if (inSheet) return open ? openApp(signingInLine()) : signingInLine();
       }
@@ -528,6 +538,29 @@ function Gate({
   useLayoutEffect(() => {
     document.documentElement.setAttribute(GATE_SHOWS_ATTRIBUTE, shows);
   }, [shows]);
+  // And for the sign-in record, each time it changes. Signed in and showing the app, with no renewal under way, the
+  // sign-in is over.
+  const line = shows === 'placeholder-with-line' ? (shownLine as { key: LineKey; own: boolean } | null) : null;
+  const lineKey = line?.key ?? null;
+  const ownLine = line?.own ?? false;
+  const renewing = session.renewing;
+  // Signing in or out, recorded before the screen it brings, and before the app's screen ends the record.
+  const recordedSignedIn = useRef<boolean | null>(null);
+  useLayoutEffect(() => {
+    if (!loaded) return;
+    const signedIn = personId !== null;
+    if (recordedSignedIn.current !== null && recordedSignedIn.current !== signedIn) recordSignInStep(signedIn ? 'signed-in' : 'signed-out');
+    recordedSignedIn.current = signedIn;
+  }, [loaded, personId]);
+  useLayoutEffect(() => {
+    recordSignInStep(shows, lineKey ? { key: lineKey, own: ownLine } : undefined);
+  }, [shows, lineKey, ownLine]);
+  useLayoutEffect(() => {
+    if (shows === 'app' && !renewing) signInRecordEnds();
+  }, [shows, renewing]);
+  useEffect(() => {
+    if (renewing) recordSignInStep('renewing');
+  }, [renewing]);
   useLayoutEffect(() => () => document.documentElement.removeAttribute(GATE_SHOWS_ATTRIBUTE), []);
 
   return <>{drawn}</>;

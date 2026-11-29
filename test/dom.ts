@@ -9,7 +9,26 @@ const PAGE = { url: 'http://localhost:5173/', settings: { handleDisabledFileLoad
  */
 export const ServerRequest = globalThis.Request;
 
-GlobalRegistrator.register(PAGE);
+/**
+ * What the page sent with `navigator.sendBeacon`, as the sign-in record sends each step, in order, kept here: the
+ * simulated page's own would go to a server nobody runs. `sentBeacons` reads them, `beacons.length = 0` forgets them.
+ */
+export const beacons: { url: string; body: Promise<string> }[] = [];
+
+/** Each beacon sent so far, its body read. */
+export async function sentBeacons(): Promise<{ url: string; body: string }[]> {
+  return Promise.all(beacons.map(async ({ url, body }) => ({ url, body: await body })));
+}
+
+function registerPage() {
+  GlobalRegistrator.register(PAGE);
+  navigator.sendBeacon = (url: string | URL, data?: BodyInit | null): boolean => {
+    beacons.push({ url: String(url), body: data instanceof Blob ? data.text() : Promise.resolve(String(data ?? '')) });
+    return true;
+  };
+}
+
+registerPage();
 
 /**
  * For a test of server code, which never runs in a page: the simulated page's Response cannot send a file, as Bun's can.
@@ -17,5 +36,5 @@ GlobalRegistrator.register(PAGE);
  */
 export async function withoutPage(): Promise<() => void> {
   await GlobalRegistrator.unregister();
-  return () => GlobalRegistrator.register(PAGE);
+  return registerPage;
 }

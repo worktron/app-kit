@@ -4,6 +4,8 @@ import {
   AccountMenu,
   ConnectionLine,
   ErrorBoundary,
+  isIphoneApp,
+  isTauriApp,
   NavigateProvider,
   NotFound,
   RowLink,
@@ -14,6 +16,7 @@ import {
   nameApp,
   onPageReturn,
   onReconnect,
+  recordSignInScreen,
   reloadOnFailedLoad,
   request,
   savedCopies,
@@ -26,7 +29,7 @@ import {
 import { STAND_IN_CODE, standInSignIn } from '../../../authentication/stand-in';
 import { UpdateLine } from '../../../tauri/window';
 import { iphoneSignInForGate } from '../../../tauri/iphone-sign-in';
-import { DESKTOP_SIGN_IN_PATH, useDesktopSignInBrowserPage } from '../../../tauri/sign-in';
+import { DESKTOP_SIGN_IN_PATH, desktopSignInAddress, listenForDesktopSignIn, useDesktopSignInBrowserPage } from '../../../tauri/sign-in';
 
 const SCHEME = 'com.example.fixture';
 
@@ -41,8 +44,16 @@ const open = sessionStorage.getItem('fixture.open') === '1';
 // window.fixtureFinishLoading.
 const held = new URLSearchParams(window.location.search).has('held');
 
+// Opened with ?renews, a sign-in by ticket in this tab is followed by one page load back to the same address, as Clerk's
+// renewal of its cookie in a Mac or iPhone window is. Kept for the tab, as the renewal's return comes back with it.
+if (new URLSearchParams(window.location.search).has('renews')) sessionStorage.setItem('fixture.renews', '1');
+const renewsAfterSignIn = sessionStorage.getItem('fixture.renews') === '1';
+
 // Who is signed in lasts across page loads in this tab, as a provider's cookie would.
-const provider = standInSignIn({ store: sessionStorage, accounts: signUp ? ['ana@example.com'] : undefined, loaded: !held });
+const provider = standInSignIn({ store: sessionStorage, accounts: signUp ? ['ana@example.com'] : undefined, loaded: !held, renewsAfterSignIn });
+
+/** In the Mac app's window, as the fake shell's `macApp` makes it: Google refuses the window, so the browser signs it in. */
+const inMacWindow = () => isTauriApp() && !isIphoneApp();
 (window as { fixtureFinishLoading?: () => void }).fixtureFinishLoading = provider.finishLoading;
 // A test holds back the loads of a newer build, as an app does while something it keeps across screens runs.
 (window as { fixtureHoldNewBuild?: () => () => void }).fixtureHoldNewBuild = holdNewBuild;
@@ -79,13 +90,23 @@ function SignInScreen() {
   const [code, setCode] = useState('');
   const [sent, setSent] = useState(false);
   const [message, setMessage] = useState<string>();
+  const [inBrowser, setInBrowser] = useState(false);
+  // In the Mac window, Google goes to the browser, which signs the window in where it is, as an app's own screen does it.
+  const google = (account: 'remembered' | 'choose') => {
+    if (!inMacWindow()) return void signIn.google(account);
+    const named = account === 'remembered' && signIn.lastAccount ? { account: signIn.lastAccount } : null;
+    window.open(desktopSignInAddress(account === 'choose' && signIn.lastAccount ? 'choose' : named));
+    setInBrowser(true);
+    recordSignInScreen('finish-in-browser');
+  };
   return (
     <main>
       <h1>Sign in</h1>
       {signIn.notice && <p role="alert">{signIn.notice}</p>}
-      {signIn.lastAccount && <button onClick={() => void signIn[signIn.lastAccountWith]('remembered')}>Continue as {signIn.lastAccount}</button>}
+      {inBrowser && <p role="status">Finish signing in with Google in your browser.</p>}
+      {signIn.lastAccount && <button onClick={() => (signIn.lastAccountWith === 'google' ? google('remembered') : void signIn.microsoft('remembered'))}>Continue as {signIn.lastAccount}</button>}
       {signIn.lastAccount && <p>Last signed in with {signIn.lastAccountWith === 'microsoft' ? 'Microsoft' : 'Google'}</p>}
-      <button onClick={() => void signIn.google('choose')}>{signIn.lastAccount ? 'Use a different account' : 'Continue with Google'}</button>
+      <button onClick={() => google('choose')}>{signIn.lastAccount ? 'Use a different account' : 'Continue with Google'}</button>
       <button onClick={() => void signIn.microsoft('choose')}>Continue with Microsoft</button>
       {sent ? (
         <form
@@ -280,6 +301,8 @@ const iphoneSignIn = iphoneSignInForGate({ scheme: SCHEME });
 /** Starts the fixture app, given how this build reads the list out of the server's answer. */
 export function start(itemsOf: (answer: Answer) => Item[]) {
   reloadOnFailedLoad();
+  // The Mac window takes the sign-in the browser hands back where it is.
+  if (inMacWindow()) listenForDesktopSignIn();
   nameApp('the fixture');
   configureConnection({ probePath: '/api/health' });
   createRoot(document.getElementById('root')!).render(

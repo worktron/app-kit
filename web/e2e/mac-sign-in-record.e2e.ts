@@ -1,0 +1,112 @@
+import { createHash } from 'node:crypto';
+import { expect, test, type Page } from '@playwright/test';
+import { standInTicket } from '../../authentication/stand-in';
+import { fakeTauri, handOverSignIn, windowAsksForSignIn } from '../../tauri/playwright';
+
+// The sign-in record of a Google sign-in of the Mac app, as the server's log has it: the window, on the fake shell, opens
+// the browser; the browser tab, in a profile of its own as the default browser is, goes to Google, comes back and hands
+// the sign-in over on its click; the window signs in with it, leaves once for the provider's cookie renewal, as Clerk's
+// does in WebKit, and draws the app. Google is the stand-in's trip to its return. The server's code and status routes
+// are answered here, as the other desktop sign-in tests answer them; the record goes to the fixture's own server.
+
+const APP = 'The app at /';
+/** The Mac app's web view, and the Mac's default browser, as their user agents say; Playwright's own says Windows. */
+const MAC_WINDOW = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)';
+const MAC_CHROME = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36';
+
+/** The record's id for a window's nonce, as both pages work it out. */
+const recordId = (nonce: string) => createHash('sha256').update(`app-kit sign-in record:${nonce}`).digest('hex').slice(0, 12);
+
+/** The lines the fixture's server printed for one sign-in, in the order it printed them. */
+async function printed(page: Page, id: string): Promise<string[]> {
+  const lines = (await (await page.request.get('/api/test-sign-in-record')).json()) as string[];
+  return lines.filter((line) => line.startsWith(`[sign-in] ${id} `));
+}
+
+/** A line without its id and time: where, the page's count, and what it showed or did. */
+const withoutTime = (line: string) => line.replace(/^\[sign-in\] [0-9a-f]{12} \d\d:\d\d:\d\d\.\d{3} /, '');
+
+test('a Google sign-in of the Mac app leaves one record in the server log: each screen the window and the tab showed, in order, with times, under one id', async ({ browser }) => {
+  const windowProfile = await browser.newContext({ userAgent: MAC_WINDOW });
+  const window = await windowProfile.newPage();
+  await fakeTauri(window, { macApp: true });
+  await window.route((url) => url.pathname === '/api/items', (route) => route.fulfill({ json: { items: [] } }));
+  let taken = false;
+  await window.route(
+    (url) => url.pathname === '/api/desktop-sign-in/taken',
+    (route) => {
+      taken = true;
+      return route.fulfill({ status: 204 });
+    },
+  );
+  await window.goto('/?renews');
+  await expect(window.getByRole('heading', { name: 'Sign in' })).toBeVisible();
+  const nonce = await windowAsksForSignIn(window, () => window.getByRole('button', { name: 'Continue with Google' }).click());
+  const opened = await window.evaluate(() => (globalThis as unknown as { __appKitTauri: { opened: string[] } }).__appKitTauri.opened.at(-1)!);
+  await expect(window.getByRole('status')).toHaveText('Finish signing in with Google in your browser.');
+
+  const browserProfile = await browser.newContext({ userAgent: MAC_CHROME });
+  const tab = await browserProfile.newPage();
+  // The server's code for the window's fingerprint, which the fake shell's redeem answers with as the ticket.
+  const ticket = standInTicket('chosen@example.com');
+  await tab.route((url) => url.pathname === '/api/desktop-sign-in/code', (route) => route.fulfill({ json: { code: ticket } }));
+  await tab.route((url) => url.pathname === '/api/desktop-sign-in/status', (route) => route.fulfill({ json: { taken } }));
+  const address = new URL(opened);
+  await tab.goto(address.pathname + address.search);
+  await tab.getByRole('button', { name: 'Sign in to the app' }).click();
+  await expect(tab.getByRole('status')).toHaveText('sent');
+
+  // The shell hands the window the link the tab opened.
+  await handOverSignIn(window, { ticket, nonce });
+  await expect(window.getByRole('heading', { name: APP })).toBeVisible();
+  await expect(tab.getByRole('status')).toHaveText('taken');
+
+  const id = recordId(nonce);
+  const WINDOW = 'Mac window';
+  const TAB = 'browser tab signing the app in';
+  /** One page's lines, without the id, the time or where. */
+  const from = (lines: string[], surface: string) => lines.map(withoutTime).filter((line) => line.startsWith(`${surface} #`)).map((line) => line.slice(surface.length + 1));
+  // Each page sends its own steps as they happen, so the last of each, the window drawing the app and the tab hearing
+  // it was taken, says the record is all there, whichever reached the server first.
+  await expect
+    .poll(async () => {
+      const lines = await printed(window, id);
+      return [from(lines, WINDOW).at(-1), from(lines, TAB).at(-1)];
+    })
+    .toEqual(['#2: shows the app, signed in', '#7: heard the app signed in']);
+  const lines = await printed(window, id);
+  for (const line of lines) expect(line).toMatch(new RegExp(String.raw`^\[sign-in\] ${id} \d\d:\d\d:\d\d\.\d{3} (${WINDOW}|${TAB}) #\d+: `));
+  // As the window's record stands today, before the repeated screens are cut: its own line, then the wordmark with
+  // "Signing in with Google.", then the renewal's load and the wordmark again before the app. Its count starts again
+  // on the load the renewal makes.
+  expect(from(lines, WINDOW)).toEqual([
+    "#1: shows the app's sign-in screen",
+    '#2: opened the browser to sign in',
+    "#3: shows the app's own screen finish-in-browser",
+    '#4: got the sign-in back from the browser',
+    '#5: signs in with what the browser handed back',
+    '#6: shows the wordmark with "Signing in with Google."',
+    '#7: signed in',
+    "#8: leaves to renew the sign-in provider's cookie",
+    '#9: signed in with it',
+    '#1: shows the wordmark',
+    '#2: shows the app, signed in',
+  ]);
+  // The tab: "Opening Google.", Google's return on the wordmark, then the hand-over page, which the gate draws as the app.
+  expect(from(lines, TAB)).toEqual([
+    '#1: shows the wordmark with "Opening Google."',
+    '#2: leaves for Google',
+    '#1: shows the wordmark',
+    '#2: signed in',
+    '#3: waits for the click to hand the sign-in to the app',
+    '#4: shows the app, signed in',
+    '#5: asks the server for a one-time code',
+    "#6: opened the app's link with the code",
+    '#7: heard the app signed in',
+  ]);
+  // Nothing of the window's secret or its fingerprint, the code or the account reaches the log.
+  for (const line of lines) expect(line).not.toMatch(/[0-9a-f]{32}|stand-in-ticket|@example\.com/);
+
+  await windowProfile.close();
+  await browserProfile.close();
+});

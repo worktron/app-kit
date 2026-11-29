@@ -3,6 +3,7 @@
 import { join } from 'path';
 import { appServer, listen } from '../../server/start';
 import { serveBuiltPage } from '../server';
+import { SIGN_IN_RECORD_PREFIX } from '../sign-in/record-names';
 
 const port = Number(process.env.E2E_PORT);
 if (!port) throw new Error('Run the browser tests through scripts/e2e.sh, which gives them their own port.');
@@ -16,8 +17,18 @@ const page = serveBuiltPage(join(import.meta.dir, 'fixture', 'dist'), { publicPa
  */
 const left = new Map<string, { method: string; authorization: string | null }[]>();
 
+/** The sign-in record's lines this server printed, in order, for the test to read back as the log has them. */
+const record: string[] = [];
+
 // The browser tests answer the app's API themselves; a request the log printed here is one that reached the server.
-const app = appServer({ service: 'fixture', print: (line) => console.log(`[fixture] ${line}`) });
+const app = appServer({
+  service: 'fixture',
+  print: (line) => {
+    if (line.startsWith(SIGN_IN_RECORD_PREFIX)) record.push(line);
+    console.log(`[fixture] ${line}`);
+  },
+});
+app.get('/api/test-sign-in-record', (c) => c.json(record));
 app.get('/api/left/:id', (c) => c.json(left.get(c.req.param('id')) ?? []));
 app.all('/api/left/:id', (c) => {
   const id = c.req.param('id');

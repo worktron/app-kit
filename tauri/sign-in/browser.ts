@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ProviderSession, SignInWith } from '../../web/sign-in/provider';
+import { endSignInRecord, recordSignInStep, startSignInRecordFrom, type Step } from '../../web/sign-in/record';
 import { read, session as thisTab, write, type KeyValueStore } from '../../web/storage';
 import { BACK_OVER_HTTPS, BACK_PARAM, DESKTOP_SIGN_IN_BACK_PATH, DESKTOP_SIGN_IN_PATH, LINK_HOST, REFUSED_PARAM } from './names';
 import { HEX_32 } from './fingerprint';
@@ -64,6 +65,8 @@ export function desktopSignInRequest(location: Pick<Location, 'pathname' | 'sear
   const overHttps = query.get(BACK_PARAM) === BACK_OVER_HTTPS && iphone;
   const refused = iphone ? query.get(REFUSED_PARAM) : null;
   const signInWith: SignInWith = query.get(WITH_PARAM) === 'microsoft' ? 'microsoft' : 'google';
+  // Whatever asks first, the gate or the app's own screens: this page records its steps under the window's id.
+  startSignInRecordFrom(nonce, iphone ? 'sheet-page' : 'tab-for-app');
   return { nonce, account: !account ? null : account === 'choose' ? 'choose' : { account }, with: signInWith, overHttps, iphone, refused };
 }
 
@@ -151,7 +154,17 @@ export function useDesktopSignInBrowserPage({
   session,
   scheme,
 }: DesktopSignInBrowserPageOptions): DesktopSignInBrowserPage & { handOver(): void; again(): void } {
-  const [now, setNow] = useState<DesktopSignInBrowserPage>(() => (desktopSignInRequest() ? { state: 'asking' } : { state: 'not-from-app' }));
+  const [now, setNowOnly] = useState<DesktopSignInBrowserPage>(() => (desktopSignInRequest() ? { state: 'asking' } : { state: 'not-from-app' }));
+  // Each state it moves to goes in the sign-in record, once.
+  const recorded = useRef<DesktopSignInBrowserPage['state'] | null>(null);
+  const setNow = useCallback((next: DesktopSignInBrowserPage) => {
+    if (recorded.current !== next.state) {
+      recorded.current = next.state;
+      recordSignInStep(`hand-over-${next.state}` satisfies Step);
+      if (next.state === 'taken') endSignInRecord();
+    }
+    setNowOnly(next);
+  }, []);
   const latest = useRef(session);
   latest.current = session;
   const started = useRef(false);

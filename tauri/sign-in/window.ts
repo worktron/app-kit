@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { TICKET_FAILED, type Outcome, type ProviderSession, type SignInWith } from '../../web/sign-in/provider';
 import { noteTripWith, tripWith } from '../../web/sign-in/remembered';
+import { recordSignInStep, startSignInRecordFrom } from '../../web/sign-in/record';
 import { read, thisWindow, write, type KeyValueStore } from '../../web/storage';
 import { DESKTOP_SIGN_IN_EVENT, DESKTOP_SIGN_IN_LISTENING, DESKTOP_SIGN_IN_PATH, LOG_PREFIX, NONCE_PARAM, TICKET_PARAM } from './names';
 import { fingerprint, HEX_32, randomHex } from './fingerprint';
@@ -58,6 +59,9 @@ export function desktopSignInAddress(account: DesktopSignInAccount, signInWith: 
   if (account) query.set('account', account === 'choose' ? 'choose' : account.account);
   if (signInWith === 'microsoft') query.set(WITH_PARAM, 'microsoft');
   noteTripWith(signInWith, store);
+  // The browser tab works out the same id from the nonce in its address, so the record holds both under one.
+  startSignInRecordFrom(fingerprint(secret));
+  recordSignInStep('asked-browser');
   return `${window.location.origin}${DESKTOP_SIGN_IN_PATH}?${query}`;
 }
 
@@ -107,6 +111,9 @@ let take: ((link: DesktopSignInLink) => void) | null = null;
 let listening = false;
 
 function arrived(link: DesktopSignInLink) {
+  // Under the id of the nonce the link carries, which a window that asked keeps already.
+  if (HEX_32.test(link.nonce)) startSignInRecordFrom(link.nonce);
+  recordSignInStep('link-arrived');
   if (take) take(link);
   else held = link;
 }
@@ -174,9 +181,11 @@ export function useDesktopSignInWindow(session: Pick<ProviderSession, 'loaded' |
     const listener = (link: DesktopSignInLink) => {
       if (latest.current.person || taking.current) return;
       taking.current = true;
+      recordSignInStep('window-signing-in');
       setNow({ state: 'signing-in' });
       void takeDesktopSignIn(latest.current, link).then((outcome) => {
         taking.current = false;
+        recordSignInStep(outcome.ok ? 'window-signed-in' : 'window-refused');
         setNow(outcome.ok ? { state: 'signed-in' } : { state: 'failed', message: outcome.message });
       });
     };

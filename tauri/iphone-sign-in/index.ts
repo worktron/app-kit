@@ -11,6 +11,7 @@ import type { GoogleAccount } from '../../web/sign-in/SignInGate';
 import type { IphoneSignIn } from '../../web/sign-in/iphone-sign-in';
 import type { SignInWith } from '../../web/sign-in/provider';
 import { isIphoneApp } from '../../web/installed-app';
+import { recordSignInStep } from '../../web/sign-in/record';
 import {
   desktopSignInAddress,
   desktopSignInArrived,
@@ -89,20 +90,24 @@ export async function signInInSheet(address: string, options: SheetSignInOptions
   const back = page?.protocol === 'https:' ? { origin: page.origin, path: DESKTOP_SIGN_IN_BACK_PATH } : null;
   const payload = { url: address, callbackScheme: options.scheme, ...(page && back && { callbackHost: page.hostname, callbackPath: back.path }) };
   let answer: unknown;
+  recordSignInStep('sheet-opened');
   try {
     answer = await invoke(`plugin:${PLUGIN}|${COMMANDS.authenticate}`, { payload });
   } catch (err) {
     // Cancel in the sheet lands here too.
     console.log(`${LOG_PREFIX} sheet closed without signing in`, err);
+    recordSignInStep('sheet-closed');
     return false;
   }
   const returned = (answer as Record<string, unknown> | null)?.[ANSWER_KEY];
   const link = typeof returned === 'string' ? sheetSignInLink(returned, options.scheme, back) : null;
   if (!link) {
     console.warn(`${LOG_PREFIX} sheet returned a link that is not this app's sign-in: nothing handed over`);
+    recordSignInStep('sheet-closed');
     return false;
   }
   console.log(`${LOG_PREFIX} sheet returned a sign-in link: handed to the window`);
+  recordSignInStep('sheet-returned');
   desktopSignInArrived(link);
   return true;
 }

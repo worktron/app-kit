@@ -1,6 +1,11 @@
 import { Hono, type MiddlewareHandler } from 'hono';
 import { cors } from 'hono/cors';
 import { HTTPException } from 'hono/http-exception';
+import { signInRecordRoute } from './sign-in-record';
+import { SIGN_IN_RECORD_PATH } from '../../web/sign-in/record-names';
+
+export { SIGN_IN_RECORD_PATH };
+export { signInRecordRoute, signInRecordLine, RECORD_STEPS_PER_SIGN_IN, RECORD_LINES_PER_MINUTE, RECORD_BODY_BYTES } from './sign-in-record';
 
 /** Where a line goes: console.log unless a test or an app wants it elsewhere. */
 export type Print = (line: string) => void;
@@ -76,7 +81,8 @@ export interface AppServerOptions {
 }
 
 /**
- * The Hono app every server starts from: the request log; the refusal of writes other websites send (otherSiteRefusal),
+ * The Hono app every server starts from: the request log; the sign-in record (`POST SIGN_IN_RECORD_PATH`,
+ * signInRecordRoute), answered before the app's own sign-in check; the refusal of writes other websites send (otherSiteRefusal),
  * with cross-origin answers for `otherSites` alone; `GET /api/health` answering `{ ok, service, commit }`, the commit
  * being the one Railway built from (null elsewhere), so a check can confirm which code production serves; an error
  * answered as JSON; and a JSON 404 under `/api/`. The app's own routes go on it after, its sign-in check included, so
@@ -89,6 +95,8 @@ export function appServer({ service, print = console.log, otherSites = [] }: App
   if (otherSites.length > 0) app.use(cors({ origin: [...otherSites], credentials: true }));
   app.use(otherSiteCheck(otherSites, print));
   app.get('/api/health', (c) => c.json({ ok: true, service, commit: process.env.RAILWAY_GIT_COMMIT_SHA ?? null }));
+  // Answered before any sign-in check of the app's own, as the health route is: the pages that send it are signed out.
+  app.post(SIGN_IN_RECORD_PATH, signInRecordRoute(print));
   app.onError((error, c) => {
     // An answer a route chose to throw, such as the agent keys' 401 with its own body, goes out as it was made.
     if (error instanceof HTTPException) return error.getResponse();

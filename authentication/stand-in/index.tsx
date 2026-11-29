@@ -56,12 +56,29 @@ export interface StandInOptions {
    * emailed code makes are kept in memory only, so a page load forgets them, as a test's fresh stand-in would.
    */
   accounts?: string[];
+  /**
+   * After a sign-in by ticket, as in a Mac or iPhone app's window, leave the page once and come back to the same
+   * address, as Clerk's renewal of its cookie does in WebKit, with `renewing` true until the page goes. Off by default,
+   * since the stand-in's own cookie is never capped. `leaveForRenewal` is how it leaves: a reload unless a test says.
+   */
+  renewsAfterSignIn?: boolean;
+  leaveForRenewal?: () => void;
 }
 
 /** A sign-in provider with no network, for tests of the kit and of apps built on it. */
-export function standInSignIn({ person = null, loaded = true, store, leaveForGoogle = (path) => window.location.assign(path), accounts }: StandInOptions = {}): StandInSignIn {
+export function standInSignIn({
+  person = null,
+  loaded = true,
+  store,
+  leaveForGoogle = (path) => window.location.assign(path),
+  accounts,
+  renewsAfterSignIn = false,
+  leaveForRenewal = () => window.location.reload(),
+}: StandInOptions = {}): StandInSignIn {
   const stored = store?.getItem(PERSON_KEY);
-  let state = { loaded, person: stored ? (JSON.parse(stored) as SignedInPerson) : stored === '' ? null : person };
+  let state = { loaded, renewing: false, person: stored ? (JSON.parse(stored) as SignedInPerson) : stored === '' ? null : person };
+  // A sign-in by ticket on this page, which a renewal follows when the stand-in is told to make one.
+  let signedInByTicket = false;
   let tokenCount = 0;
   const usedTickets = new Set<string>();
   const known = accounts ? new Set(accounts) : null;
@@ -132,12 +149,18 @@ export function standInSignIn({ person = null, loaded = true, store, leaveForGoo
       if (!ticket.startsWith(TICKET_PREFIX) || usedTickets.has(ticket)) return { ok: false, message: TICKET_FAILED };
       usedTickets.add(ticket);
       const email = ticket.slice(TICKET_PREFIX.length);
+      signedInByTicket = true;
       set({ person: { id: `person-${email}`, email } });
       return ok;
     },
-    // The stand-in's cookie is never capped, so it has nothing to renew.
-    renewing: false,
-    renewAfterSignIn: () => false,
+    // The stand-in's cookie is never capped, so it renews only when told to, as Clerk does in WebKit.
+    renewAfterSignIn: () => {
+      if (!renewsAfterSignIn || !signedInByTicket) return false;
+      signedInByTicket = false;
+      set({ renewing: true });
+      leaveForRenewal();
+      return true;
+    },
     signOut: async () => {
       calls.signOut++;
       set({ person: null });
@@ -146,7 +169,7 @@ export function standInSignIn({ person = null, loaded = true, store, leaveForGoo
 
   function useSession(): ProviderSession {
     const now = useSyncExternalStore(subscribe, () => state);
-    return { ...session, loaded: now.loaded, person: now.person };
+    return { ...session, loaded: now.loaded, person: now.person, renewing: now.renewing };
   }
 
   /**

@@ -1,0 +1,187 @@
+// The page's half of the sign-in record: what the gate, the desktop app's window and the browser page that hands the
+// sign-in over send, when they send it, and under which id. The server's half is sign-in-record-server.test.ts.
+import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { SignInGate, useSignIn } from '../web/sign-in/SignInGate';
+import { SIGN_IN_RECORD_PATH } from '../web/sign-in/record-names';
+import { ensureSignInRecord, recordSignInScreen, recordSignInStep, resetSignInRecord, signInRecordId } from '../web/sign-in/record';
+import { googleCallback } from '../web/sign-in/remembered';
+import { desktopSignInAddress, desktopSignInRequest, listenForDesktopSignIn, resetDesktopSignIn } from '../tauri/sign-in';
+import { DESKTOP_SIGN_IN_EVENT } from '../tauri/sign-in/names';
+import { iphoneSignInForGate } from '../tauri/iphone-sign-in';
+import { standInSignIn, type StandInSignIn } from '../authentication/stand-in';
+import { beacons, sentBeacons } from './dom';
+import { serveDesktopSignIn } from './desktop-sign-in-server';
+
+const realFetch = globalThis.fetch;
+const realBeacon = navigator.sendBeacon;
+const RECORD_KEY = 'app-kit.signInRecord';
+
+/** happy-dom moves to whatever address the page sets; each test starts back on the site. */
+const goTo = (address: string) => (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL(`http://localhost:5173${address}`);
+
+beforeEach(() => {
+  localStorage.clear();
+  sessionStorage.clear();
+  goTo('/');
+  beacons.length = 0;
+  resetSignInRecord();
+  resetDesktopSignIn();
+});
+
+afterEach(() => {
+  cleanup();
+  globalThis.fetch = realFetch;
+  navigator.sendBeacon = realBeacon;
+});
+
+/** A page load: what the page held in memory goes, what the window keeps stays. */
+function newPage(address: string) {
+  cleanup();
+  resetSignInRecord();
+  resetDesktopSignIn();
+  goTo(address);
+}
+
+/** Each step the page sent, with the id it went under, in the order sent. */
+async function sent() {
+  const record = (await sentBeacons()).filter((beacon) => beacon.url === SIGN_IN_RECORD_PATH);
+  return record.flatMap((beacon) => {
+    const body = JSON.parse(beacon.body) as { id: string; zone: number; steps: { surface: string; step: string; line?: string; at: number; n: number }[] };
+    return body.steps.map((step) => ({ id: body.id, ...step }));
+  });
+}
+const steps = async () => (await sent()).map((step) => (step.line ? `${step.step} ${step.line}` : step.step));
+
+function SignInScreen() {
+  const signIn = useSignIn();
+  return (
+    <main>
+      <h1>Sign in</h1>
+      <button onClick={() => void signIn.google('choose')}>Continue with Google</button>
+    </main>
+  );
+}
+
+/** The gate, given the window's sign-in when `inWindow`, as a Mac or iPhone app's gate is, with its line under the name. */
+function draw(provider: StandInSignIn, { inWindow = false, waitForFirstDraw = false } = {}) {
+  const shared = { provider, placeholder: <div role="progressbar" />, signedOut: <SignInScreen />, waitForFirstDraw };
+  return render(
+    inWindow ? (
+      <SignInGate {...shared} iphoneSignIn={iphoneSignInForGate({ scheme: 'example-app' })} placeholderWithLine={(line: string) => <p role="status">{line}</p>}>
+        <h1>The app</h1>
+      </SignInGate>
+    ) : (
+      <SignInGate {...shared}>
+        <h1>The app</h1>
+      </SignInGate>
+    ),
+  );
+}
+
+test('the window and the browser tab it opened send under one id worked out from the nonce, which the record never carries', async () => {
+  const address = desktopSignInAddress(null);
+  const nonce = new URL(address).searchParams.get('nonce')!;
+  newPage(new URL(address).pathname + new URL(address).search);
+  sessionStorage.clear();
+  expect(desktopSignInRequest()).not.toBeNull();
+  recordSignInStep('hand-over-ready');
+  const record = await sent();
+  expect(record.map(({ surface, step }) => `${surface} ${step}`)).toEqual(['browser asked-browser', 'tab-for-app hand-over-ready']);
+  expect(new Set(record.map((step) => step.id))).toEqual(new Set([signInRecordId(nonce)]));
+  expect(signInRecordId(nonce)).toMatch(/^[0-9a-f]{12}$/);
+  for (const beacon of await sentBeacons()) expect(beacon.body).not.toContain(nonce);
+});
+
+test('a signed-out page holds what it showed until a sign-in is pressed, then sends it, and the page Google returns to carries on under the same id until the app shows', async () => {
+  const provider = standInSignIn({ store: sessionStorage, leaveForGoogle: () => {} });
+  draw(provider);
+  expect(screen.getByRole('heading').textContent).toBe('Sign in');
+  expect(await steps()).toEqual([]);
+  await act(async () => screen.getByRole('button', { name: 'Continue with Google' }).click());
+  expect(await steps()).toEqual(['sign-in', 'went-to-google']);
+  const id = (await sent())[0]!.id;
+
+  // Google's return: a page load in the same tab.
+  beacons.length = 0;
+  newPage(googleCallback('/sso-callback', '/'));
+  draw(standInSignIn({ store: sessionStorage }));
+  await waitFor(() => expect(screen.getByRole('heading').textContent).toBe('The app'));
+  expect(await steps()).toEqual(['placeholder', 'signed-in', 'app']);
+  expect(new Set((await sent()).map((step) => step.id))).toEqual(new Set([id]));
+  // The sign-in is over: what this page shows next is held, not sent.
+  expect(sessionStorage.getItem(RECORD_KEY)).toBeNull();
+  recordSignInStep('signed-out');
+  expect(await steps()).toEqual(['placeholder', 'signed-in', 'app']);
+});
+
+test('a page that loads already signed in sends nothing', async () => {
+  draw(standInSignIn({ person: { id: 'p1', email: 'ana@example.com' } }));
+  expect(screen.getByRole('heading').textContent).toBe('The app');
+  expect(await steps()).toEqual([]);
+});
+
+test('each screen is sent once: drawing it again sends nothing more', async () => {
+  ensureSignInRecord();
+  const provider = standInSignIn();
+  const { rerender } = draw(provider);
+  rerender(
+    <SignInGate provider={provider} placeholder={<div role="progressbar" />} signedOut={<SignInScreen />}>
+      <h1>The app</h1>
+    </SignInGate>,
+  );
+  expect(await steps()).toEqual(['sign-in']);
+});
+
+test('a send that throws leaves the sign-in to go on', async () => {
+  navigator.sendBeacon = () => {
+    throw new TypeError('Failed to execute sendBeacon');
+  };
+  const provider = standInSignIn({ leaveForGoogle: () => {} });
+  draw(provider);
+  await act(async () => screen.getByRole('button', { name: 'Continue with Google' }).click());
+  expect(provider.calls.google).toHaveLength(1);
+});
+
+test("the window records the browser's hand-back and the provider's renewal, and its record ends only on the page load after, once the app shows", async () => {
+  listenForDesktopSignIn();
+  const { codeFor } = serveDesktopSignIn(() => 'ana@example.com');
+  let left = 0;
+  const provider = standInSignIn({ store: sessionStorage, renewsAfterSignIn: true, leaveForRenewal: () => void left++ });
+  draw(provider, { inWindow: true, waitForFirstDraw: true });
+  const nonce = new URL(desktopSignInAddress(null)).searchParams.get('nonce')!;
+  const code = await codeFor(nonce);
+  await act(async () => void window.dispatchEvent(new CustomEvent(DESKTOP_SIGN_IN_EVENT, { detail: { ticket: code, nonce } })));
+  await waitFor(() => expect(left).toBe(1));
+  await waitFor(async () => expect(await steps()).toContain('renewing'));
+  expect(await steps()).toEqual([
+    'sign-in',
+    'asked-browser',
+    'link-arrived',
+    'window-signing-in',
+    'placeholder-with-line signing-in-with-google',
+    'signed-in',
+    // Clerk's renewal starts as the sign-in lands, before the server has answered that the window took the code.
+    'renewing',
+    'window-signed-in',
+  ]);
+  expect(sessionStorage.getItem(RECORD_KEY)).toBe(signInRecordId(nonce));
+
+  // Back from the renewal: the same tab, signed in.
+  beacons.length = 0;
+  newPage('/');
+  draw(standInSignIn({ store: sessionStorage }));
+  await waitFor(async () => expect(await steps()).toEqual(['app']));
+  expect(new Set((await sent()).map((step) => step.id))).toEqual(new Set([signInRecordId(nonce)]));
+  expect(sessionStorage.getItem(RECORD_KEY)).toBeNull();
+});
+
+test("an app's own screen goes in the record by its name, and a name in any other shape is dropped, saying so", async () => {
+  ensureSignInRecord();
+  const warn = spyOn(console, 'warn').mockImplementation(() => {});
+  recordSignInScreen('finish-in-browser');
+  recordSignInScreen('Finish signing in as ana@example.com');
+  expect(await steps()).toEqual(['app:finish-in-browser']);
+  expect(warn).toHaveBeenCalledTimes(1);
+  warn.mockRestore();
+});
