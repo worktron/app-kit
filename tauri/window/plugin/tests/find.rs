@@ -7,8 +7,9 @@
 // before Find… shows it, so nothing reaches the screen; the test stops, before anything is found, if it is on one. macOS runs a web view only on the main thread, so this test is its own program
 // (harness = false in Cargo.toml).
 //
-// It writes two pictures to look at, the bar on its own and the page with its matches marked, to target/find-bar.png
-// and target/find-page.png in the plugin's folder, and fails unless the page's picture holds the marks' yellow.
+// It writes two pictures to look at, the bar on its own and the page with its matches marked, to find-bar.png and
+// find-page.png in target/find-pictures/<its process id>/ in the plugin's folder, and fails unless the page's picture
+// holds the marks' yellow.
 //
 // Not held here: a key pressed on the keyboard. A window in a process barred from the Dock can never be the key window,
 // so ⌘F, ⌘G and ⇧⌘G are chosen from the menu, whose shortcuts tests/menu.rs reads off the real menu bar.
@@ -226,6 +227,28 @@ mod mac {
         });
     }
 
+    /// WebKit's answer to a search the field has since typed over, as one that arrives late does: it leaves the count
+    /// for the words in the field. The answer goes to the bar's delegate on the main thread and the count is read in
+    /// the same turn, so nothing could come between them.
+    fn stale_answer_leaves_the_count() {
+        let (before, after) = on_main(|mtm| {
+            let field = bar_view(mtm, FIND_FIELD).expect("the find field");
+            let delegate: Option<Retained<AnyObject>> = unsafe { msg_send![&*field, delegate] };
+            let delegate = delegate.unwrap_or_else(|| finish(1, "failed: the find field has no delegate"));
+            let before = count(mtm);
+            let null = std::ptr::null::<AnyObject>();
+            unsafe {
+                let _: () = msg_send![&*delegate, _webView: null, didCountMatches: 0usize, forString: &*NSString::from_str("notic")];
+                let _: () = msg_send![&*delegate, _webView: null, didFailToFindString: &*NSString::from_str("zzzz")];
+            }
+            (before, count(mtm))
+        });
+        if before != after {
+            finish(1, &format!("failed: an answer to earlier words changed the count from {before:?} to {after:?}"));
+        }
+        println!("ok: an answer to words since typed over leaves the count: {after}");
+    }
+
     /// Sends the field a key's command, as its field editor does for Enter (`insertNewline:`) or Escape
     /// (`cancelOperation:`).
     fn press(command: Sel) {
@@ -237,8 +260,12 @@ mod mac {
         });
     }
 
-    fn plugin_folder() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    /// Where this run leaves its two pictures for a person to look at: a folder of its own, so runs at the same time
+    /// never write over each other's.
+    fn pictures_folder() -> PathBuf {
+        let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/find-pictures").join(std::process::id().to_string());
+        std::fs::create_dir_all(&folder).unwrap_or_else(|error| finish(1, &format!("failed: could not make {}: {error}", folder.display())));
+        folder
     }
 
     /// Writes `representation` (an NSBitmapImageRep) as a PNG at `path`.
@@ -255,7 +282,7 @@ mod mac {
 
     /// The bar's own drawing, as AppKit draws it into a picture rather than on screen.
     fn picture_of_bar() {
-        let path = plugin_folder().join("target/find-bar.png");
+        let path = pictures_folder().join("find-bar.png");
         let written = path.clone();
         on_main(move |mtm| {
             let bar = bar_view(mtm, FIND_BAR).expect("the find bar");
@@ -269,7 +296,7 @@ mod mac {
 
     /// WebKit's own picture of the page, with the matches marked, written out and searched for the marks' yellow.
     fn picture_of_page(handle: &AppHandle<Wry>) {
-        let path = plugin_folder().join("target/find-page.png");
+        let path = pictures_folder().join("find-page.png");
         let (sent, answer) = mpsc::channel::<Result<(), String>>();
         let window = handle.get_webview_window(MAIN).expect("the window");
         let path_for_block = path.clone();
@@ -368,6 +395,7 @@ mod mac {
 
             type_words("notice");
             wait_for_count("typing a word with twelve matches, one in a frame and in three cases", "1 of 12");
+            stale_answer_leaves_the_count();
             choose(&["Edit", "Find", "Find Next"]);
             wait_for_count("Find Next", "2 of 12");
             choose(&["Edit", "Find", "Find Previous"]);

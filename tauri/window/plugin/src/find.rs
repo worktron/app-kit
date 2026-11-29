@@ -194,18 +194,18 @@ define_class!(
 
         /// WebKit's answer to a search: how many matches, and which is current.
         #[unsafe(method(_webView:didFindMatches:forString:withMatchIndex:))]
-        fn did_find_matches(&self, _web_view: &AnyObject, matches: usize, _words: &NSString, index: isize) {
-            show_count(&count_text(matches, index), false);
+        fn did_find_matches(&self, _web_view: &AnyObject, matches: usize, words: &NSString, index: isize) {
+            show_count(words, &count_text(matches, index), false);
         }
 
         #[unsafe(method(_webView:didCountMatches:forString:))]
-        fn did_count_matches(&self, _web_view: &AnyObject, matches: usize, _words: &NSString) {
-            show_count(&count_text(matches, -1), matches == 0);
+        fn did_count_matches(&self, _web_view: &AnyObject, matches: usize, words: &NSString) {
+            show_count(words, &count_text(matches, -1), matches == 0);
         }
 
         #[unsafe(method(_webView:didFailToFindString:))]
-        fn did_fail_to_find_string(&self, _web_view: &AnyObject, _words: &NSString) {
-            show_count(&count_text(0, -1), true);
+        fn did_fail_to_find_string(&self, _web_view: &AnyObject, words: &NSString) {
+            show_count(words, &count_text(0, -1), true);
         }
     }
 
@@ -255,6 +255,10 @@ fn act(web_view: Retained<AnyObject>, ask: Ask) {
                 old.panel.removeFromSuperview();
             }
             *bar = build(web_view, mtm);
+            if bar.is_none() {
+                // A warning, which the release's menu check fails on, since Find would do nothing.
+                log::warn!("find: the find bar could not be built over this window's page, so Find does nothing");
+            }
         }
         let Some(bar) = bar.as_ref() else { return false };
         let was_open = !bar.panel.isHidden();
@@ -331,14 +335,24 @@ fn close() {
     log::info!("find: the find bar closed");
 }
 
-fn show_count(text: &str, none: bool) {
+/// Shows WebKit's answer for `words`, unless the field holds other words by now: each change to the field starts a
+/// search, and an answer to an earlier one can arrive after it.
+fn show_count(words: &NSString, text: &str, none: bool) {
     BAR.with(|bar| {
         let bar = bar.borrow();
         let Some(bar) = bar.as_ref() else { return };
+        if !answers_the_field(&words.to_string(), &bar.field.stringValue().to_string()) {
+            return;
+        }
         bar.count.setStringValue(&NSString::from_str(text));
         let color = if none { NSColor::systemRedColor() } else { NSColor::secondaryLabelColor() };
         bar.count.setTextColor(Some(&color));
     });
+}
+
+/// Whether WebKit's answer, for the words it was asked, is about the words the field holds now.
+fn answers_the_field(answered: &str, field: &str) -> bool {
+    answered == field
 }
 
 fn identify(view: &NSView, identifier: &str) {
@@ -444,6 +458,14 @@ fn build(web_view: Retained<AnyObject>, mtm: MainThreadMarker) -> Option<Bar> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_answer_to_earlier_words_never_shows_for_the_words_in_the_field() {
+        assert!(answers_the_field("notice", "notice"));
+        assert!(!answers_the_field("notic", "notice"), "an answer to a search typed over");
+        assert!(!answers_the_field("notice", ""), "an answer that arrives after the field was cleared");
+        assert!(!answers_the_field("Notice", "notice"), "the words exactly as the field held them when asked");
+    }
 
     #[test]
     fn the_count_says_which_match_of_how_many() {
