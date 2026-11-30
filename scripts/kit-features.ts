@@ -616,16 +616,17 @@ function toolbarIconWired(app: Landed, folder: string, manifest: ExtensionManife
 // An app writing its own "how long ago", where the kit's age writes the words every app uses: an interpolated count of
 // minutes or hours before "ago", the units age writes, or a call of dayjs's or moment's fromNow or date-fns'
 // formatDistanceToNow, where it is called, not where it is imported, so one inside a log line is passed over like the
-// rest. Intl.RelativeTimeFormat, built as often for times ahead, and the timeago libraries, which no app here uses, are
-// left out. Seconds alone, which age calls "just now", days and weeks on a scale of the app's own (Friends and Family's
-// "last in touch 3 weeks ago"), and times ahead are not copies of it. A log line, a script of the app's own developer
-// and a test are not what a person reads.
+// rest, or Intl.RelativeTimeFormat's format given a count below zero and a unit, the time before now, since one built
+// for times ahead is not. The timeago libraries, which no app here uses, are left out. Seconds alone, which age calls
+// "just now", days and weeks on a scale of the app's own (Friends and Family's "last in touch 3 weeks ago"), and times
+// ahead are not copies of it. A log line, a script of the app's own developer and a test are not what a person reads.
 // Checkpoint's "Due 9:30 PM yesterday, 3 hours ago" differs on purpose, so the line names where the app's own words are,
 // for its thread to switch those the kit's fit.
 const OWN_AGO = [
   '\\}[[:space:]]*(m|min|mins|minutes?|h|hr|hrs|hours?)[[:space:]]+ago([^[:alnum:]_]|$)',
   '\\.fromNow\\(',
   'formatDistanceToNow(Strict)?\\(',
+  '\\.format\\([[:space:]]*-[^,)]*,[[:space:]]*[\'"](second|minute|hour|day|week|month|year)s?[\'"]',
 ].join('|')
 const LOG_LINE = /console\.|\blog\(|\bprint\(|logger\./
 const AGE_SHIPPED = [...SHIPPED, ':(exclude,glob)**/scripts/**']

@@ -462,6 +462,7 @@ test("an app writing its own how long ago is told where, to use the kit's age; o
   // A relative-time library where it is called, as metamax's dayjs plugin.
   const dayjs = "import relativeTime from 'dayjs/plugin/relativeTime'\ndayjs.extend(relativeTime)\n";
   expect(await verdict(AGE, { 'client/src/Page.tsx': `${dayjs}const shown = dayjs(at).fromNow();\n` })).toEqual(own('client/src/Page.tsx'));
+  expect(await verdict(AGE, { 'src/when.ts': "const words = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });\nif (minutes < 60) return words.format(-minutes, 'minute');\n" })).toEqual(own('src/when.ts'));
   expect(await verdict(AGE, { 'src/Since.tsx': "import { formatDistanceToNow } from 'date-fns';\n<span>{formatDistanceToNow(at, { addSuffix: true })}</span>\n" })).toEqual(own('src/Since.tsx'));
   // Three files named, then how many more.
   const four = Object.fromEntries(['a', 'b', 'c', 'd'].map((name) => [`src/${name}.ts`, minutes]));
