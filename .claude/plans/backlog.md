@@ -1477,3 +1477,16 @@ Done when: a test with the plugin's link decisions holds both reasons, and in a 
 Do not touch: which links stay in the window.
 Needs: nothing.
 Touches: tauri/window/plugin (lib.rs send_out and on_new_window, capability), README's opener setup.
+
+## testflight-external-expiry · warn before an external group's build expires
+Written by: mythic/iphone-to-practices
+
+Goal: an app's outside testers never lose a TestFlight build to expiry without the owner being warned in time.
+
+The TestFlight watcher uploads each new build only to the internal group and renews builds before they expire, but a build in an external tester group is added there by hand, because each add is a new send to outside testers that the app's owner approves. Nothing warns when that build is about to expire, so outside testers' copies stop opening on the expiry date with no notice.
+
+Seen in mythic (Icarus Labs): build 885 is the only build in the external group "Practices" and expires 2027-02-25, while the watcher has already uploaded newer builds to the internal group.
+
+Ask: when the watcher runs, for each external group of a watched app, log a warning (and surface it wherever the watcher's other decisions reach the owner) when the group's newest build expires within 15 days and a newer processed build exists. It must not add the build to the group itself: that stays the owner's yes each time.
+
+Done when: a watcher test with an external group whose newest build expires in 14 days and a newer internal build logs the warning naming the group, the build, its expiry date and the newer build; with 16 days, or no newer build, it logs nothing.
