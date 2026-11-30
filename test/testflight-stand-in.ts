@@ -118,6 +118,8 @@ export async function appStoreConnect(config: {
   groups?: Record<string, string[]>;
   /** The team's other app records, each with its own builds, as two apps of one repository have. */
   apps?: { bundleId: string; appId: string; builds?: StandInBuild[] }[];
+  /** The first app's TestFlight tester groups; one that reaches every build when left out. */
+  testerGroups?: { name: string; everyBuild: boolean }[];
 }) {
   const appId = config.appId ?? '1000000001';
   const bundleResource = 'BUNDLE0001';
@@ -187,6 +189,11 @@ export async function appStoreConnect(config: {
       };
       profiles.push(profile);
       return [201, { data: profileResource(profile) }];
+    }
+    const groupsOf = /^\/v1\/apps\/([^/]+)\/betaGroups$/.exec(url.pathname);
+    if (groupsOf && method === 'GET') {
+      const groups = groupsOf[1] === appId ? (config.testerGroups ?? [{ name: 'Team', everyBuild: true }]) : [];
+      return [200, { data: groups.map((group, at) => ({ type: 'betaGroups', id: `group-${at + 1}`, attributes: { name: group.name, hasAccessToAllBuilds: group.everyBuild } })) }];
     }
     if (url.pathname === '/v1/apps') {
       return [200, { data: apps.filter((app) => app.bundleId === q('filter[bundleId]')).map((app) => ({ type: 'apps', id: app.appId, attributes: { bundleId: app.bundleId } })) }];

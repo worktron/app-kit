@@ -8,6 +8,7 @@
 // It reads what landed (the ref scripts/apps.ts reads) and Apple's copy of a site's association file; it changes nothing.
 
 import { posix } from 'node:path'
+import { ENCRYPTION_KEY, MAC_RELEASE_KEY, shellsOf, TESTFLIGHT_KEY, type Shell } from '../tauri/updates-set-up/needs.ts'
 
 /** An app's files as they landed at one ref. */
 export type Landed = {
@@ -550,6 +551,30 @@ const WINDOWS_UPDATES: Feature = {
   present: async (app) => has(typeof rootAppKit(app)[WINDOWS_RELEASE_KEY] === 'string'),
 }
 
+// A Mac shell releases after each landing, and an iPhone or Apple TV app reaches TestFlight after each landing, only
+// when its files say so (tauri/updates-set-up/needs.ts, which `app-kit updates set-up` and `app-kit updates check` read
+// too): Getter's updater settings with no release line never published, and Lighthouse's iPhone app, in no watcher's
+// list, never went up. This reads the files alone, so "in its files": the releases repository, the key in 1Password and
+// the app's record at Apple are what `app-kit updates check` asks about.
+const shellLacks = (app: Landed, kind: Shell['kind']): Verdict => {
+  const lacking = shellsOf(app).filter((shell) => shell.kind === kind && shell.lacks.length)
+  return lacking.length ? { lacks: lacking.map((shell) => `${shell.folder ? `${shell.folder}/: ` : ''}${shell.lacks.join('; ')}`).join('; ') } : 'has'
+}
+const MAC_UPDATES_SET_UP: Feature = {
+  feature: 'Mac releases set up in its files',
+  readme: 'Releases and updates',
+  names: [MAC_RELEASE_KEY, 'requireSignedVersion', 'updates set-up'],
+  appliesTo: (app) => shellsOf(app).some((shell) => shell.kind === 'mac'),
+  present: async (app) => shellLacks(app, 'mac'),
+}
+const TESTFLIGHT_SET_UP: Feature = {
+  feature: 'TestFlight set up in its files',
+  readme: 'TestFlight',
+  names: [TESTFLIGHT_KEY, ENCRYPTION_KEY, 'updates set-up'],
+  appliesTo: (app) => shellsOf(app).some((shell) => shell.kind === 'iphone'),
+  present: async (app) => shellLacks(app, 'iphone'),
+}
+
 // A Mac app written in Swift on the kit (its Swift imports the menu bar theme or the Mac app package) updates itself from
 // a signed feed of its own: its Swift imports the updates package, and a package.json says where `app-kit mac release`
 // publishes (README's "Updates for a Swift app"). An app with no Swift on the kit's packages, as a Tauri app, is not asked.
@@ -720,6 +745,8 @@ export const FEATURES: Feature[] = [
   HISTORY,
   FIND,
   WINDOWS_UPDATES,
+  MAC_UPDATES_SET_UP,
+  TESTFLIGHT_SET_UP,
   SWIFT_UPDATES,
   TOOLBAR_ICON,
   AGE,

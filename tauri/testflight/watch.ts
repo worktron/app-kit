@@ -1,5 +1,5 @@
 /*
- * `app-kit testflight watch <git url>[#<folder>[=<name>]]...`: one pass over each iPhone app's main, which a background job runs
+ * `app-kit testflight watch [--gh-user <login>] [--owner <account>]... [<git url>[#<folder>[=<name>]]]...`: one pass over each iPhone app's main, which a background job runs
  * every five minutes. When an app's main has moved and the change touches its iPhone app, or the newest TestFlight build
  * is near the day Apple expires it, it builds main's exact commit in a clone of its own and runs the app's own
  * `bun run app-kit testflight upload --token-only` there, so the app's pinned kit decides how it is built. An app whose
@@ -10,12 +10,19 @@
  * `metamax.git#tv=metamax-tv`, and is kept and logged under it; every other app under its repository's name. Every
  * decision is one line in testflight.log, with its reason.
  *
+ * Which apps: those named on the command line, and with `--owner`, each app in that account's own repositories whose
+ * root package.json on main declares `"app-kit": { "testflight": "<folder>" }` ("." for the root), or a list of them,
+ * `["mobile", "tv=metamax-tv"]`, written as the command line writes what follows the `#`; the Mac release watcher's
+ * one GitHub question per account finds them (watch-main.ts), so an app starts uploading by a change in its own
+ * repository and nothing on the Mac is kept by hand. When GitHub cannot be asked, the apps found last are watched.
+ *
  * What has already gone up is read from App Store Connect, never kept here, so an upload by hand is never repeated and
  * never causes a skip. The record kept per app holds only the last main commit judged and the last failure, so a pass
  * on an unmoved main reads no key and writes no line, until the newest build nears its expiry.
  *
  * Files, under $XDG_STATE_HOME/app-kit/testflight (~/.local/state/app-kit/testflight by default):
  *   testflight.log         one line per decision, rotated to testflight.log.1 at 1 MB
+ *   apps.json              the apps found last, and since when asking GitHub fails
  *   <app>/checkout/        the clone it builds in, which nobody works in
  *   <app>/build-<n>.log    the install's, build's and upload's output for build n
  *   <app>/record.json      the main commit last judged, the last failure (commit, step, time), and when to judge an
@@ -38,6 +45,7 @@ import {
   countsAsApp,
   entryName,
   fetchMain,
+  findDeclaredApps,
   minutes,
   passOverApps,
   readRecord,
@@ -133,7 +141,16 @@ export async function commitForNumber(number: number, line: string[], count: (co
 }
 
 export type WatchOptions = {
+  /** Apps watched whether or not they declare themselves, by their git addresses. */
   urls: string[];
+  /** The accounts whose own repositories are searched for apps that declare TestFlight in their root package.json. */
+  owners?: string[];
+  /** The address a found app is cloned from, by its owner/name; SSH's when left out. */
+  cloneUrl?: (nameWithOwner: string) => string;
+  /** The gh account whose token asks GitHub, by its login; whichever account gh has active when left out. */
+  ghUser?: string;
+  /** Waits between asks for gh's token; a timer when left out. */
+  wait?: (ms: number) => Promise<void>;
   run?: Run;
   env?: Env;
   home?: string;
@@ -142,16 +159,46 @@ export type WatchOptions = {
   appStoreConnect?: AppStoreConnectOptions;
 };
 
-/** One pass over every app; gives how many of them had a step fail in it, each failure logged. */
+/** The key a root package.json names its iPhone or Apple TV apps' folders under: `"app-kit": { "testflight": "iphone" }`. */
+export const DECLARATION_KEY = 'testflight';
+
+/**
+ * One pass over every app; gives how many of them had a step fail in it, and one more when GitHub could not be asked,
+ * each failure logged. With `owners`, the apps their repositories declare are watched beside those given by address;
+ * an app given by address and also found, by the name it is kept under, is watched once, as given.
+ */
 export async function watch(options: WatchOptions): Promise<number> {
   const state = stateFolder('testflight', options.env ?? process.env, options.home);
-  return passOverApps({
-    urls: options.urls,
+  const logFile = join(state, 'testflight.log');
+  const now = options.now ?? Date.now;
+  let askingFailed = false;
+  const urls = async (): Promise<string[]> => {
+    if (!options.owners?.length) return options.urls;
+    const found = await findDeclaredApps({
+      owners: options.owners,
+      key: DECLARATION_KEY,
+      what: 'an app for TestFlight',
+      env: watcherChildEnv(options.env ?? process.env),
+      cloneUrl: options.cloneUrl,
+      recordFile: join(state, 'apps.json'),
+      line: (name, message) => appendLog(logFile, `${new Date(now()).toISOString()} ${name}: ${message}`),
+      ghUser: options.ghUser,
+      run: options.run ?? runCommand,
+      now,
+      wait: options.wait,
+    });
+    askingFailed = found.failed;
+    const given = new Set(options.urls.map((url) => entryName(url).toLowerCase()));
+    return [...found.apps.map((app) => app.entry).filter((entry) => !given.has(entryName(entry).toLowerCase())), ...options.urls];
+  };
+  const failures = await passOverApps({
+    urls,
     lockFile: join(state, 'testflight.lock'),
-    logFile: join(state, 'testflight.log'),
-    now: options.now ?? Date.now,
+    logFile,
+    now,
     app: (url) => watchApp(url, state, options),
   });
+  return failures + (askingFailed ? 1 : 0);
 }
 
 function log(state: string, line: string) {

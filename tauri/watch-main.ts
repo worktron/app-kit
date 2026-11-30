@@ -3,13 +3,13 @@
  * watcher (mac-release/watch.ts): one pass over every app under a lock, an app's name and folder from its entry, which
  * files make up the app, a clone of its own that main is fetched into and checked out in with nothing left from another
  * commit's build, the record of the commit judged last and the last failure, the hourly retry, and the build logs, and
- * finding the apps whose root package.json declares themselves under "app-kit" (the Mac release watcher's way so far).
+ * finding the apps whose root package.json declares themselves under "app-kit", with gh asked as the named account.
  * Each watcher decides for itself whether main's head goes up, and how.
  */
 import { appendFileSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { lastLine } from './testflight/key.ts';
-import { STOP_SIGNALS, stopRunning, type Run } from '../command-line/run.ts';
+import { STOP_SIGNALS, stopRunning, type Run, type RunResult } from '../command-line/run.ts';
 import { appendLog, lock } from './state.ts';
 
 export type Env = Record<string, string | undefined>;
@@ -291,20 +291,25 @@ export function minutes(ms: number): string {
 export type DeclaredApp = { entry: string; head: string | null };
 
 /**
- * The entry a root package.json declares for `key` under "app-kit", such as `"app-kit": { "mac-release": "shell" }`:
- * `cloneUrl` alone for the repository's root (`"."`), `cloneUrl#<folder>` otherwise, or null when it declares nothing.
- * The folder is not judged here: a watcher's entry rule (appAddress) refuses one that is not plain, with a line.
+ * The entries a root package.json declares for `key` under "app-kit", such as `"app-kit": { "mac-release": "shell" }`:
+ * `cloneUrl` alone for the repository's root (`"."`), `cloneUrl#<folder>` otherwise, and one entry per item of a list,
+ * which is how a repository with two apps declares them (`"testflight": ["mobile", "tv=metamax-tv"]`, each item as a
+ * watcher's list writes what follows the `#`); none when it declares nothing. Nothing is judged here: a watcher's entry
+ * rule (appAddress) refuses an entry that is not plain, with a line, and its pass refuses two under one name.
  */
-export function declaredEntry(packageJson: string, key: string, cloneUrl: string): string | null {
+export function declaredEntries(packageJson: string, key: string, cloneUrl: string): string[] {
   let declared: unknown;
   try {
     declared = (JSON.parse(packageJson) as { 'app-kit'?: Record<string, unknown> })?.['app-kit']?.[key];
   } catch {
-    return null;
+    return [];
   }
-  if (declared === undefined || declared === null) return null;
-  const folder = typeof declared === 'string' ? declared.replace(/\/+$/, '') : JSON.stringify(declared);
-  return folder === '.' || folder === '' ? cloneUrl : `${cloneUrl}#${folder}`;
+  if (declared === undefined || declared === null) return [];
+  const entry = (item: unknown) => {
+    const folder = typeof item === 'string' ? item.replace(/\/+$/, '').replace(/\/+=/, '=') : JSON.stringify(item);
+    return folder === '.' || folder === '' ? cloneUrl : `${cloneUrl}#${folder}`;
+  };
+  return Array.isArray(declared) ? declared.map(entry) : [entry(declared)];
 }
 
 /** The address a found app is cloned from: SSH, since fetching over https would go through gh's active account. */
@@ -372,11 +377,112 @@ export async function declaredApps(input: {
       if (page.errors?.length || !repositories) return { failed: `GitHub did not list ${owner}'s repositories: ${page.errors?.[0]?.message ?? 'no such account'}` };
       for (const node of repositories.nodes) {
         if (node.owner.login.toLowerCase() !== owner.toLowerCase() || typeof node.object?.text !== 'string') continue;
-        const entry = declaredEntry(node.object.text, input.key, cloneUrl(node.nameWithOwner));
-        if (entry) apps.push({ entry, head: node.ref?.target.oid ?? null });
+        for (const entry of declaredEntries(node.object.text, input.key, cloneUrl(node.nameWithOwner))) apps.push({ entry, head: node.ref?.target.oid ?? null });
       }
       after = repositories.pageInfo.hasNextPage ? repositories.pageInfo.endCursor : null;
     } while (after);
   }
   return apps;
+}
+
+/**
+ * How gh is asked for the named account's token: up to three times, five seconds apart, each held to 30 seconds. gh
+ * gives up on its keychain read after 3 seconds and then says it has no token, which a busy Mac running a watcher at
+ * background priority can take; the read works again moments later.
+ */
+const TOKEN_TRIES = 3;
+const TOKEN_TRY_AGAIN_MS = 5_000;
+const TOKEN_LIMIT_MS = 30_000;
+
+/** How one ask for the token ended, for the line: never the token itself. */
+function tokenTry(result: RunResult, ms: number): string {
+  const took = `${(ms / 1000).toFixed(1)} seconds`;
+  if (result.timedOut) return `stopped after ${took}, at its limit of ${minutes(TOKEN_LIMIT_MS)}`;
+  return result.code === 0 ? `exited 0 with no token after ${took}` : `exited ${result.code} after ${took}`;
+}
+
+/** What asking gh for an account's token needs. */
+export type GhAccount = {
+  /** The gh account whose token asks GitHub and publishes, by its login; whichever account gh has active when left out. */
+  ghUser?: string;
+  run: Run;
+  now: () => number;
+  /** Waits between asks for gh's token; a timer when left out. */
+  wait?: (ms: number) => Promise<void>;
+};
+
+/**
+ * The environment gh runs in: with the token of the account `ghUser` names, rather than whichever account another
+ * session last made active on this Mac, or why there is none. A token given on a later try is said in a line, with how
+ * the tries before it ended.
+ */
+export async function ghEnv(account: GhAccount, env: Env, line: (message: string) => void): Promise<Env | string> {
+  const { ghUser, run, now } = account;
+  if (!ghUser) return { ...env };
+  const wait = account.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const tries: string[] = [];
+  let said = '';
+  for (let tryNumber = 1; tryNumber <= TOKEN_TRIES; tryNumber++) {
+    if (tryNumber > 1) await wait(TOKEN_TRY_AGAIN_MS);
+    const started = now();
+    const token = await run(['gh', 'auth', 'token', '--user', ghUser], { env, timeoutMs: TOKEN_LIMIT_MS });
+    const ms = now() - started;
+    if (token.code === 0 && token.stdout.trim()) {
+      if (tries.length) line(`gh gave the token for ${ghUser} on try ${tryNumber} of ${TOKEN_TRIES}, after ${tries.join(', ')}: ${said}`);
+      return { ...env, GH_TOKEN: token.stdout.trim() };
+    }
+    tries.push(tokenTry(token, ms));
+    said = lastLine(token.out);
+  }
+  return `gh has no token for ${ghUser}: ${said} (asked ${TOKEN_TRIES} times, ${minutes(TOKEN_TRY_AGAIN_MS)} apart: ${tries.join(', ')})`;
+}
+
+/** What a watcher keeps about the apps it finds: the entries found last, and since when asking GitHub fails. */
+type FoundRecord = { apps: string[]; githubFailingSince: string | null };
+
+/**
+ * The apps the owners' repositories declare for `key`, with a line for each app that starts or stops being watched,
+ * `what` naming the declaration in those lines ("a Mac release"). When GitHub cannot be asked, the apps found last,
+ * with their heads unknown so each is fetched as before, and a line when the failing starts and one when it ends.
+ * `recordFile` keeps the apps found last.
+ */
+export async function findDeclaredApps(input: GhAccount & {
+  owners: string[];
+  key: string;
+  what: string;
+  env: Env;
+  cloneUrl?: (nameWithOwner: string) => string;
+  recordFile: string;
+  line: (name: string, message: string) => void;
+}): Promise<{ apps: DeclaredApp[]; failed: boolean }> {
+  const { line, now } = input;
+  let last: FoundRecord = { apps: [], githubFailingSince: null };
+  try {
+    last = { ...last, ...(JSON.parse(readFileSync(input.recordFile, 'utf8')) as Partial<FoundRecord>) };
+  } catch {
+    // none yet: every app found is new
+  }
+  const save = (record: FoundRecord) => writeFileSync(input.recordFile, `${JSON.stringify(record, null, 2)}\n`);
+  const env = await ghEnv(input, input.env, (message) => line('github', message));
+  const found = typeof env === 'string' ? { failed: env } : await declaredApps({ owners: input.owners, key: input.key, run: input.run, env, cloneUrl: input.cloneUrl });
+  const asking = `asking GitHub which apps declare ${input.what}`;
+  if ('failed' in found) {
+    if (!last.githubFailingSince) {
+      line('github', `failed: ${asking}: ${found.failed}; watching the ${last.apps.length} apps found last, with a line when it works`);
+      save({ apps: last.apps, githubFailingSince: new Date(now()).toISOString() });
+    }
+    return { apps: last.apps.map((entry) => ({ entry, head: null })), failed: true };
+  }
+  if (last.githubFailingSince) line('github', `${asking} works again (failing since ${last.githubFailingSince})`);
+  const entries = found.map((app) => app.entry);
+  for (const entry of entries.filter((entry) => !last.apps.includes(entry))) {
+    const address = appAddress(entry);
+    const from = typeof address === 'string' || !address.folder ? "the repository's root" : `${address.folder}/`;
+    line(entryName(entry), `watching: main's package.json declares ${input.what} from ${from}`);
+  }
+  for (const entry of last.apps.filter((entry) => !entries.includes(entry))) {
+    line(entryName(entry), `no longer watching: main's package.json declares no ${input.what.replace(/^an? /, '')}, or the repository is archived or gone`);
+  }
+  save({ apps: entries, githubFailingSince: null });
+  return { apps: found, failed: false };
 }

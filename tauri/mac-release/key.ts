@@ -65,6 +65,19 @@ export function updaterBlock(publicKey: string, repository: string): string {
   return JSON.stringify(block, null, 2);
 }
 
+/**
+ * Makes a key with Tauri's key maker in the app's Tauri folder `cwd` and saves it in 1Password's TestFlight vault as
+ * `item`, held in memory alone; gives its public half, or why nothing was saved. The caller has looked for the item first.
+ */
+export async function saveNewKey(input: { cwd: string; item: string; run: Run; env: Env }): Promise<{ publicKey: string } | string> {
+  const generated = await input.run(['bunx', 'tauri', 'signer', 'generate', '--ci'], { cwd: input.cwd, env: input.env });
+  const keys = generated.code === 0 ? generatedKeys(generated.stdout) : null;
+  if (!keys) return `tauri signer generate made no key: ${lastLine(generated.out)}`;
+  const created = await input.run(['op', 'item', 'create', '--vault', VAULT, '-'], { env: input.env, input: itemTemplate(input.item, keys) });
+  if (created.code !== 0) return `op could not save "${input.item}" in the vault "${VAULT}": ${lastLine(created.out)}`;
+  return { publicKey: keys.publicKey };
+}
+
 export async function makeKey(options: KeyOptions): Promise<0 | 1> {
   const run = options.run ?? runCommand;
   const env = options.env ?? process.env;
@@ -88,12 +101,8 @@ export async function makeKey(options: KeyOptions): Promise<0 | 1> {
     if (!notFound(existing.out)) return fail(`op could not look for "${item}" in the vault "${vault}": ${lastLine(existing.out)}`);
   }
 
-  const generated = await run(['bunx', 'tauri', 'signer', 'generate', '--ci'], { cwd: options.cwd, env });
-  const keys = generated.code === 0 ? generatedKeys(generated.stdout) : null;
-  if (!keys) return fail(`tauri signer generate made no key: ${lastLine(generated.out)}`);
-
-  const created = await run(['op', 'item', 'create', '--vault', VAULT, '-'], { env, input: itemTemplate(item, keys) });
-  if (created.code !== 0) return fail(`op could not save "${item}" in the vault "${VAULT}": ${lastLine(created.out)}`);
+  const keys = await saveNewKey({ cwd: options.cwd, item, run, env });
+  if (typeof keys === 'string') return fail(keys);
 
   print(`Saved "${item}" in 1Password's ${VAULT} vault. Its public key:`);
   print(keys.publicKey);

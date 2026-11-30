@@ -107,8 +107,47 @@ function runner() {
     if (command[0] === '/usr/bin/security') return token ? ok(`${TOKEN}\n`) : exit(44, 'security: The specified item could not be found in the keychain.');
     if (command[0] === 'op') return ok(ITEM_JSON);
     if (line.includes('testflight upload')) return uploadAnswer(command, options);
+    if (line === 'gh auth token --user example-owner') return ok('gho_stand-in-token\n');
+    if (line.startsWith('gh api graphql ')) {
+      expect(options.env?.GH_TOKEN).toBe('gho_stand-in-token');
+      const page = structuredClone(RECORDED_PAGE);
+      page.data.repositoryOwner.repositories.nodes = githubNodes();
+      page.data.repositoryOwner.repositories.pageInfo = { hasNextPage: false, endCursor: null };
+      return ok(JSON.stringify(page));
+    }
     return undefined;
   });
+}
+
+// GitHub's answer to the watcher's question about an account's repositories, as recorded (test/fixtures/github/), with
+// the test's repository in it, its main's head and package.json read from its folder.
+const RECORDED_PAGE = JSON.parse(readFileSync(join(import.meta.dir, 'fixtures/github/repositories-page.json'), 'utf8'));
+const githubNodes = () => [
+  {
+    nameWithOwner: 'example/urge-surfer',
+    owner: { login: 'example' },
+    ref: { target: { oid: head() } },
+    object: { text: readFileSync(join(origin, 'package.json'), 'utf8') },
+  },
+];
+const declares = (testflight: unknown) => `${JSON.stringify({ name: 'urge-surfer', 'app-kit': { testflight } }, null, 2)}\n`;
+/** A pass over the account `example` alone, with no address given unless `urls` are. */
+async function passOverAccount(urls: string[] = []) {
+  const stand = runner();
+  const time = clock;
+  failures = await ours(
+    watch({
+      urls,
+      owners: ['example'],
+      cloneUrl: (nameWithOwner) => `file://${join(place.folder, nameWithOwner.split('/')[1]!)}`,
+      ghUser: 'example-owner',
+      run: stand.run,
+      env: watcherEnv(),
+      now: () => time,
+      appStoreConnect: asc.options,
+    }),
+  );
+  return stand;
 }
 
 const settings = () => ({ kitHasUpload, kitHasNative, token, uploadAnswer });
@@ -821,4 +860,38 @@ test("the commit for a build number is found on main's first-parent line by its 
   expect(await commitForNumber(5, line, count)).toBe('c');
   expect(await commitForNumber(9, line, count)).toBe('e');
   expect(await commitForNumber(3, line, count)).toBeNull();
+});
+
+describe('apps that declare TestFlight in their own repository', () => {
+  test('an app whose root package.json declares TestFlight is found with no address given, logged as watched, and uploaded', async () => {
+    commit(origin, { 'package.json': declares('.'), 'src/app.ts': 'export const changed = true;\n' });
+    const stand = await passOverAccount();
+    expect(logLines()[0]).toBe(`${at(START)} watching: main's package.json declares an app for TestFlight from the repository's root`);
+    expect(logLines().at(-1)).toBe(`${at(START)} uploaded build ${countOf(head())} (${shortOf(head())}), processed`);
+    expect(stand.named('testflight upload')).toHaveLength(1);
+    expect(failures).toBe(0);
+    expect(JSON.parse(readFileSync(join(folder(), 'apps.json'), 'utf8'))).toEqual({ apps: [`file://${origin}`], githubFailingSince: null });
+  });
+
+  test('a list declares two apps of one repository, and an address given beside it keeps its own entry without hiding the other', async () => {
+    commit(origin, { 'package.json': declares(['.', 'tv=urge-surfer-tv']) });
+    // The address this Mac's job gave before the app declared itself: the same app as the found root, by its name.
+    await passOverAccount([`file://${origin}`]);
+    expect(logLines().filter((line) => line.includes('watching'))).toEqual([
+      `${at(START)} watching: main's package.json declares an app for TestFlight from the repository's root`,
+      `${new Date(START).toISOString()} urge-surfer-tv: watching: main's package.json declares an app for TestFlight from tv/`,
+    ]);
+    // The found root is watched once, as given; the second app runs under its own name, and here has no folder yet.
+    expect(logLines().filter((line) => line.includes(' urge-surfer: ') && line.includes('uploading'))).toHaveLength(1);
+    expect(logLines()).toContain(`${new Date(START).toISOString()} urge-surfer-tv: held: build ${countOf(head())} (${shortOf(head())}) has no folder tv; held until main moves`);
+  });
+
+  test('two entries a list declares under one name are refused with a line, the first still watched', async () => {
+    commit(origin, { 'package.json': declares(['.', 'tv']) });
+    await passOverAccount();
+    expect(logLines()).toContain(
+      `${at(START)} failed: file://${origin}#tv is named urge-surfer, as an earlier entry is; a second folder of one repository gives its own name, as <git url>#<folder>=<name>`,
+    );
+    expect(logLines().filter((line) => line.includes('uploaded'))).toHaveLength(1);
+  });
 });

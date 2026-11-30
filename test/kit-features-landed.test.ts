@@ -62,6 +62,7 @@ const FILES: Record<string, { mode: string; text: string | Buffer } | { submodul
   'src-tauri/Cargo.toml': { mode: '100644', text: 'tauri-plugin-app-kit-window = { git = "https://example.com/app-kit" }\n' },
   'src-tauri/src/lib.rs': { mode: '100644', text: RUST },
   'src-tauri/tauri.conf.json': { mode: '100644', text: JSON.stringify({ identifier: 'com.example.app', build: { frontendDist: '../node_modules/app-kit/tauri/window/start' } }) },
+  'src-tauri/gen/apple/project.yml': { mode: '100644', text: 'name: app\n' },
   'src-tauri/gen/apple/app_iOS/app_iOS.entitlements': {
     mode: '100644',
     text: '<plist><dict><key>com.apple.developer.associated-domains</key><array><string>webcredentials:app.example.com</string></array></dict></plist>\n',

@@ -1,0 +1,254 @@
+// `app-kit updates set-up` and `app-kit updates check`, in made-up apps held in real git repositories, against stand-ins
+// for gh, 1Password, the keychain, Tauri's key maker and App Store Connect: what the first run makes, that a second run
+// changes nothing and makes nothing, that a check changes nothing, and that what an app already has (a releases address,
+// a key, a declaration) is never replaced.
+import { afterEach, beforeEach, expect, setDefaultTimeout, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { deflateSync } from 'node:zlib';
+import type { RunResult } from '../command-line/run.ts';
+import { developerIdFingerprints, updatesSetUp } from '../tauri/updates-set-up/index.ts';
+import { appStoreConnect, exit, git, GIT_IDENTITY_ENV, ITEM_JSON, ok, pathWithGitItself, repository, scratch, standInRunner, TOKEN } from './testflight-stand-in.ts';
+
+// Each test runs real git and plutil several times.
+setDefaultTimeout(15_000);
+
+const PUBLIC_KEY = Buffer.from('untrusted comment: minisign public key: demo\nRWQstand-in-public-key-for-the-demo-app-update-key').toString('base64');
+const PRIVATE_KEY = Buffer.from('untrusted comment: rsign encrypted secret key\nRWRstand-in-private-key-for-the-demo-app-update-key').toString('base64');
+const FINGERPRINT = 'A1B2C3D4E5F60718293A4B5C6D7E8F9012345678';
+const SECOND_FINGERPRINT = '0000111122223333444455556666777788889999';
+const ITEM = 'Demo update signing key';
+
+/** A 1x1 PNG with no alpha channel, which the App Store icon check reads as opaque. */
+function opaquePng(): Uint8Array {
+  const chunk = (type: string, data: Buffer) => {
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(data.length);
+    return Buffer.concat([length, Buffer.from(type, 'latin1'), data, Buffer.alloc(4)]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(1, 0);
+  header.writeUInt32BE(1, 4);
+  header[8] = 8;
+  header[9] = 2;
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', header), chunk('IDAT', deflateSync(Buffer.from([0, 255, 255, 255]))), chunk('IEND', Buffer.alloc(0))]);
+}
+
+const ICONS = 'src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset';
+/** A Tauri app on the window plugin's Mac menu with Tauri's iPhone project, as it is before anything is set up. */
+const DEMO = {
+  'package.json': `${JSON.stringify({ name: 'demo', private: true }, null, 2)}\n`,
+  'src-tauri/tauri.conf.json': `${JSON.stringify({ productName: 'Demo', version: '0.1.0', identifier: 'com.example.demo', build: { frontendDist: '../dist' } }, null, 2)}\n`,
+  'src-tauri/src/lib.rs': 'pub fn run() { let menu = AppMenu::new(app); }\n',
+  'src-tauri/gen/apple/project.yml': 'name: demo\n',
+  [`${ICONS}/Contents.json`]: JSON.stringify({ images: [{ idiom: 'ios-marketing', size: '1024x1024', scale: '1x', filename: 'AppIcon-512@2x.png' }] }),
+  [`${ICONS}/AppIcon-512@2x.png`]: opaquePng(),
+};
+
+let place: ReturnType<typeof scratch>;
+let app: string;
+let asc: Awaited<ReturnType<typeof appStoreConnect>>;
+/** What the stand-ins hold: whether the releases repository and the key exist, and the keychain's identities. */
+let world: { releases: Set<string>; item: string | null; identities: string[] };
+let printed: string[];
+
+beforeEach(async () => {
+  place = scratch('updates-set-up-');
+  world = { releases: new Set(), item: null, identities: [FINGERPRINT] };
+  asc = await appStoreConnect({ bundleId: 'com.example.demo' });
+});
+
+afterEach(async () => {
+  await asc.stop();
+  place.done();
+});
+
+function makeApp(files: Record<string, string | Uint8Array> = DEMO) {
+  app = repository(join(place.folder, 'demo'), files);
+  git(app, 'remote', 'add', 'origin', 'git@github.com:example/demo.git');
+  return app;
+}
+
+const notInVault = (vault: string) => exit(1, `[ERROR] 2026/11/30 10:00:00 "${ITEM}" isn't an item in the "${vault}" vault. Specify the item with its UUID, name, or domain.\n`);
+
+function runner() {
+  return standInRunner((command, options): RunResult | undefined => {
+    const line = command.join(' ');
+    const repo = /^gh repo view (\S+) --json visibility,isEmpty$/.exec(line);
+    if (repo) return world.releases.has(repo[1]!) ? ok(JSON.stringify({ visibility: 'PUBLIC', isEmpty: false })) : exit(1, `GraphQL: Could not resolve to a Repository with the name '${repo[1]}'. (repository)\n`);
+    const created = /^gh repo create (\S+) --public --add-readme/.exec(line);
+    if (created) {
+      world.releases.add(created[1]!);
+      return ok(`https://github.com/${created[1]}\n`);
+    }
+    if (line === `op item get ${ITEM} --vault TestFlight --format json`) {
+      return world.item ? ok(JSON.stringify({ title: ITEM, fields: [{ label: 'public key', value: world.item }] })) : notInVault('TestFlight');
+    }
+    if (line === `op item get ${ITEM} --vault Personal --format json`) return notInVault('Personal');
+    if (line === 'bunx tauri signer generate --ci') return ok(`Your keypair was generated successfully\nPrivate: (Keep it secret!)\n${PRIVATE_KEY}\n\nPublic:\n${PUBLIC_KEY}\n`);
+    if (line === 'op item create --vault TestFlight -') {
+      expect(options.input).toContain(PRIVATE_KEY);
+      world.item = PUBLIC_KEY;
+      return ok('created\n');
+    }
+    if (line === 'security find-identity -p codesigning -v') {
+      const listed = world.identities.map((fingerprint, at) => `  ${at + 1}) ${fingerprint} "Developer ID Application: Example Person (TEAM123456)"`);
+      return ok(`${[...listed, `  ${listed.length + 1}) 9999999999999999999999999999999999999999 "Example Code Signing"`].join('\n')}\n     ${listed.length + 1} valid identities found\n`);
+    }
+    if (command[0] === '/usr/bin/security') return ok(`${TOKEN}\n`);
+    if (line === 'op item get App Store Connect API --vault TestFlight --format json') return ok(ITEM_JSON);
+    return undefined;
+  });
+}
+
+const env = () => ({ PATH: pathWithGitItself(process.env.PATH), HOME: place.folder, ...GIT_IDENTITY_ENV });
+
+async function setUp(options: { check?: boolean; identity?: string; cwd?: string } = {}) {
+  const stand = runner();
+  printed = [];
+  const code = await updatesSetUp({ cwd: options.cwd ?? app, check: options.check ?? false, identity: options.identity, run: stand.run, env: env(), print: (line) => printed.push(line), appStoreConnect: asc.options });
+  return { code, stand };
+}
+
+/** Every file of the app's but git's own, with its bytes, to hold that a run changed nothing. */
+function snapshot(): Record<string, string> {
+  const files = git(app, 'ls-files', '--cached', '--others', '--exclude-standard').split('\n').filter(Boolean);
+  return Object.fromEntries(files.map((file) => [file, readFileSync(join(app, file)).toString('base64')]));
+}
+const json = (path: string) => JSON.parse(readFileSync(join(app, path), 'utf8'));
+const creates = (stand: ReturnType<typeof runner>) => [...stand.named('gh repo create'), ...stand.named('op item create'), ...stand.named('signer generate')];
+
+test('the first run sets up the Mac releases and TestFlight, and a second run changes no file and makes nothing', async () => {
+  makeApp();
+  const first = await setUp();
+  expect(printed.filter((line) => line.includes('a person must') || line.includes('failed'))).toEqual([]);
+  expect(first.code).toBe(0);
+  expect(first.stand.named('gh repo create')).toHaveLength(1);
+  expect(first.stand.named('op item create')).toHaveLength(1);
+  const config = json('src-tauri/tauri.conf.json');
+  expect(config.plugins.updater).toEqual({
+    pubkey: PUBLIC_KEY,
+    endpoints: ['https://github.com/example/demo-releases/releases/latest/download/latest.json'],
+    requireSignedVersion: true,
+  });
+  expect(config.bundle.macOS.signingIdentity).toBe(FINGERPRINT);
+  expect(json('package.json')['app-kit']).toEqual({ 'mac-release': '.', testflight: '.' });
+  expect(readFileSync(join(app, 'src-tauri/Info.ios.plist'), 'utf8')).toMatch(/<key>ITSAppUsesNonExemptEncryption<\/key>\s*<false\/>/);
+  // The identity's holder is never written or printed, only its fingerprint.
+  expect(printed.join('\n')).not.toContain('Example Person');
+  expect(printed).toContain(`[updates] made: "app-kit": { "mac-release": "." } in the root package.json: the watcher publishes the first release after the landing that adds it`);
+
+  const before = snapshot();
+  const second = await setUp();
+  expect(second.code).toBe(0);
+  expect(snapshot()).toEqual(before);
+  expect(creates(second.stand)).toEqual([]);
+  expect(printed.filter((line) => !line.startsWith('[updates] already there') && !line.startsWith('[updates] found'))).toEqual([]);
+});
+
+test('a check changes nothing, makes nothing, and exits 3 naming what is missing', async () => {
+  makeApp();
+  const before = snapshot();
+  const { code, stand } = await setUp({ check: true });
+  expect(code).toBe(3);
+  expect(snapshot()).toEqual(before);
+  expect(creates(stand)).toEqual([]);
+  expect(printed).toContain('[updates] missing: the public releases repository example/demo-releases');
+  expect(printed).toContain('[updates] missing: src-tauri/Info.ios.plist saying ITSAppUsesNonExemptEncryption false');
+});
+
+test("an updater that names a releases repository unlike the checkout's keeps it, and no repository is made", async () => {
+  // Mythic's: its repository is mythic, its releases icarus-labs-releases.
+  const endpoint = 'https://github.com/example/icarus-labs-releases/releases/latest/download/latest.json';
+  makeApp({
+    ...DEMO,
+    'src-tauri/tauri.conf.json': `${JSON.stringify({ productName: 'Demo', version: '0.1.0', identifier: 'com.example.demo', plugins: { updater: { pubkey: PUBLIC_KEY, endpoints: [endpoint], requireSignedVersion: true } } }, null, 2)}\n`,
+  });
+  world.releases.add('example/icarus-labs-releases');
+  world.item = PUBLIC_KEY;
+  const { code, stand } = await setUp();
+  expect(code).toBe(0);
+  expect(stand.named('gh repo view').map((call) => call.command[3])).toEqual(['example/icarus-labs-releases']);
+  expect(creates(stand)).toEqual([]);
+  expect(json('src-tauri/tauri.conf.json').plugins.updater.endpoints).toEqual([endpoint]);
+});
+
+test('a config with an update key and no 1Password item by its name stops for a person, and no key is made', async () => {
+  makeApp({
+    ...DEMO,
+    'src-tauri/tauri.conf.json': `${JSON.stringify({ productName: 'Demo', version: '0.1.0', identifier: 'com.example.demo', plugins: { updater: { pubkey: PUBLIC_KEY } } }, null, 2)}\n`,
+  });
+  const configBefore = readFileSync(join(app, 'src-tauri/tauri.conf.json'), 'utf8');
+  const { code, stand } = await setUp();
+  expect(code).toBe(3);
+  expect(stand.named('signer generate')).toEqual([]);
+  expect(stand.named('op item create')).toEqual([]);
+  expect(readFileSync(join(app, 'src-tauri/tauri.conf.json'), 'utf8')).toBe(configBefore);
+  expect(json('package.json')['app-kit']['mac-release']).toBeUndefined();
+  expect(printed.some((line) => line.startsWith('[updates] a person must:') && line.includes(`holds no "${ITEM}"`))).toBe(true);
+});
+
+test("a 1Password key that is not the config's is refused, and nothing in the config is replaced", async () => {
+  makeApp({
+    ...DEMO,
+    'src-tauri/tauri.conf.json': `${JSON.stringify({ productName: 'Demo', version: '0.1.0', identifier: 'com.example.demo', plugins: { updater: { pubkey: 'the-key-installed-copies-trust' } } }, null, 2)}\n`,
+  });
+  world.item = PUBLIC_KEY;
+  const { code } = await setUp();
+  expect(code).toBe(3);
+  expect(json('src-tauri/tauri.conf.json').plugins.updater.pubkey).toBe('the-key-installed-copies-trust');
+  expect(json('package.json')['app-kit']['mac-release']).toBeUndefined();
+});
+
+test('with no one Developer ID in the keychain it asks for --identity, holds back the release line, and takes the identity given', async () => {
+  makeApp();
+  world.identities = [FINGERPRINT, SECOND_FINGERPRINT];
+  const first = await setUp();
+  expect(first.code).toBe(3);
+  expect(printed.some((line) => line.includes('2 Developer ID Application identities') && line.includes('--identity'))).toBe(true);
+  expect(json('package.json')['app-kit']['mac-release']).toBeUndefined();
+  expect(json('src-tauri/tauri.conf.json').bundle?.macOS?.signingIdentity).toBeUndefined();
+  const second = await setUp({ identity: SECOND_FINGERPRINT });
+  expect(second.code).toBe(0);
+  expect(json('src-tauri/tauri.conf.json').bundle.macOS.signingIdentity).toBe(SECOND_FINGERPRINT);
+  expect(json('package.json')['app-kit']['mac-release']).toBe('.');
+});
+
+test('an app with only an iPhone shell gets no Mac steps', async () => {
+  const { 'src-tauri/src/lib.rs': _menu, ...iphoneOnly } = DEMO;
+  makeApp({ ...iphoneOnly, 'src-tauri/src/lib.rs': 'pub fn run() {}\n' });
+  const { code, stand } = await setUp();
+  expect(code).toBe(0);
+  expect(stand.named('gh')).toEqual([]);
+  expect(stand.named('op item get Demo')).toEqual([]);
+  expect(json('package.json')['app-kit']).toEqual({ testflight: '.' });
+});
+
+test('a second iPhone or Apple TV app of one repository is declared under a name of its own', async () => {
+  const { 'src-tauri/src/lib.rs': _menu, ...iphone } = DEMO;
+  const mobile = Object.fromEntries(Object.entries(iphone).filter(([path]) => path !== 'package.json').map(([path, text]) => [`mobile/${path}`, text]));
+  const tv = 'name: Demo TV\ntargets:\n  DemoTV:\n    type: application\n    platform: tvOS\n    settings:\n      base:\n        PRODUCT_BUNDLE_IDENTIFIER: com.example.demo.tv\n';
+  // A Safari test host beside them, never signed, is not an app.
+  const testHost = 'name: Host\ntargets:\n  Host:\n    type: application\n    platform: iOS\n    settings:\n      base:\n        PRODUCT_BUNDLE_IDENTIFIER: com.example.host\n        CODE_SIGNING_ALLOWED: NO\n';
+  makeApp({ 'package.json': DEMO['package.json'], ...mobile, 'mobile/src-tauri/src/lib.rs': 'pub fn run() {}\n', 'tv/project.yml': tv, 'ios/project.yml': testHost });
+  await asc.stop();
+  asc = await appStoreConnect({ bundleId: 'com.example.demo', apps: [{ bundleId: 'com.example.demo.tv', appId: '1000000002' }] });
+  await setUp();
+  expect(json('package.json')['app-kit']).toEqual({ testflight: ['mobile', 'tv=demo-tv'] });
+  expect(printed.find((line) => line.startsWith('[updates] found'))).toBe('[updates] found: an iPhone app in mobile/, a native iPhone or Apple TV app in tv/');
+});
+
+test('an app with no tester group that reaches every build waits on a person', async () => {
+  const { 'src-tauri/src/lib.rs': _menu, ...iphoneOnly } = DEMO;
+  makeApp({ ...iphoneOnly, 'src-tauri/src/lib.rs': 'pub fn run() {}\n' });
+  await asc.stop();
+  asc = await appStoreConnect({ bundleId: 'com.example.demo', testerGroups: [{ name: 'Friends', everyBuild: false }] });
+  const { code } = await setUp();
+  expect(code).toBe(3);
+  expect(printed.some((line) => line.startsWith('[updates] a person must: give com.example.demo a TestFlight tester group'))).toBe(true);
+});
+
+test("the keychain's Developer ID identities are read by fingerprint alone", () => {
+  const listing = `  1) ${FINGERPRINT} "Developer ID Application: Example Person (TEAM123456)"\n  2) ${SECOND_FINGERPRINT} "Example Code Signing"\n     2 valid identities found\n`;
+  expect(developerIdFingerprints(listing)).toEqual([FINGERPRINT]);
+});

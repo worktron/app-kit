@@ -69,7 +69,7 @@ type Settings = Record<string, unknown>;
 type Target = { type?: unknown; platform?: unknown; settings?: unknown; sources?: unknown; info?: { path?: unknown } };
 
 /** A build setting of the target's release configuration, as XcodeGen merges them: configs over base, or a flat map. */
-function setting(settings: unknown, name: string): string | null {
+export function setting(settings: unknown, name: string): string | null {
   if (!settings || typeof settings !== 'object') return null;
   const s = settings as Settings;
   const configs = s.configs && typeof s.configs === 'object' ? (s.configs as Record<string, Settings>) : {};

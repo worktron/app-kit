@@ -107,6 +107,15 @@ export class AppStoreConnect {
     return page.data.find((app) => app.attributes?.bundleId === bundleId)?.id ?? null;
   }
 
+  /**
+   * The app's TestFlight tester groups, each with whether it reaches every build: a processed build reaches nobody
+   * unless such a group exists (README's "TestFlight", once per app).
+   */
+  async testerGroups(appId: string): Promise<{ name: string; everyBuild: boolean }[]> {
+    const page = await this.get(`/v1/apps/${encodeURIComponent(appId)}/betaGroups?limit=200&fields[betaGroups]=name,hasAccessToAllBuilds`);
+    return page.data.map((group) => ({ name: String(group.attributes?.name ?? ''), everyBuild: group.attributes?.hasAccessToAllBuilds === true }));
+  }
+
   /** Every build the app has for `platform`, in the server's order, which is not by number. */
   async builds(appId: string, platform: AppStorePlatform): Promise<Build[]> {
     const builds: Build[] = [];

@@ -7,7 +7,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node
 import { join } from 'node:path';
 import type { RunOptions, RunResult } from '../command-line/run.ts';
 import { builtFrom, countsAsMacApp, decide, watch, type Limits } from '../tauri/mac-release/watch.ts';
-import { declaredEntry, repositoryOf } from '../tauri/watch-main.ts';
+import { declaredEntries, repositoryOf } from '../tauri/watch-main.ts';
 import { tauriConfig, releaseNotFound } from './mac-release-stand-in.ts';
 import { commit, exit, git, GIT_IDENTITY_ENV, ok, pathWithGitItself, repository, scratch, standInRunner } from './testflight-stand-in.ts';
 
@@ -544,15 +544,18 @@ describe('apps that declare a Mac release in their own repository', () => {
     expect(repositoryOf('file:///place/example-app/')).toBe('file:///place/example-app');
   });
 
-  test('a declaration names the root or a folder, and anything else declares nothing', () => {
-    expect(declaredEntry(declares('.'), 'mac-release', 'git@github.com:example/app.git')).toBe('git@github.com:example/app.git');
-    expect(declaredEntry(declares('shell/'), 'mac-release', 'git@github.com:example/app.git')).toBe('git@github.com:example/app.git#shell');
-    expect(declaredEntry('{ "app-kit": { "testflight": "mobile" } }', 'mac-release', 'u')).toBeNull();
-    expect(declaredEntry('{ "name": "x" }', 'mac-release', 'u')).toBeNull();
-    expect(declaredEntry('[1, 2]', 'mac-release', 'u')).toBeNull();
-    expect(declaredEntry('not json', 'mac-release', 'u')).toBeNull();
+  test('a declaration names the root, a folder or a list of them, and anything else declares nothing', () => {
+    expect(declaredEntries(declares('.'), 'mac-release', 'git@github.com:example/app.git')).toEqual(['git@github.com:example/app.git']);
+    expect(declaredEntries(declares('shell/'), 'mac-release', 'git@github.com:example/app.git')).toEqual(['git@github.com:example/app.git#shell']);
+    expect(declaredEntries('{ "app-kit": { "testflight": "mobile" } }', 'mac-release', 'u')).toEqual([]);
+    expect(declaredEntries('{ "name": "x" }', 'mac-release', 'u')).toEqual([]);
+    expect(declaredEntries('[1, 2]', 'mac-release', 'u')).toEqual([]);
+    expect(declaredEntries('not json', 'mac-release', 'u')).toEqual([]);
+    // A repository with two apps lists them, the second named after its folder, as a watcher's list writes them.
+    expect(declaredEntries('{ "app-kit": { "testflight": ["mobile/", "tv/=example-tv"] } }', 'testflight', 'u')).toEqual(['u#mobile', 'u#tv=example-tv']);
     // A value that is no folder is passed on to be refused with a line, never dropped quietly.
-    expect(declaredEntry('{ "app-kit": { "mac-release": true } }', 'mac-release', 'u')).toBe('u#true');
+    expect(declaredEntries('{ "app-kit": { "mac-release": true } }', 'mac-release', 'u')).toEqual(['u#true']);
+    expect(declaredEntries('{ "app-kit": { "testflight": [".", 7] } }', 'testflight', 'u')).toEqual(['u', 'u#7']);
   });
 });
 

@@ -30,11 +30,11 @@
  *   <app>/build-<n>.log    the install's and release's output for main's commit number n
  *   <app>/record.json      the main commit last judged and the last failure (commit, step, time)
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CONFIG, readConfig, releasesRepository } from './app.ts';
 import { lastLine } from '../testflight/key.ts';
-import { runCommand, type Run, type RunResult } from '../../command-line/run.ts';
+import { runCommand, type Run } from '../../command-line/run.ts';
 import { appendLog, stateFolder } from '../state.ts';
 import {
   appAddress,
@@ -44,8 +44,9 @@ import {
   checkOutMain,
   cloneGit,
   countsAsApp,
-  declaredApps,
   fetchMain,
+  findDeclaredApps,
+  ghEnv,
   minutes,
   passOverApps,
   readRecord,
@@ -55,6 +56,7 @@ import {
   type AppKind,
   type Env,
   type Failure,
+  type GhAccount,
   type MainRecord,
 } from '../watch-main.ts';
 
@@ -128,8 +130,8 @@ export type WatchOptions = {
 /** The key a root package.json names a Mac release's folder under: `"app-kit": { "mac-release": "shell" }`. */
 export const DECLARATION_KEY = 'mac-release';
 
-/** What the watcher keeps about the apps it finds: the entries found last, and since when asking GitHub fails. */
-type FoundRecord = { apps: string[]; githubFailingSince: string | null };
+/** How gh is asked as the account the options name. */
+const ghAccount = (options: WatchOptions): GhAccount => ({ ghUser: options.ghUser, run: options.run ?? runCommand, now: options.now ?? Date.now, wait: options.wait });
 
 /** One pass over every app; gives how many of them had a step fail in it, and one more when GitHub could not be asked, each failure logged. */
 export async function watch(options: WatchOptions): Promise<number> {
@@ -141,7 +143,16 @@ export async function watch(options: WatchOptions): Promise<number> {
   let askingFailed = false;
   const urls = async (): Promise<string[]> => {
     if (!options.owners?.length) return options.urls;
-    const found = await findApps(options, join(state, 'apps.json'), (name, message) => appendLog(logFile, `${new Date(now()).toISOString()} ${name}: ${message}`));
+    const found = await findDeclaredApps({
+      owners: options.owners,
+      key: DECLARATION_KEY,
+      what: 'a Mac release',
+      env: watcherChildEnv(options.env ?? process.env),
+      cloneUrl: options.cloneUrl,
+      recordFile: join(state, 'apps.json'),
+      line: (name, message) => appendLog(logFile, `${new Date(now()).toISOString()} ${name}: ${message}`),
+      ...ghAccount(options),
+    });
     askingFailed = found.failed;
     // An app given by its address is watched as given, keeping its clone, and not a second time as found.
     const given = new Set(options.urls.map(appName));
@@ -157,88 +168,6 @@ export async function watch(options: WatchOptions): Promise<number> {
     app: (url) => watchApp(url, state, options, heads.get(url) ?? null),
   });
   return failures + (askingFailed ? 1 : 0);
-}
-
-/**
- * The apps the owners' repositories declare, with a line for each app that starts or stops being watched. When GitHub
- * cannot be asked, the apps found last, with their heads unknown so each is fetched as before, and a line when the
- * failing starts and one when it ends.
- */
-async function findApps(options: WatchOptions, recordFile: string, line: (name: string, message: string) => void): Promise<{ apps: { entry: string; head: string | null }[]; failed: boolean }> {
-  const run = options.run ?? runCommand;
-  const now = options.now ?? Date.now;
-  let last: FoundRecord = { apps: [], githubFailingSince: null };
-  try {
-    last = { ...last, ...(JSON.parse(readFileSync(recordFile, 'utf8')) as Partial<FoundRecord>) };
-  } catch {
-    // none yet: every app found is new
-  }
-  const save = (record: FoundRecord) => writeFileSync(recordFile, `${JSON.stringify(record, null, 2)}\n`);
-  const env = await ghEnv(options, watcherChildEnv(options.env ?? process.env), (message) => line('github', message));
-  const found = typeof env === 'string' ? { failed: env } : await declaredApps({ owners: options.owners!, key: DECLARATION_KEY, run, env, cloneUrl: options.cloneUrl });
-  const asking = 'asking GitHub which apps declare a Mac release';
-  if ('failed' in found) {
-    if (!last.githubFailingSince) {
-      line('github', `failed: ${asking}: ${found.failed}; watching the ${last.apps.length} apps found last, with a line when it works`);
-      save({ apps: last.apps, githubFailingSince: new Date(now()).toISOString() });
-    }
-    return { apps: last.apps.map((entry) => ({ entry, head: null })), failed: true };
-  }
-  if (last.githubFailingSince) line('github', `${asking} works again (failing since ${last.githubFailingSince})`);
-  const entries = found.map((app) => app.entry);
-  for (const entry of entries.filter((entry) => !last.apps.includes(entry))) {
-    const address = appAddress(entry);
-    const from = typeof address === 'string' || !address.folder ? "the repository's root" : `${address.folder}/`;
-    line(appName(entry), `watching: main's package.json declares a Mac release from ${from}`);
-  }
-  for (const entry of last.apps.filter((entry) => !entries.includes(entry))) {
-    line(appName(entry), "no longer watching: main's package.json declares no Mac release, or the repository is archived or gone");
-  }
-  save({ apps: entries, githubFailingSince: null });
-  return { apps: found, failed: false };
-}
-
-/**
- * How gh is asked for the named account's token: up to three times, five seconds apart, each held to 30 seconds. gh
- * gives up on its keychain read after 3 seconds and then says it has no token, which a busy Mac running the watcher at
- * background priority can take; the read works again moments later.
- */
-const TOKEN_TRIES = 3;
-const TOKEN_TRY_AGAIN_MS = 5_000;
-const TOKEN_LIMIT_MS = 30_000;
-
-/** How one ask for the token ended, for the line: never the token itself. */
-function tokenTry(result: RunResult, ms: number): string {
-  const took = `${(ms / 1000).toFixed(1)} seconds`;
-  if (result.timedOut) return `stopped after ${took}, at its limit of ${minutes(TOKEN_LIMIT_MS)}`;
-  return result.code === 0 ? `exited 0 with no token after ${took}` : `exited ${result.code} after ${took}`;
-}
-
-/**
- * The environment gh runs in: with the token of the account `ghUser` names, or why there is none. A token given on a
- * later try is said in a line, with how the tries before it ended.
- */
-async function ghEnv(options: WatchOptions, env: Env, line: (message: string) => void): Promise<Env | string> {
-  const { ghUser } = options;
-  if (!ghUser) return { ...env };
-  const run = options.run ?? runCommand;
-  const now = options.now ?? Date.now;
-  const wait = options.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  const tries: string[] = [];
-  let said = '';
-  for (let tryNumber = 1; tryNumber <= TOKEN_TRIES; tryNumber++) {
-    if (tryNumber > 1) await wait(TOKEN_TRY_AGAIN_MS);
-    const started = now();
-    const token = await run(['gh', 'auth', 'token', '--user', ghUser], { env, timeoutMs: TOKEN_LIMIT_MS });
-    const ms = now() - started;
-    if (token.code === 0 && token.stdout.trim()) {
-      if (tries.length) line(`gh gave the token for ${ghUser} on try ${tryNumber} of ${TOKEN_TRIES}, after ${tries.join(', ')}: ${said}`);
-      return { ...env, GH_TOKEN: token.stdout.trim() };
-    }
-    tries.push(tokenTry(token, ms));
-    said = lastLine(token.out);
-  }
-  return `gh has no token for ${ghUser}: ${said} (asked ${TOKEN_TRIES} times, ${minutes(TOKEN_TRY_AGAIN_MS)} apart: ${tries.join(', ')})`;
 }
 
 /** One app's pass, `knownHead` main's head as GitHub gave it when the app was found; gives true when a step failed. */
@@ -297,7 +226,7 @@ async function watchApp(url: string, state: string, options: WatchOptions, known
 
   // gh's token for the named account, handed to gh here and to the release, so another session's `gh auth switch`
   // never decides which account publishes.
-  const publishing = await ghEnv(options, childEnv, line);
+  const publishing = await ghEnv(ghAccount(options), childEnv, line);
   if (typeof publishing === 'string') return failed('gh', `failed: ${publishing}; ${retry}`);
   const last = await run(['gh', 'release', 'view', '--repo', repository, '--json', 'tagName,body'], { env: publishing, timeoutMs: 60_000 });
   let lastTag: string | null = null;

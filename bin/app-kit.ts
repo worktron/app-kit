@@ -182,16 +182,36 @@ const USAGE = `app-kit <part> <command>
                               and wait until App Store Connect has processed it.
                               --token-only reads the key only through the keychain's
                               1Password token, never the signed-in op
-  testflight watch <git url>[#<folder>[=<name>]]...
+  testflight watch [--gh-user <login>] [--owner <login>]... [<git url>[#<folder>[=<name>]]...]
                               one pass: for each app whose main moved and changed its
                               iPhone app, or whose newest build expires within 15 days,
                               build main's commit in a clone of its own and upload it;
-                              #<folder> names a Tauri project, or an XcodeGen
-                              project.yml, in a subfolder; =<name> names a second
-                              app of one repository, kept and logged under it; one line
-                              per decision in
+                              the apps are those named, and each one in an --owner
+                              account's own repositories whose root package.json
+                              declares "app-kit": { "testflight": "<folder>" }, or a
+                              list of them; gh asks as <login>; #<folder> names a
+                              Tauri project, or an XcodeGen project.yml, in a
+                              subfolder; =<name> names a second app of one
+                              repository, kept and logged under it; one line per
+                              decision in
                               ~/.local/state/app-kit/testflight/testflight.log;
                               exits 1 when a step failed for any app
+  updates set-up [--identity <fingerprint>]
+                              from an app's checkout: set up every Mac and iPhone or
+                              Apple TV shell it holds so each landing reaches installed
+                              copies and TestFlight with nobody running anything: a Mac
+                              app's public releases repository, its update key in
+                              1Password's TestFlight vault, its updater settings and
+                              signing identity, then "app-kit": { "mac-release": … }; an
+                              iPhone app's "app-kit": { "testflight": … } and its
+                              export-compliance answer; checks the App Store icon and
+                              App Store Connect's app record and tester group; never
+                              replaces a key, address or identity the app has; safe to
+                              run again; --identity names the signing identity by its
+                              fingerprint when the keychain holds no one Developer ID;
+                              exits 3 when something waits on a person
+  updates check               the same, asking only: says what is missing and changes
+                              nothing; exits 3 when anything is
   web drive <address> <steps.json> <out folder>
                               drive the app served at <address> in a fresh hidden
                               Chromium from a steps file, for a persona walk-through or a
@@ -206,7 +226,8 @@ const USAGE = `app-kit <part> <command>
 
 Exit codes: 0 done; 1 the command failed; 2 wrong usage; 3 check found worker
 files that differ, or testflight upload's or mac release's app did not compile, or
-play upload needs a person first (a tool, the signing block, a 1Password item);
+play upload needs a person first (a tool, the signing block, a 1Password item),
+or updates set-up or check found something missing or waiting on a person;
 4 status found no host answering.`
 
 
@@ -337,6 +358,26 @@ async function icons([command, ...args]: string[]): Promise<boolean> {
   return true
 }
 
+/**
+ * A watcher's arguments, `[--gh-user <login>] [--owner <login>]... [<git url>...]`, both watchers' way: at least one
+ * account or address. Null for wrong usage.
+ */
+function watchArguments(args: string[]): { urls: string[]; owners: string[]; ghUser?: string } | null {
+  let ghUser: string | undefined
+  const owners: string[] = []
+  let rest = args
+  while (rest[0] === '--gh-user' || rest[0] === '--owner') {
+    const value = rest[1]
+    if (!value || value.startsWith('-')) return null
+    if (rest[0] === '--owner') owners.push(value)
+    else if (ghUser === undefined) ghUser = value
+    else return null
+    rest = rest.slice(2)
+  }
+  if ((owners.length === 0 && rest.length === 0) || rest.some((url) => url.startsWith('-'))) return null
+  return { urls: rest, owners, ghUser }
+}
+
 async function mac([command, ...args]: string[]): Promise<boolean> {
   let code: number
   // A Swift app's folder (release settings in its package.json, no src-tauri) releases and makes its key the Swift way.
@@ -351,21 +392,10 @@ async function mac([command, ...args]: string[]): Promise<boolean> {
   } else if (command === 'release' && !swift && (args.length === 0 || (args.length === 1 && args[0] === '--token-only'))) {
     code = await (await import('../tauri/mac-release/release.ts')).release({ cwd: process.cwd(), tokenOnly: args[0] === '--token-only' })
   } else if (command === 'watch') {
-    let ghUser: string | undefined
-    const owners: string[] = []
-    let rest = args
-    while (rest[0] === '--gh-user' || rest[0] === '--owner') {
-      const value = rest[1]
-      if (!value || value.startsWith('-')) return false
-      if (rest[0] === '--owner') owners.push(value)
-      else if (ghUser === undefined) ghUser = value
-      else return false
-      rest = rest.slice(2)
-    }
-    const urls = rest
-    if ((owners.length === 0 && urls.length === 0) || urls.some((url) => url.startsWith('-'))) return false
+    const watched = watchArguments(args)
+    if (!watched) return false
     // Each failure is a line in the watcher's log; the exit code says a pass had one.
-    code = (await (await import('../tauri/mac-release/watch.ts')).watch({ urls, owners, ghUser })) > 0 ? 1 : 0
+    code = (await (await import('../tauri/mac-release/watch.ts')).watch(watched)) > 0 ? 1 : 0
   }
   else if (command === 'key' && args.length === 1 && !args[0]!.startsWith('-')) code = await (await import('../tauri/mac-release/key.ts')).makeKey({ cwd: process.cwd(), repository: args[0]! })
   else return false
@@ -424,12 +454,20 @@ async function testflight([command, ...args]: string[]): Promise<boolean> {
   if (command === 'upload' && (args.length === 0 || (args.length === 1 && args[0] === '--token-only'))) {
     const code = await (await import('../tauri/testflight/upload.ts')).upload({ cwd: process.cwd(), tokenOnly: args[0] === '--token-only' })
     if (code !== 0) process.exit(code)
-  } else if (command === 'watch' && args.length > 0 && !args.some((url) => url.startsWith('-'))) {
+  } else if (command === 'watch' && watchArguments(args)) {
     // Each failure is a line in the watcher's log; the exit code says a pass had one.
-    if ((await (await import('../tauri/testflight/watch.ts')).watch({ urls: args })) > 0) process.exit(1)
+    if ((await (await import('../tauri/testflight/watch.ts')).watch(watchArguments(args)!)) > 0) process.exit(1)
   } else {
     return false
   }
+  return true
+}
+
+async function updates([command, ...args]: string[]): Promise<boolean> {
+  const identity = args[0] === '--identity' && args.length === 2 && /^[0-9A-Fa-f]{40}$/.test(args[1]!) ? args[1]!.toUpperCase() : undefined
+  if (!((command === 'set-up' && (args.length === 0 || identity)) || (command === 'check' && args.length === 0))) return false
+  const code = await (await import('../tauri/updates-set-up/index.ts')).updatesSetUp({ cwd: process.cwd(), check: command === 'check', identity })
+  if (code !== 0) process.exit(code)
   return true
 }
 
@@ -501,6 +539,7 @@ async function main(args: string[]) {
   if (part === 'mac' && (await mac(rest))) return
   if (part === 'play' && (await play(rest))) return
   if (part === 'testflight' && (await testflight(rest))) return
+  if (part === 'updates' && (await updates(rest))) return
   if (part === 'web' && (await web(rest))) return
   wrongUsage(USAGE)
 }

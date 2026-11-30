@@ -1,0 +1,341 @@
+/*
+ * `app-kit updates set-up` and `app-kit updates check`, from anywhere in an app's checkout: every Mac and iPhone or Apple
+ * TV shell the repository holds (needs.ts), and what each needs so a release or a TestFlight build goes up after each
+ * landing with nobody running anything. `check` asks and changes nothing; `set-up` makes what is missing and is safe to
+ * run again, a second run changing nothing.
+ *
+ * For a Mac shell: the public releases repository its updater asks (made with gh when missing), the key that signs its
+ * updates in 1Password's TestFlight vault (made once, as `app-kit mac key` makes it), the updater's settings and the
+ * signing identity in src-tauri/tauri.conf.json, and last, once the rest is there, the root package.json's
+ * `"app-kit": { "mac-release": "<folder>" }`, which has the watcher publish the first release after the landing that adds
+ * it. For an iPhone or Apple TV app: the root package.json's `"testflight"` line, which the TestFlight watcher finds it
+ * by, the export-compliance answer in src-tauri/Info.ios.plist, the App Store icon's opacity, and at Apple, the app's
+ * record and a tester group that reaches every build, which are checked, never made.
+ *
+ * What an app already has is never replaced: an updater address, a key or an identity is checked, and a disagreement is
+ * a line for a person, since a new key or address would strand every installed copy.
+ *
+ * Every line starts `[updates]`. Exit codes: 0 everything is set up; 3 something waits on a person (`check`: anything
+ * missing); 1 a step failed.
+ */
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { runCommand, type Run } from '../../command-line/run.ts';
+import type { Env } from '../build-env.ts';
+import { keyItem, moveCommand, OLD_VAULT, readNameAndVersion, releasesRepository, VAULT } from '../mac-release/app.ts';
+import { saveNewKey } from '../mac-release/key.ts';
+import { AppStoreConnect, type AppStoreConnectOptions } from '../testflight/app-store-connect.ts';
+import { itemFields, lastLine, notFound, readKey } from '../testflight/key.ts';
+import { nativeProject } from '../testflight/native.ts';
+import { bundleIdentifier } from '../testflight/signing.ts';
+import { appStoreIconProblem } from '../testflight/upload.ts';
+import { repositoryOf } from '../watch-main.ts';
+import { appKitSettings, ENCRYPTION_KEY, IOS_PLIST, MAC_RELEASE_KEY, plainFolder, shellsOf, TESTFLIGHT_KEY, testflightFolders, type AppFiles, type Shell } from './needs.ts';
+
+export type SetUpOptions = {
+  /** A folder inside the app's checkout. */
+  cwd: string;
+  /** Ask and change nothing. */
+  check: boolean;
+  /** The code signing identity's SHA-1 fingerprint for a Mac shell whose config names none. */
+  identity?: string;
+  run?: Run;
+  env?: Env;
+  print?: (line: string) => void;
+  appStoreConnect?: AppStoreConnectOptions;
+};
+
+/** One step's outcome, each a line. */
+type Said = 'made' | 'already there' | 'missing' | 'a person must' | 'failed';
+
+/** The app's files as they are on disk: every file git tracks or would add, and each one's text. */
+function filesOnDisk(root: string, listed: string): AppFiles {
+  return {
+    tracked: listed.split('\0').filter(Boolean),
+    show: (path) => {
+      try {
+        return readFileSync(join(root, path), 'utf8');
+      } catch {
+        return '';
+      }
+    },
+  };
+}
+
+/** A JSON file's object, or null when it is missing or not an object. */
+function readJson(file: string): Record<string, unknown> | null {
+  try {
+    const value: unknown = JSON.parse(readFileSync(file, 'utf8'));
+    return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+const child = (parent: Record<string, unknown>, key: string): Record<string, unknown> => {
+  const value = parent[key];
+  if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>;
+  const made: Record<string, unknown> = {};
+  parent[key] = made;
+  return made;
+};
+
+/** Writes a JSON object as Tauri and bun write theirs, two spaces and a last newline, only when its text changes. */
+function writeJson(file: string, value: Record<string, unknown>): boolean {
+  const text = `${JSON.stringify(value, null, 2)}\n`;
+  if (existsSync(file) && readFileSync(file, 'utf8') === text) return false;
+  writeFileSync(file, text);
+  return true;
+}
+
+/** `owner/name` of a GitHub address, or null for any other. */
+function githubRepository(url: string): string | null {
+  const repository = repositoryOf(url);
+  return repository.startsWith('github.com/') ? repository.slice('github.com/'.length) : null;
+}
+
+/** The fingerprints of the keychain's valid Developer ID Application identities, from `security find-identity -v`. */
+export function developerIdFingerprints(listing: string): string[] {
+  return [...listing.matchAll(/^\s*\d+\)\s+([0-9A-F]{40})\s+"Developer ID Application: [^"]*"/gm)].map((match) => match[1]!);
+}
+
+const IOS_PLIST_TEXT = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>${ENCRYPTION_KEY}</key>
+  <false/>
+</dict>
+</plist>
+`;
+
+export async function updatesSetUp(options: SetUpOptions): Promise<0 | 1 | 3> {
+  const run = options.run ?? runCommand;
+  const env = options.env ?? process.env;
+  const print = options.print ?? ((line: string) => console.log(line));
+  const check = options.check;
+  let waits = false;
+  let failed = false;
+  const say = (said: Said, what: string) => {
+    if (said === 'missing' || said === 'a person must') waits = true;
+    if (said === 'failed') failed = true;
+    print(`[updates] ${said}: ${what}`);
+  };
+  const git = async (args: string[]) => run(['git', ...args], { cwd: options.cwd, env });
+
+  const top = await git(['rev-parse', '--show-toplevel']);
+  if (top.code !== 0) {
+    say('failed', `${options.cwd} is not inside a git checkout: run this from the app's checkout`);
+    return 1;
+  }
+  const root = top.stdout.trim();
+  const list = async () => {
+    const listed = await run(['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd: root, env });
+    return filesOnDisk(root, listed.stdout);
+  };
+  const shells = shellsOf(await list());
+  if (!shells.length) {
+    say('failed', 'no Mac or iPhone shell here: a Mac shell is a src-tauri whose Rust builds the window plugin\'s AppMenu, an iPhone one has src-tauri/gen/apple');
+    return 1;
+  }
+  const where = (shell: Shell) => (shell.folder ? `${shell.folder}/` : "the repository's root");
+  print(`[updates] found: ${shells.map((shell) => `${shell.kind === 'mac' ? 'a Mac app' : shell.native ? 'a native iPhone or Apple TV app' : 'an iPhone app'} in ${where(shell)}`).join(', ')}`);
+  const origin = await git(['remote', 'get-url', 'origin']);
+  const repository = origin.code === 0 ? githubRepository(origin.stdout.trim()) : null;
+  const packageFile = join(root, 'package.json');
+
+  for (const shell of shells.filter((each) => each.kind === 'mac')) await macShell(shell);
+  for (const shell of shells.filter((each) => each.kind === 'iphone')) await iphoneShell(shell);
+  if (failed) return 1;
+  return waits ? 3 : 0;
+
+  async function macShell(shell: Shell) {
+    const folder = join(root, shell.folder);
+    const configFile = join(folder, 'src-tauri/tauri.conf.json');
+    const app = readNameAndVersion(folder);
+    if (typeof app === 'string') return say('failed', app);
+    const config = app.config;
+    const updater = child(child(config, 'plugins'), 'updater');
+    const endpoints = Array.isArray(updater.endpoints) ? updater.endpoints : [];
+    let releases: string | null;
+    if (endpoints.length) {
+      releases = typeof endpoints[0] === 'string' ? releasesRepository(endpoints[0]) : null;
+      if (!releases) return say('a person must', `${where(shell)}'s updater asks ${JSON.stringify(endpoints[0])}, not a GitHub release's latest.json; set plugins.updater.endpoints by hand (README, "Releases and updates"), since an installed copy asks only that address`);
+    } else {
+      if (!repository) return say('a person must', `the checkout's origin is not on GitHub, so there is no account to make ${app.productName}'s releases repository in; add plugins.updater by hand (README, "Releases and updates")`);
+      releases = `${repository.split('/')[0]}/${repository.split('/')[1]}-releases`;
+    }
+
+    // The releases repository, public and not empty, as the release requires.
+    const viewed = await run(['gh', 'repo', 'view', releases, '--json', 'visibility,isEmpty'], { env });
+    if (viewed.code === 0) {
+      const seen = (() => {
+        try {
+          return JSON.parse(viewed.stdout) as { visibility?: string; isEmpty?: boolean };
+        } catch {
+          return {};
+        }
+      })();
+      if (seen.visibility !== 'PUBLIC') say('a person must', `the releases repository ${releases} is not public, and installed copies read it with no sign-in: make it public on GitHub`);
+      else if (seen.isEmpty !== false) say('a person must', `the releases repository ${releases} is empty, and gh cannot publish to an empty repository: add a README to it`);
+      else say('already there', `the public releases repository ${releases}`);
+    } else if (/Could not resolve to a Repository/i.test(viewed.out)) {
+      if (check) say('missing', `the public releases repository ${releases}`);
+      else {
+        const made = await run(['gh', 'repo', 'create', releases, '--public', '--add-readme', '--description', `Releases of ${app.productName}`], { env });
+        if (made.code !== 0) return say('failed', `gh could not make ${releases}: ${lastLine(made.out)}`);
+        say('made', `the public releases repository ${releases}, which holds only built apps`);
+      }
+    } else {
+      return say('failed', `gh could not look at ${releases}: ${lastLine(viewed.out)}`);
+    }
+
+    // The update key: 1Password's item by the app's name, in the TestFlight vault, which the release reads.
+    const item = keyItem(app.productName);
+    let held: { vault: string; publicKey: string } | null = null;
+    for (const vault of [VAULT, OLD_VAULT]) {
+      const got = await run(['op', 'item', 'get', item, '--vault', vault, '--format', 'json'], { env });
+      if (got.code === 0) {
+        const fields = itemFields(got.out, item, ['public key']);
+        if (typeof fields === 'string') return say('failed', fields);
+        held = { vault, publicKey: fields['public key'] ?? '' };
+        break;
+      }
+      if (!notFound(got.out)) return say('failed', `op could not look for "${item}" in the vault "${vault}": ${lastLine(got.out)}`);
+    }
+    const pubkey = typeof updater.pubkey === 'string' ? updater.pubkey.trim() : '';
+    if (held?.vault === OLD_VAULT) return say('a person must', `move "${item}" into the ${VAULT} vault, where the release reads it with nobody there: ${moveCommand(item)}`);
+    if (pubkey && !held) return say('a person must', `${where(shell)}'s config has an update key, and 1Password's ${VAULT} vault holds no "${item}"; find the key that matches it (a renamed item, or an app renamed since), since a new key would strand every installed copy`);
+    if (pubkey && held && held.publicKey !== pubkey) return say('a person must', `the public key of "${item}" in 1Password is not ${where(shell)}'s plugins.updater.pubkey; nothing replaced, since installed copies trust the config's`);
+    let publicKey = pubkey || held?.publicKey || '';
+    if (held) say('already there', `the update key "${item}" in 1Password's ${VAULT} vault`);
+    else if (check) say('missing', `the update key "${item}" in 1Password's ${VAULT} vault`);
+    else {
+      const saved = await saveNewKey({ cwd: folder, item, run, env });
+      if (typeof saved === 'string') return say('failed', saved);
+      publicKey = saved.publicKey;
+      say('made', `the update key "${item}", kept in 1Password's ${VAULT} vault alone`);
+    }
+
+    // The updater's settings and the identity, each written only where the config has none.
+    const wanted: string[] = [];
+    if (!pubkey) {
+      if (publicKey) updater.pubkey = publicKey;
+      wanted.push('plugins.updater.pubkey');
+    }
+    if (!endpoints.length) {
+      updater.endpoints = [`https://github.com/${releases}/releases/latest/download/latest.json`];
+      wanted.push('plugins.updater.endpoints');
+    }
+    if (updater.requireSignedVersion === undefined) {
+      updater.requireSignedVersion = true;
+      wanted.push('plugins.updater.requireSignedVersion');
+    } else if (updater.requireSignedVersion !== true) {
+      say('a person must', `${where(shell)}'s plugins.updater.requireSignedVersion is ${JSON.stringify(updater.requireSignedVersion)}; set it true, so an older signed build cannot pass for a newer one`);
+    }
+    const macOS = child(child(config, 'bundle'), 'macOS');
+    const identity = typeof macOS.signingIdentity === 'string' ? macOS.signingIdentity.trim() : '';
+    if (!identity || identity === '-') {
+      let chosen = options.identity ?? null;
+      if (!chosen) {
+        const listing = await run(['security', 'find-identity', '-p', 'codesigning', '-v'], { env });
+        const found = developerIdFingerprints(listing.out);
+        if (found.length === 1) chosen = found[0]!;
+        else {
+          say(
+            'a person must',
+            `name ${where(shell)}'s code signing identity: the keychain holds ${found.length ? `${found.length} Developer ID Application identities` : 'no Developer ID Application identity'}; run again with --identity <its 40-digit fingerprint>, which security find-identity -p codesigning -v lists`,
+          );
+        }
+      }
+      if (chosen) {
+        macOS.signingIdentity = chosen;
+        wanted.push(`bundle.macOS.signingIdentity (${chosen})`);
+      }
+    }
+    if (!wanted.length) say('already there', `${where(shell)}'s updater settings and signing identity`);
+    else if (check) say('missing', `in ${where(shell)}'s src-tauri/tauri.conf.json: ${wanted.join(', ')}`);
+    else {
+      writeJson(configFile, config);
+      say('made', `in ${where(shell)}'s src-tauri/tauri.conf.json: ${wanted.join(', ')}`);
+    }
+
+    // Last, the line that has the watcher release it, once nothing else is missing.
+    const declared = appKitSettings(await list())[MAC_RELEASE_KEY];
+    const line = `"app-kit": { "${MAC_RELEASE_KEY}": "${shell.folder || '.'}" } in the root package.json`;
+    if (typeof declared === 'string' && plainFolder(declared) === shell.folder) return say('already there', line);
+    if (declared !== undefined) return say('a person must', `the root package.json declares a Mac release from ${JSON.stringify(declared)}, not ${shell.folder || '.'}; a repository releases one Mac app, so choose which by hand`);
+    const before = (shellsOf(await list()).find((each) => each.kind === 'mac' && each.folder === shell.folder)?.lacks.length ?? 0) - 1;
+    if (check || before > 0 || waits) return say('missing', `${line}, which has the watcher publish a release after each landing, once the rest above is in place`);
+    const pkg = readJson(packageFile);
+    if (!pkg) return say('failed', 'the root package.json is missing or not JSON');
+    child(pkg, 'app-kit')[MAC_RELEASE_KEY] = shell.folder || '.';
+    writeJson(packageFile, pkg);
+    say('made', `${line}: the watcher publishes the first release after the landing that adds it`);
+  }
+
+  async function iphoneShell(shell: Shell) {
+    const folder = join(root, shell.folder);
+    // The line the TestFlight watcher finds the app by; a second app of one repository gives its own name.
+    const line = `"app-kit": { "${TESTFLIGHT_KEY}": … "${shell.folder || '.'}" } in the root package.json`;
+    if (testflightFolders(await list()).includes(shell.folder)) say('already there', line);
+    else if (check) say('missing', `${line}, which has the TestFlight watcher upload it after each landing`);
+    else {
+      const pkg = readJson(packageFile);
+      if (!pkg) return say('failed', 'the root package.json is missing or not JSON');
+      const settings = child(pkg, 'app-kit');
+      const declared = settings[TESTFLIGHT_KEY];
+      const own = shell.folder || '.';
+      if (declared === undefined) settings[TESTFLIGHT_KEY] = own;
+      else {
+        const named = `${own}=${(repository?.split('/')[1] ?? 'app').toLowerCase()}-${(shell.folder.split('/').pop() ?? 'app').toLowerCase()}`;
+        settings[TESTFLIGHT_KEY] = [...(Array.isArray(declared) ? declared : [declared]), named];
+      }
+      writeJson(packageFile, pkg);
+      say('made', `${line}: the TestFlight watcher uploads it after the landing that adds it`);
+    }
+
+    let bundleId: string | null;
+    if (shell.native) {
+      const project = nativeProject(folder);
+      if ('error' in project) return say('failed', project.error);
+      bundleId = project.bundleId;
+    } else {
+      // The export-compliance answer App Store Connect otherwise asks of every build.
+      const plist = join(folder, IOS_PLIST);
+      const plistName = `${shell.folder ? `${shell.folder}/` : ''}${IOS_PLIST}`;
+      const answer = existsSync(plist) ? await run(['plutil', '-extract', ENCRYPTION_KEY, 'raw', '-o', '-', plist], { env }) : null;
+      if (answer?.code === 0 && answer.stdout.trim() === 'false') say('already there', `${plistName} saying ${ENCRYPTION_KEY} false`);
+      else if (answer?.code === 0) say('a person must', `${plistName} says ${ENCRYPTION_KEY} ${answer.stdout.trim()}; an app that uses non-exempt encryption answers Apple's export questions by hand`);
+      else if (check) say('missing', `${plistName} saying ${ENCRYPTION_KEY} false`);
+      else {
+        if (!existsSync(plist)) writeFileSync(plist, IOS_PLIST_TEXT);
+        else {
+          const added = await run(['plutil', '-insert', ENCRYPTION_KEY, '-bool', 'false', plist], { env });
+          if (added.code !== 0) return say('failed', `plutil could not add ${ENCRYPTION_KEY} to ${plistName}: ${lastLine(added.out)}`);
+        }
+        say('made', `${plistName} saying ${ENCRYPTION_KEY} false`);
+      }
+      const icon = appStoreIconProblem(folder);
+      if (icon) say('a person must', icon);
+      bundleId = bundleIdentifier(folder);
+      if (!bundleId) return say('failed', `${where(shell)}'s src-tauri/tauri.conf.json names no identifier, the bundle id TestFlight knows the app by`);
+    }
+
+    // Apple's side, which only a person makes: the app's record, and a tester group that reaches every build.
+    const key = await readKey(run, env, { tokenOnly: false });
+    if (!('key' in key)) return say('a person must', `sign in to 1Password (op signin), so App Store Connect can be asked about ${bundleId}: ${'error' in key ? key.error : 'no token'}`);
+    const asc = new AppStoreConnect(key.key, options.appStoreConnect);
+    try {
+      const appId = await asc.appId(bundleId);
+      if (!appId) return say('a person must', `make ${bundleId}'s record in App Store Connect (Apps, +, New App), which Apple's API cannot make`);
+      say('already there', `${bundleId}'s record in App Store Connect`);
+      const groups = await asc.testerGroups(appId);
+      const every = groups.find((group) => group.everyBuild);
+      if (every) say('already there', `the TestFlight group "${every.name}", which reaches every build`);
+      else say('a person must', `give ${bundleId} a TestFlight tester group with access to every build, or a processed build reaches nobody (README, "TestFlight", once per app)`);
+    } catch (error) {
+      say('failed', `asking App Store Connect about ${bundleId}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+}

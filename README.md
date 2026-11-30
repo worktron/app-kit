@@ -1570,7 +1570,16 @@ Once per Mac that releases: a code signing identity in its keychain, the same fo
 
 An app other people download, such as Messages Service, is signed with the team's Developer ID Application certificate instead, and the release notarizes it, since macOS blocks a Developer ID app that is not notarized on any Mac but the one that built it. `signingIdentity` may then be the certificate's SHA-1 fingerprint, the 40 hex digits `security find-identity -p codesigning` lists before its name, so the config never holds the name, which for a Developer ID is a person's: the release looks the name up in that listing, notarizes when it starts with `Developer ID Application`, checks after the build that the app's leaf certificate has that fingerprint, and never prints the name. It notarizes with the team's App Store Connect key, the one the TestFlight upload reads (TestFlight, below), through the TestFlight vault's service account when the keychain holds its token and else the signed-in `op`. Tauri's build notarizes and staples when it is given that key, and Tauri reads it only from a file, so the key is written readable by you alone into a folder of its own named for the release's process, handed to that one build in `APPLE_API_KEY`, `APPLE_API_ISSUER` and `APPLE_API_KEY_PATH`, and removed however the build ends; each release that notarizes also removes such folders of releases no longer running, which a hard kill left. Tauri only warns when it is given no key and ignores a failed staple, so before publishing the release unpacks the archive it is about to upload and requires `xcrun stapler validate` to pass on the app in it and `spctl -a -t exec -vv` to say `source=Notarized Developer ID`.
 
-Once per app:
+Once per app, from anywhere in its checkout, the command that does the four steps below for every Mac shell the repository holds, and for its iPhone apps what TestFlight needs (TestFlight, below):
+
+```sh
+bun run app-kit updates check     # says what is missing, changes nothing
+bun run app-kit updates set-up    # makes what is missing; safe to run again
+```
+
+A Mac shell is a `src-tauri` whose Rust builds the window plugin's Mac menu (`AppMenu::new`, or its pieces), or whose config already names an updater or a signing identity, or that has a `tauri.macos.conf.json`. `set-up` makes the releases repository and the key when they are missing, writes only the updater settings and identity the config lacks, and writes the step 4 line last, once the rest is in place, so the watcher publishes the first release after the landing that adds it. It never replaces what the app has: an updater address is kept, and its repository is the one checked (Mythic's releases repository is not named after Mythic); a config with a public key and no 1Password item by the app's name, or an item whose public key differs, stops with a line for a person, since a new key would strand every installed copy. The identity is the config's, else `--identity <fingerprint>`, else the keychain's one Developer ID Application identity, read by fingerprint so no name is printed or written; with none or several it asks for `--identity`. Every line starts `[updates]` and says `made`, `already there`, `missing` or `a person must`; it exits 0 when everything is set up, 3 when something is missing or waits on a person, and 1 when a step failed. Since it publishes a repository and starts the first release, an app's thread runs `check` by itself and `set-up` on the owner's yes. The apps report names an app whose files lack any of it (Mac releases set up in its files).
+
+By hand, the four steps:
 
 1. The releases repository, public and not empty: `gh repo create <owner>/<app>-releases --public --add-readme`.
 2. The key that signs its updates, from the folder holding `src-tauri`: `bun run app-kit mac key <owner>/<app>-releases`. It makes the key with no password, keeps it in 1Password's TestFlight vault as "<productName> update signing key" (the private key and the public key as two fields), where the release reads it through the TestFlight vault's read-only service account with nobody there (TestFlight, below), and prints the block for `tauri.conf.json`. It never replaces an item that exists in that vault or in Personal, where keys were kept before, since a new key would strand every installed copy; the key is in no program's arguments and no file.
@@ -1594,7 +1603,7 @@ Once per app:
    "app-kit": { "mac-release": "shell" }
    ```
 
-   It is the one place that says the app releases on every landing, so it goes in once the first release by hand has published, never while the app is being set up: the watcher releases an app whose releases repository has none yet.
+   It is the one place that says the app releases on every landing, so it goes in last, once steps 1 to 3 are in place: the watcher publishes the first release after the landing that adds it, since the releases repository has none yet. `updates set-up` writes it only then.
 
 Each release, from the folder holding `src-tauri`, at landed code:
 
@@ -2327,7 +2336,20 @@ CFBundleShortVersionString: $(MARKETING_VERSION)
 
 It refuses an App Store icon with a pixel that is not fully opaque: for an Apple TV app, the back layer of the 1280x768 image stack in the brand assets the target's `ASSETCATALOG_COMPILER_APPICON_NAME` names (the front layers may be see-through), and for an iPhone app the 1024 entry of its app icon set. An icon drawn by a script is drawn before the check by XcodeGen's `options.preGenCommand`. It then signs by hand: it makes a keychain of its own in a temporary folder holding the team's distribution certificate from 1Password, puts it first on the keychain list beside yours, and uses the app's App Store profile for its platform (`TVOS_APP_STORE` for an Apple TV app), made in App Store Connect when there is none, writing the signing into the app target's settings in the generated project. It archives with `xcodebuild archive` and the build number as `CURRENT_PROJECT_VERSION`, exports with `xcodebuild -exportArchive`, checks the `.ipa` as the Tauri path does and that it carries the app's bundle id, and uploads it with `altool --type appletvos` for an Apple TV app. However it ends, stopped by a signal too, it deletes the keychain and puts the list back, and deletes the temporary folder with the archive and the apps in it, forgotten by macOS. An iPhone app built this way is held by the kit's tests alone so far.
 
-The watcher, one pass, for each app's git address:
+The watcher, one pass over every app the accounts after `--owner` declare, with gh asking as the account named after `--gh-user`, as the Mac release watcher asks (Releasing after each landing, above):
+
+```sh
+bun bin/app-kit.ts testflight watch --gh-user <login> --owner worktron --owner <another account>
+```
+
+An app is one of them when its repository's root `package.json` on main declares it, the folder holding its Tauri project or its native `project.yml`, `"."` for the root, or a list of them, a second app of one repository with a name of its own after `=` (below):
+
+```json
+"app-kit": { "testflight": "." }
+"app-kit": { "testflight": ["mobile", "tv=metamax-tv"] }
+```
+
+`app-kit updates set-up` writes it. GitHub is asked as the Mac release watcher asks it, once per account per pass; an app found for the first time, or no longer found, is a line, the apps found are kept in `apps.json` beside the log, and when GitHub cannot be asked the apps found last are watched as before and the pass exits 1. A found app is cloned over SSH. Git addresses after the accounts are watched whether or not they declare, and an app both given and found, by its name, is watched once:
 
 ```sh
 bun bin/app-kit.ts testflight watch https://github.com/worktron/argon-watcher.git https://github.com/worktron/timescale.git
@@ -2373,7 +2395,7 @@ Once per Apple team, by its Account Holder:
 2. The distribution certificate, below.
 3. Rust's release tools: `rustup component add llvm-tools` and `rustup target add aarch64-apple-ios`. Without llvm-tools, Xcode 27's release build hides the Swift entry points of Tauri and its plugins and the link fails; a release build made before installing it needs `src-tauri/target/aarch64-apple-ios/release` removed.
 
-Once per app:
+Once per app, `bun run app-kit updates check` from anywhere in its checkout says which of these it lacks, and `updates set-up` writes the watcher's line (above) and step 2's plist, and checks the rest: the app record and a tester group that reaches every build at App Store Connect, and the App Store icon's opacity.
 
 1. The app record: App Store Connect, Apps, +, New App. The API cannot make one, and altool fails with "Unable to find Apple ID for Bundle ID" until it exists.
 2. `src-tauri/Info.ios.plist` saying `ITSAppUsesNonExemptEncryption` false, or App Store Connect asks the export question of every build; and `CFBundleIconName` `AppIcon` when `Info.plist` names a Mac icon.

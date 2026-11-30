@@ -547,3 +547,37 @@ test("an app that draws with React Flow takes the kit's Trackpad or Mouse switch
   // React Flow only in a test is not a drawing the app ships.
   expect(await verdict(FLOW, { 'client/src/graph.test.tsx': "import { ReactFlow } from '@xyflow/react';\n" })).toBe('not asked');
 });
+
+test("a Mac shell's files carry its updater, identity and release line, and an iPhone app's its TestFlight line and export answer", async () => {
+  const MAC = 'Mac releases set up in its files'
+  const IPHONE = 'TestFlight set up in its files'
+  const updater = { pubkey: 'RWQkey', endpoints: ['https://github.com/example/demo-releases/releases/latest/download/latest.json'], requireSignedVersion: true }
+  const conf = (extra: Record<string, unknown> = {}) => JSON.stringify({ productName: 'Demo', identifier: 'com.example.demo', ...extra })
+  const set = { plugins: { updater }, bundle: { macOS: { signingIdentity: 'A1B2C3D4E5F60718293A4B5C6D7E8F9012345678' } } }
+  const menu = { 'src-tauri/src/lib.rs': 'fn run() { AppMenu::new(app); }\n' }
+  const root = (appKit: Record<string, unknown>) => ({ 'package.json': JSON.stringify({ name: 'demo', 'app-kit': appKit }) })
+  const plist = { 'src-tauri/Info.ios.plist': '<plist><dict><key>ITSAppUsesNonExemptEncryption</key>\n<false/></dict></plist>\n' }
+  const phone = { 'src-tauri/gen/apple/project.yml': 'name: demo\n' }
+  // Getter's: everything but the line that has the watcher release it.
+  expect(await verdict(MAC, { ...menu, 'src-tauri/tauri.conf.json': conf(set), ...root({}) })).toEqual({
+    lacks: '"app-kit": { "mac-release": "." } in the root package.json, which has the watcher release it after each landing',
+  })
+  expect(await verdict(MAC, { ...menu, 'src-tauri/tauri.conf.json': conf(set), ...root({ 'mac-release': '.' }) })).toBe('has')
+  // In a folder, with an updater that is not a GitHub release's and no identity.
+  const partial = await verdict(MAC, { 'desktop/src-tauri/tauri.conf.json': conf({ plugins: { updater: { pubkey: 'RWQkey', endpoints: ['https://example.com/latest.json'] } } }), ...root({ 'mac-release': 'desktop/' }) })
+  expect(partial).toEqual({ lacks: expect.stringMatching(/^desktop\/: a GitHub releases repository's latest\.json .*; plugins\.updater\.requireSignedVersion; a code signing identity/) })
+  // A Tauri app with no Mac menu, updater or Mac config is no Mac shell; a dependency's is not the app's.
+  expect(await verdict(MAC, { 'src-tauri/tauri.conf.json': conf(), 'node_modules/x/src-tauri/tauri.conf.json': conf(set), 'node_modules/x/src-tauri/src/lib.rs': 'AppMenu::new(app)' })).toBe('not asked')
+  // Lighthouse's: an iPhone project in no watcher's list and with no export answer.
+  expect(await verdict(IPHONE, { 'src-tauri/tauri.conf.json': conf(), ...phone, ...root({}) })).toEqual({
+    lacks: expect.stringMatching(/^"app-kit": \{ "testflight": "\." \} .*; src-tauri\/Info\.ios\.plist saying ITSAppUsesNonExemptEncryption false/),
+  })
+  expect(await verdict(IPHONE, { 'src-tauri/tauri.conf.json': conf(), ...phone, ...plist, ...root({ testflight: '.' }) })).toBe('has')
+  // Two apps of one repository, the second native and named; an unsigned Safari test host beside them is not asked.
+  const tv = 'name: TV\ntargets:\n  TV:\n    type: application\n    platform: tvOS\n'
+  const host = 'name: Host\ntargets:\n  Host:\n    type: application\n    platform: iOS\n    settings:\n      base:\n        CODE_SIGNING_ALLOWED: NO\n'
+  const two = { 'mobile/src-tauri/tauri.conf.json': conf(), 'mobile/src-tauri/gen/apple/project.yml': 'name: m\n', 'mobile/src-tauri/Info.ios.plist': plist['src-tauri/Info.ios.plist'], 'tv/project.yml': tv }
+  expect(await verdict(IPHONE, { ...two, ...root({ testflight: ['mobile/', 'tv=demo-tv'] }) })).toBe('has')
+  expect(await verdict(IPHONE, { ...two, ...root({ testflight: 'mobile' }) })).toEqual({ lacks: 'tv/: "app-kit": { "testflight": "tv" } in the root package.json, which has the watcher upload it after each landing' })
+  expect(await verdict(IPHONE, { 'ios/project.yml': host })).toBe('not asked')
+})
