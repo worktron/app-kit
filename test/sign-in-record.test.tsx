@@ -69,11 +69,11 @@ function draw(provider: StandInSignIn, { inWindow = false, waitForFirstDraw = fa
   const shared = { provider, placeholder: <div role="progressbar" />, signedOut: <SignInScreen />, waitForFirstDraw, whileReturning };
   return render(
     inWindow ? (
-      <SignInGate {...shared} iphoneSignIn={iphoneSignInForGate({ scheme: 'example-app' })} placeholderWithLine={(line: string) => <p role="status">{line}</p>}>
+      <SignInGate updateLine="own" {...shared} iphoneSignIn={iphoneSignInForGate({ scheme: 'example-app' })} placeholderWithLine={(line: string) => <p role="status">{line}</p>}>
         <h1>The app</h1>
       </SignInGate>
     ) : (
-      <SignInGate {...shared}>
+      <SignInGate updateLine="own" {...shared}>
         <h1>The app</h1>
       </SignInGate>
     ),
@@ -136,7 +136,7 @@ test('each screen is sent once: drawing it again sends nothing more', async () =
   const provider = standInSignIn();
   const { rerender } = draw(provider);
   rerender(
-    <SignInGate provider={provider} placeholder={<div role="progressbar" />} signedOut={<SignInScreen />}>
+    <SignInGate updateLine="own" provider={provider} placeholder={<div role="progressbar" />} signedOut={<SignInScreen />}>
       <h1>The app</h1>
     </SignInGate>,
   );
@@ -229,7 +229,7 @@ test("the iPhone's sign-in through Apple's sheet records the sheet opening and h
     return { callbackUrl: appLink('example-app', await codeFor(nonce), nonce) };
   };
   render(
-    <SignInGate
+    <SignInGate updateLine="own"
       provider={standInSignIn()}
       placeholder={<div role="progressbar" />}
       placeholderWithLine={(line: string) => <p role="status">{line}</p>}
@@ -268,7 +268,7 @@ test('Sign out starts a record, so the log has the sign-out and the sign-in scre
     );
   }
   render(
-    <SignInGate provider={standInSignIn({ person: { id: 'p1', email: 'ana@example.com' } })} placeholder={<div role="progressbar" />} signedOut={<SignInScreen />}>
+    <SignInGate updateLine="own" provider={standInSignIn({ person: { id: 'p1', email: 'ana@example.com' } })} placeholder={<div role="progressbar" />} signedOut={<SignInScreen />}>
       <App />
     </SignInGate>,
   );

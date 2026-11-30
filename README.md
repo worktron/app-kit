@@ -37,8 +37,8 @@ Each app keeps itself current as it is worked on. `bun scripts/owed.ts <app chec
 | --- | --- | --- |
 | Fetch wrapper | `request` | Sends the session's token, reads the status before the body, and returns the parsed JSON. A 401 is asked once more with a fresh token; refused again, sign-in comes up over the current address, once, never in a loop. A request marked `keepalive`, as one sent while the page is being left, starts at once. See below. |
 | Server-unreachable line | `ConnectionLine`, `useServerReachable`, `onReconnect` | No answer, or a proxy's 502, 503 or 504, shows a line until the server answers again. While down it looks every five seconds and when the browser comes back online or the page back in front. So the app's own server never answers 502, 503 or 504 for a failure past it, such as a call to Google that failed: that is a 500, or the line says the app cannot be reached and every screen loads again. |
-| New-deploy line | `NewBuildLine`, `useNewBuild`, `lookForNewBuild` | An open page looks for a newer build when it comes back in front, at most once a minute, or at once on a pull to refresh, and shows a quiet line: in a browser tab "Argon has changed since this page loaded." with Reload, and in an app (the iPhone app, a web app opened from the home screen, the Mac window) "Argon has an update." with Update, which reloads the page too, since people in an app do not think of a page. An app on the Mac window draws `UpdateLine` instead (below). It reloads by itself only once hidden, or after ten idle minutes, with nothing entered, unless the app passes `reloadsItself: false` to `useNewBuild`, or `reloadsItself={false}` to `NewBuildLine`, because its view holds something only in memory. The app's navigate loads it at a move to another screen with `loadWaitingBuild`, and `holdNewBuild` holds back every load the kit starts by itself: see [A newer build at a move to another screen](#a-newer-build-at-a-move-to-another-screen). |
-| One update line | `UpdateLine`, `useUpdate`, `updateMessage`, `takeUpdate`, `restartsTheApp`, from `app-kit/tauri/window` | The one line about updates for an app on the Mac window, in place of `NewBuildLine`: "Argon has an update." with Update for a newer deploy of the site, a release found in the app's releases, a newer build installed over the running app, or any of them at once, Update doing what that needs: a deploy alone reloads the page, a release opens `updateLink(scheme)`, which installs it and restarts the app into it, and a newer build installed opens `restartLink(scheme)`, either restart loading the newest page too. While a release installs, "Updating Argon. It restarts once the new version is in place."; if it failed, "Argon could not update." with Try again. An update that restarts the app (a release found, installing or failed, or a newer build installed, which `restartsTheApp(update)` says) is a step waiting on the person, so the line is a band across the page in a faint tint of the theme's primary color, its words at full strength and its button filled; a deploy alone, which comes often, is the quiet line. In a browser tab it is `NewBuildLine`'s Reload line. Nothing installs or restarts by itself; a deploy alone reloads by itself as `useNewBuild` says, unless `reloadsItself={false}`. A page puts `<UpdateLine appName="Argon" scheme="com.example.argon" />` under its bar everywhere. An app that draws its own lines takes which update with `useUpdate`, its words from `updateMessage(appName, update, inApp)`, its button's act from `takeUpdate(update, scheme)`, and whether to draw it as strongly as the band from `restartsTheApp(update)`. See [A window onto the hosted site](#a-window-onto-the-hosted-site). |
+| New-deploy line | `NewBuildLine`, `useNewBuild`, `lookForNewBuild` | An open page looks for a newer build when it comes back in front, at most once a minute, or at once on a pull to refresh, and shows a quiet line: in a browser tab "Argon has changed since this page loaded." with Reload, and in an app (the iPhone app, a web app opened from the home screen, the Mac window) "Argon has an update." with Update, which reloads the page too, since people in an app do not think of a page. The sign-in gate draws it, pinned along the bottom of the window (see [The update line](#the-update-line)); an app with no gate places `<NewBuildLine appName="Argon" />` once. It reloads by itself only once hidden, or after ten idle minutes, with nothing entered, unless the app passes `reloadsItself: false` to `useNewBuild`, or `reloadsItself={false}` to `NewBuildLine`, because its view holds something only in memory. The app's navigate loads it at a move to another screen with `loadWaitingBuild`, and `holdNewBuild` holds back every load the kit starts by itself: see [A newer build at a move to another screen](#a-newer-build-at-a-move-to-another-screen). |
+| One update line | `UpdateLine`, `useUpdate`, `updateMessage`, `takeUpdate`, `restartsTheApp`, from `app-kit/tauri/window` | The one line about updates for an app on the Mac window, in place of `NewBuildLine`: "Argon has an update." with Update for a newer deploy of the site, a release found in the app's releases, a newer build installed over the running app, or any of them at once, Update doing what that needs: a deploy alone reloads the page, a release opens `updateLink(scheme)`, which installs it and restarts the app into it, and a newer build installed opens `restartLink(scheme)`, either restart loading the newest page too. While a release installs, "Updating Argon. It restarts once the new version is in place."; if it failed, "Argon could not update." with Try again. An update that restarts the app (a release found, installing or failed, or a newer build installed, which `restartsTheApp(update)` says) is a step waiting on the person, so the line is a band across the page in a faint tint of the theme's primary color, its words at full strength and its button filled; a deploy alone, which comes often, is the quiet line. In a browser tab it is `NewBuildLine`'s Reload line. Nothing installs or restarts by itself; a deploy alone reloads by itself as `useNewBuild` says, unless `reloadsItself={false}`. The sign-in gate draws it, pinned along the bottom of the window, given the app's link scheme in `updateLine` (see [The update line](#the-update-line)); an app with no gate places `<UpdateLine appName="Argon" scheme="com.example.argon" />` once. An app that draws its own lines takes which update with `useUpdate`, its words from `updateMessage(appName, update, inApp)`, its button's act from `takeUpdate(update, scheme)`, and whether to draw it as strongly as the band from `restartsTheApp(update)`. See [A window onto the hosted site](#a-window-onto-the-hosted-site). |
 | Reload after a failed screen load | `reloadOnFailedLoad` | A tab open across a deploy asks for screen code that is gone; Vite's `vite:preloadError` reloads the page once, with a guard so it never loops. |
 | Error boundary | `ErrorBoundary` | A crash shows what failed and a Reload button, or the app's own `fallback`. A built page first asks the server which build it serves, and when that is a newer one, as after a deploy or a rollback that changed what an answer holds, it reloads by itself onto it, once. Give it the app's `placeholder`, which it draws while it asks. See below. |
 | Saved copies of screens | `savedCopies`, `useScreenData`, `useSavedCopy`, `useSaveAfterDraw` | A screen seen before paints at once from the copy this browser saved, then from the server. Copies are kept per build and per person, deleted at sign-out, and saved only after they have drawn, so a deploy that changes an answer's shape, or is rolled back, never leaves a copy that crashes every load. See below. |
@@ -74,7 +74,7 @@ const provider = signInFromEnvironment(import.meta.env);
 
 createRoot(root).render(
   <ErrorBoundary placeholder={<Wordmark />}>
-    <SignInGate provider={provider} placeholder={<Wordmark />} signedOut={<SignInScreen />} waitForFirstDraw>
+    <SignInGate provider={provider} placeholder={<Wordmark />} signedOut={<SignInScreen />} updateLine={{ scheme: 'com.example.argon' }} waitForFirstDraw>
       <App />
     </SignInGate>
   </ErrorBoundary>,
@@ -89,6 +89,15 @@ The app draws its own sign-in screen with `useSignIn()`: `lastAccount` for Conti
 
 `web/e2e/fixture` is a whole one, which the kit's own browser test runs.
 
+#### The update line
+
+The gate draws the one line about updates itself, on every screen, its sign-in screen and placeholder included: "Argon has an update." with Update, or in a browser tab "Argon has changed since this page loaded." with Reload, as the rows above say, with the name the app gave `nameApp` (a console error says when it gave none, and the line uses the page's title). It is pinned along the bottom edge of the window, over the page, above the app's bars, clear of the iPhone's home bar and never on paper, so it is in view at any scroll; while it shows, the page gets room below its last row the height of the line, added to the body's own bottom padding, so nothing is out of reach under it and nothing moves as it appears. `updateLine` is required, so an app says how it wants it:
+
+- `updateLine={{ scheme: 'com.example.argon' }}`: the gate draws it, and on the Mac window a release's Update opens the updater through the app's link scheme. An app with no Mac app gives `scheme: null`; on the Mac window that leaves a release with no button, and the console names the setting. `reloadsItself: false` is `useNewBuild`'s option of that name.
+- `updateLine="own"`: the app draws its own, from `useUpdate` or `useNewBuild`, and the gate draws none.
+
+Inside a gate, a `<UpdateLine>` or `<NewBuildLine>` the app still places draws nothing, so the two never show together; outside any gate, as in an app with no sign-in, the placed one draws, pinned the same way. A page exactly the window's height with a box scrolling inside, rather than a page that scrolls as a whole, sets that height to `calc(100dvh - var(--app-kit-update-line, 0px))` (`UPDATE_LINE_HEIGHT` names the variable), so the box ends above the line and the window itself never scrolls.
+
 #### Microsoft beside Google
 
 `useSignIn()` has `microsoft('remembered')`, `microsoft('choose')` and `microsoft({ account })` beside Google's, for work, school and personal Microsoft accounts alike, and `lastAccountWith`, `'google'` or `'microsoft'`, the provider `lastAccount` signed in with, so Continue as goes back to it: `signIn[signIn.lastAccountWith]('remembered')`. An account remembered before the kit knew Microsoft, or signed in with an emailed code, reads as Google's. Microsoft comes back to the same `/sso-callback`, and the gate says `MICROSOFT_UNFINISHED` when its return did not finish. Microsoft fills a named account in on its own page (`login_hint`), so Continue as may still show that page where Google would go straight through; Use a different account asks for its list (`prompt=select_account`), which Clerk passes on as it does for Google. Microsoft recommends the system browser or Apple's sheet over an app's own web view too, so the Mac app's hand-off to the browser and the iPhone's sheet take it as they take Google (Desktop sign-in, iPhone sign-in, below), with `lines.openingMicrosoft` and `lines.signingInWithMicrosoft` (`OPENING_MICROSOFT`, `SIGNING_IN_WITH_MICROSOFT`) for the iPhone's lines. Setting it up in Clerk: Sign-in when hosted, below.
@@ -98,7 +107,7 @@ The app draws its own sign-in screen with `useSignIn()`: `lastAccount` for Conti
 An app anyone with its link may use, with sign-in optional, passes `open`: signed out, the gate draws the app itself, with `usePerson()` null and `useSignOut()` null, and the app puts its own Sign in where it likes (at the end of its bar, a section of its home page) and its sign-in screen at its own address, with `useSignIn()`, which works anywhere inside an open gate. `continueSignedOut` is null there.
 
 ```tsx
-<SignInGate provider={provider} placeholder={<Wordmark />} signedOut={<SignInScreen />} waitForFirstDraw open>
+<SignInGate provider={provider} placeholder={<Wordmark />} signedOut={<SignInScreen />} updateLine={{ scheme: null }} waitForFirstDraw open>
   <App />
 </SignInGate>
 ```
@@ -120,7 +129,7 @@ function SignedOut() {
   return window.location.pathname === '/' && !isTauriApp() ? <SignInScreen home /> : <SignInScreen />;
 }
 
-<SignInGate provider={provider} placeholder={<Wordmark />} signedOut={<SignedOut />}>
+<SignInGate provider={provider} placeholder={<Wordmark />} signedOut={<SignedOut />} updateLine={{ scheme: null }}>
 ```
 
 Everywhere else (a link someone was sent to another screen, the Mac or iPhone app) it is the sign-in screen alone, and sign-in lands back at that address. The gate draws the signed-out screen inside its sign-in context, so the home page calls `useSignIn()` as the sign-in screen does, and signing in from it draws the app at the root with no page load. Keep the sign-in screen's email and code fields on the home page: an app's browser tests that sign in at the root find them there.
@@ -674,7 +683,7 @@ html[data-signed-in-before] #root:empty::before { content: 'Neighbors'; display:
 ```
 
 ```tsx
-<SignInGate provider={provider} placeholder={<HomeName />} whileReturning={<BarName />} signedOut={<Home />} waitForFirstDraw>
+<SignInGate provider={provider} placeholder={<HomeName />} whileReturning={<BarName />} signedOut={<Home />} updateLine={{ scheme: null }} waitForFirstDraw>
 ```
 
 - The mark comes only with `firstPaint`; an app with a head script of its own sets it there, from `localStorage['app-kit.signedIn'] === '1'` unless `sessionStorage['app-kit.heldForSignIn'] === '1'` (a Mac or iPhone window loading again for the provider's renewal in the middle of a sign-in, which keeps the signed-out picture until the app draws), or takes `firstPaint`, whose `choose` and `variables` cover a scheme of its own.
@@ -1501,14 +1510,15 @@ fn shell<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
 The page:
 
 ```tsx
-import { UpdateLine, useWindowFullScreen, useWindowMenu } from 'app-kit/tauri/window';
+import { useWindowFullScreen, useWindowMenu } from 'app-kit/tauri/window';
 
 const fullScreen = useWindowFullScreen(); // the window's buttons are hidden: the top bar starts at its usual margin
 useWindowMenu('settings', () => navigate('/settings')); // Settings… (⌘,) with .settings(), the window already brought forward
 useWindowMenu('sign-out', () => void signOut());
 useWindowMenu('find', () => searchField.current?.focus()); // Find… (⌘F) with .find_handed_to_page(); in a browser ⌘F stays the browser's
-<UpdateLine appName="Example" scheme="com.example.app" /> // "Example has an update." with Update for a deploy, a release or a newer build installed, else nothing
 ```
+
+The sign-in gate, given `updateLine={{ scheme: 'com.example.app' }}`, draws "Example has an update." with Update for a deploy, a release or a newer build installed (see [The update line](#the-update-line)).
 
 The restart link (`restartLink(scheme)`, which `UpdateLine` opens) works only once a newer build is installed, so no page or frame can restart the app at will. The plugin's restart, into a newer build or after an update installs, quits the app first and opens it again through macOS once the old copy has exited, so it comes back in front and in the Dock icon the person pinned: Tauri's own restart (tauri-apps/tauri#16449) opens the new copy while the old one still runs, and the Dock gives that copy an icon of its own. The helper that opens it waits at most ten seconds, starts the app's program itself if macOS's opener fails, and falls back to Tauri's restart if it cannot start; the log says `restarting once this copy has quit`, then `relaunch helper started, waiting for process <pid> to quit` or `could not start the relaunch helper (...), restarting through Tauri`, and `plugin/src/relaunch.rs`'s tests run the helper against a stand-in opener and old process. The update that brings this to an app is still restarted by the old code, so the second icon shows once more; reading Apple Messages' `reopen` is the one other restart a page can ask for, and only while the app cannot yet read Messages. The window tells the page by a flag as well as an event, and again as each page loads, so a page that listens late still knows. A menu item is told once, by its event, as a click is.
 
@@ -2074,6 +2084,7 @@ const iphoneSignIn = iphoneSignInForGate({ scheme: 'com.example.app', handBackOv
   placeholderWithLine={(line) => <Wordmark line={line} />}
   iphoneSignIn={iphoneSignIn}
   signedOut={<SignInScreen />}
+  updateLine={{ scheme: 'com.example.app' }}
   waitForFirstDraw
 >
 ```

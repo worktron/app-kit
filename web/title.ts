@@ -7,6 +7,11 @@ export function nameApp(name: string): void {
   appName = name;
 }
 
+/** The name `nameApp` gave, or the empty string before it is called: the words the sign-in gate's update line uses. */
+export function namedApp(): string {
+  return appName;
+}
+
 /**
  * The title for a screen's words and an app's name: "Inbox · argon-watcher", or either alone when the other is empty.
  * The one format every title takes, the app's own (titleFor) and a finished public page's (public-pages.tsx).

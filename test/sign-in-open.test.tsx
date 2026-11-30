@@ -98,7 +98,7 @@ function App({ drawn = true }: { drawn?: boolean }) {
 function draw(provider: StandInSignIn, { app = <App />, waitForFirstDraw = false, iphoneSignIn }: { app?: ReactElement; waitForFirstDraw?: boolean; iphoneSignIn?: IphoneSignIn } = {}) {
   const placeholders = iphoneSignIn ? { iphoneSignIn, placeholderWithLine: (line: string) => <div role="progressbar">fixture {line}</div> } : {};
   return render(
-    <SignInGate
+    <SignInGate updateLine="own"
       provider={provider}
       placeholder={<div role="progressbar">fixture</div>}
       signedOut={<SignInScreen />}

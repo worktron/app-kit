@@ -84,7 +84,7 @@ function fakeIphone({ asked = null, storage = true, inApp = false }: { asked?: G
 
 function draw(provider: StandInSignIn, iphone: IphoneSignIn, { strict = false, drawn = true } = {}) {
   const gate = (
-    <SignInGate
+    <SignInGate updateLine="own"
       provider={provider}
       placeholder={<div role="progressbar">wordmark</div>}
       placeholderWithLine={(line) => (
@@ -217,7 +217,7 @@ test('in the iPhone app, the tap opens the sheet and shows the wordmark and its 
   expect(shows()).toBe('placeholder-with-line');
 
   rerender(
-    <SignInGate provider={p} placeholder={<div role="progressbar">wordmark</div>} placeholderWithLine={(l) => <p role="status">{l}</p>} iphoneSignIn={fake.iphone} signedOut={<SignInScreen />} waitForFirstDraw>
+    <SignInGate updateLine="own" provider={p} placeholder={<div role="progressbar">wordmark</div>} placeholderWithLine={(l) => <p role="status">{l}</p>} iphoneSignIn={fake.iphone} signedOut={<SignInScreen />} waitForFirstDraw>
       <App />
     </SignInGate>,
   );

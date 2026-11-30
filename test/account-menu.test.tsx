@@ -18,7 +18,7 @@ const ana = { id: 'p1', email: 'ana@example.com' };
 function draw(provider: StandInSignIn | null, items?: AccountMenuItem[], navigate?: (href: string) => void, props: AccountMenuProps = {}) {
   const menu = <AccountMenu items={items} {...props} />;
   return render(
-    <SignInGate provider={provider} placeholder={<div role="progressbar">app</div>} signedOut={<h1>Sign in</h1>}>
+    <SignInGate updateLine="own" provider={provider} placeholder={<div role="progressbar">app</div>} signedOut={<h1>Sign in</h1>}>
       <header>{navigate ? <NavigateProvider navigate={navigate}>{menu}</NavigateProvider> : menu}</header>
     </SignInGate>,
   );

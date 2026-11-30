@@ -51,7 +51,7 @@ function Pieces() {
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <ThemeProvider theme={theme}>
-      <SignInGate provider={provider} placeholder={<p>fixture</p>} signedOut={<p>Signed out</p>}>
+      <SignInGate updateLine="own" provider={provider} placeholder={<p>fixture</p>} signedOut={<p>Signed out</p>}>
         <Pieces />
       </SignInGate>
       <PullToRefresh onPull={pullFails ? () => Promise.reject(new Error('the server did not answer')) : undefined} />

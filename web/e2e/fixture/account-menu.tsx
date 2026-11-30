@@ -37,7 +37,7 @@ createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <ThemeProvider theme={theme}>
       <CssBaseline />
-      <SignInGate provider={provider} placeholder={null} signedOut={<h1>Sign in</h1>}>
+      <SignInGate updateLine="own" provider={provider} placeholder={null} signedOut={<h1>Sign in</h1>}>
         <App />
       </SignInGate>
     </ThemeProvider>

@@ -80,7 +80,7 @@ function HandOver({ provider }: { provider: StandInSignIn }) {
 
 function draw(provider: StandInSignIn) {
   return render(
-    <SignInGate provider={provider} placeholder={<div role="progressbar" />} signedOut={<SignInScreen />}>
+    <SignInGate updateLine="own" provider={provider} placeholder={<div role="progressbar" />} signedOut={<SignInScreen />}>
       <HandOver provider={provider} />
     </SignInGate>,
   );

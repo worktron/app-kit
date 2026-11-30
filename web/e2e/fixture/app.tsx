@@ -27,7 +27,6 @@ import {
   useTitle,
 } from '../..';
 import { STAND_IN_CODE, standInSignIn } from '../../../authentication/stand-in';
-import { UpdateLine } from '../../../tauri/window';
 import { iphoneSignInForGate } from '../../../tauri/iphone-sign-in';
 import { DESKTOP_SIGN_IN_PATH, desktopSignInAddress, listenForDesktopSignIn, useDesktopSignInBrowserPage } from '../../../tauri/sign-in';
 
@@ -233,6 +232,40 @@ function HandOver() {
   );
 }
 
+// Opened with ?long, this tab's screens run well past the window, so a test can scroll them down. Kept for the tab, as
+// the moves between screens drop the query.
+if (new URLSearchParams(window.location.search).has('long')) sessionStorage.setItem('fixture.long', '1');
+const long = sessionStorage.getItem('fixture.long') === '1';
+
+/** The end of a long screen, below rows that run past the window, for the update line's room below the last row. */
+function LongEnd() {
+  return long ? (
+    <>
+      <div style={{ height: '200vh' }} aria-hidden="true" />
+      <p data-last-row="">The last row of the page</p>
+    </>
+  ) : null;
+}
+
+/**
+ * A screen exactly the window's height less the update line, its own bar on top and a box scrolling inside, as some apps
+ * are built: the box ends above the line, and the window itself never scrolls.
+ */
+function Framed() {
+  const appDrawn = useAppDrawn();
+  useLayoutEffect(() => appDrawn(), [appDrawn]);
+  useTitle('Framed');
+  return (
+    <div style={{ height: 'calc(100dvh - var(--app-kit-update-line, 0px))', display: 'flex', flexDirection: 'column' }}>
+      <header style={{ padding: 12 }}>The framed screen</header>
+      <div data-scrolling-box="" style={{ flex: 1, overflow: 'auto' }}>
+        <div style={{ height: '200vh' }} aria-hidden="true" />
+        <p data-last-row="" style={{ margin: 0 }}>The last row of the box</p>
+      </div>
+    </div>
+  );
+}
+
 /** One screen, with its page title, as each of an app's screens sets its own. */
 function Screen({ title, children }: { title: string | null; children: ReactNode }) {
   useTitle(title);
@@ -254,6 +287,7 @@ function App({ itemsOf }: { itemsOf: (answer: Answer) => Item[] }) {
   // Signed out there, as only an open gate draws it, the app's sign-in screen: the gate's own trip to Google runs over it.
   if (path === DESKTOP_SIGN_IN_PATH) return person ? <HandOver /> : <DrawnSignIn />;
   if (path === '/sign-in') return <SignInPage navigate={navigate} />;
+  if (path === '/framed') return <Framed />;
   if (!known) {
     return (
       <NavigateProvider navigate={navigate}>
@@ -267,7 +301,6 @@ function App({ itemsOf }: { itemsOf: (answer: Answer) => Item[] }) {
         <div data-bar-name style={BAR_NAME}>
           fixture
         </div>
-        <UpdateLine appName="the fixture" scheme="com.example.fixture" />
         <ConnectionLine />
         <AccountMenu items={[{ label: 'Shelf', href: '/shelf' }]} />
         {open && !person && <RowLink href={`/sign-in?${new URLSearchParams({ back: address })}`}>Sign in</RowLink>}
@@ -278,6 +311,7 @@ function App({ itemsOf }: { itemsOf: (answer: Answer) => Item[] }) {
           {item ? <p>Item {item}</p> : path === '/later' ? <Suspense fallback={null}><Later /></Suspense> : path === '/shelf' ? <Shelf /> : <Items itemsOf={itemsOf} />}
         </Screen>
         <RowLink href="/later">Later</RowLink>
+        <LongEnd />
       </main>
     </NavigateProvider>
   );
@@ -310,6 +344,7 @@ export function start(itemsOf: (answer: Answer) => Item[]) {
       <ErrorBoundary placeholder={placeholder}>
         <SignInGate
           provider={provider}
+          updateLine={{ scheme: SCHEME }}
           placeholder={placeholder}
           placeholderWithLine={placeholderWithLine}
           whileReturning={whileReturning}

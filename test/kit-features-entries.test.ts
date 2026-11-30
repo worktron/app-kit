@@ -281,6 +281,20 @@ test("an app with the kit's new-deploy line that moves between screens in place 
 });
 
 
+test('an app on the sign-in gate that still places the update line by hand is named with where; one with no gate, or none placed, is not asked', async () => {
+  const GATE = 'the update line drawn by the sign-in gate';
+  const main = "import { SignInGate } from 'app-kit/web';\nexport const Root = () => <SignInGate provider={provider} placeholder={null} signedOut={null} updateLine={{ scheme: null }}><App /></SignInGate>;\n";
+  const placed = "import { UpdateLine } from 'app-kit/tauri/window';\nexport const Bar = () => <UpdateLine appName=\"Atlas\" scheme=\"com.example.atlas\" />;\n";
+  const deploy = "import { NewBuildLine } from 'app-kit/web';\nexport const Page = () => (\n  <main>\n    <NewBuildLine appName=\"Atlas\" />\n  </main>\n);\n";
+  expect(await verdict(GATE, { 'src/main.tsx': main, 'src/Bar.tsx': placed, 'src/Page.tsx': deploy })).toEqual({ lacks: 'placed by hand in src/Bar.tsx, src/Page.tsx' });
+  // The gate draws it and nothing else places it.
+  expect(await verdict(GATE, { 'src/main.tsx': main, 'src/App.tsx': 'export const App = () => <main />;\n' })).toBe('not asked');
+  // An app with no gate places the line once, and its placed line pins itself.
+  expect(await verdict(GATE, { 'src/App.tsx': placed })).toBe('not asked');
+  // A line named only in a test is not placed.
+  expect(await verdict(GATE, { 'src/main.tsx': main, 'src/Bar.test.tsx': placed })).toBe('not asked');
+});
+
 test('an app on the kit with a privacy or terms address writes them at build and has its server send them', async () => {
   const PUBLIC = 'public pages sent as finished HTML';
   const app = {

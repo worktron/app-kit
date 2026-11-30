@@ -77,7 +77,7 @@ function App() {
 function draw(provider: StandInSignIn, iphoneSignIn?: IphoneSignIn) {
   const iphone = iphoneSignIn ? { iphoneSignIn, placeholderWithLine: (line: string) => <div role="progressbar">{line}</div> } : {};
   return render(
-    <SignInGate provider={provider} placeholder={<div role="progressbar">wordmark</div>} signedOut={<SignInScreen />} {...iphone}>
+    <SignInGate updateLine="own" provider={provider} placeholder={<div role="progressbar">wordmark</div>} signedOut={<SignInScreen />} {...iphone}>
       <App />
     </SignInGate>,
   );
@@ -205,7 +205,7 @@ test('a browser already signed in as the account the window named, maybe with Go
     goTo(address);
     sessionStorage.clear();
     render(
-      <SignInGate provider={provider} placeholder={<div role="progressbar" />} signedOut={<BrowserSignIn />}>
+      <SignInGate updateLine="own" provider={provider} placeholder={<div role="progressbar" />} signedOut={<BrowserSignIn />}>
         <HandOver provider={provider} />
       </SignInGate>,
     );

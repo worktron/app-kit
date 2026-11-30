@@ -1,7 +1,8 @@
-import { Box, Button } from '@mui/material';
+import { Button } from '@mui/material';
 import type { Theme } from '@mui/material/styles';
+import { useEffect } from 'react';
 import { isAppWindow } from '../../web/installed-app';
-import { line, newBuildMessage } from '../../web/lines';
+import { newBuildMessage, PinnedLine, usePlacedLineDraws } from '../../web/lines';
 import { useNewBuild } from '../../web/new-build';
 import { restartLink, updateLink, useAppUpdate, useNewerBuildInstalled } from './index';
 
@@ -60,23 +61,24 @@ export function restartsTheApp(update: Update): boolean {
 }
 
 /**
- * The line for an update that restarts the app: the quiet line's shape on a band across the page, a faint tint of the
- * theme's primary color with a hairline of it below, and its words at full strength. The color is read through the
+ * The line for an update that restarts the app: the quiet line's shape on a band across the window, a faint tint of the
+ * theme's primary color with a hairline of it along its top edge, and its words at full strength. The tint lies over the
+ * page's own background, so rows scrolling under the pinned band never show through it. The color is read through the
  * theme's CSS variables when it has them, as the kit's own looks do, so the band follows the light or dark scheme the
  * filled button follows.
  */
-const band = [
-  line,
-  (theme: Theme) => {
-    const primary = (theme.vars ?? theme).palette.primary.main;
-    return {
-      color: 'text.primary',
-      py: 0.75,
-      bgcolor: theme.alpha(primary, 0.16),
-      borderBottom: `1px solid ${theme.alpha(primary, 0.45)}`,
-    };
-  },
-] as const;
+const band = (theme: Theme) => {
+  const colors = (theme.vars ?? theme).palette;
+  const tint = theme.alpha(colors.primary.main, 0.16);
+  return {
+    color: 'text.primary',
+    pt: 0.75,
+    paddingBottom: 'calc(6px + env(safe-area-inset-bottom, 0px))',
+    bgcolor: colors.background.default,
+    backgroundImage: `linear-gradient(${tint}, ${tint})`,
+    borderTop: `1px solid ${theme.alpha(colors.primary.main, 0.45)}`,
+  };
+};
 
 /**
  * Takes `update`: a deploy reloads the page; a release found or failed opens `updateLink(scheme)`, which installs it
@@ -93,26 +95,47 @@ export function takeUpdate(update: Update, scheme: string): void {
  * The app's one update line, for an app on the Mac window, in place of `NewBuildLine`: "<App> has an update." with
  * Update for a newer deploy, a release found, a newer build installed or any of them at once, Update doing what that
  * needs (`takeUpdate`); while a release installs, a line saying so; if it failed, Try again. In a browser tab, where
- * only a deploy is found, it is `NewBuildLine`'s "<App> has changed since this page loaded." with Reload. An update that
- * restarts the app (`restartsTheApp`) is drawn as a band in a tint of the theme's primary color with Update filled, so
- * the step is found without looking for it; a deploy alone is the quiet line, as it comes often. Nothing
- * installs or restarts by itself; a deploy alone reloads by itself as `useNewBuild` says, unless `reloadsItself` is
- * false. `scheme` is the app's own link scheme, the one `Site::scheme` names. An app that draws its own lines uses
- * `useUpdate`, `updateMessage`, `takeUpdate` and `restartsTheApp` instead.
+ * only a deploy is found, it is `NewBuildLine`'s "<App> has changed since this page loaded." with Reload. It is pinned
+ * along the bottom of the window, in view at any scroll and on every screen. An update that restarts the app
+ * (`restartsTheApp`) is drawn as a band in a tint of the theme's primary color with Update filled, so the step is found
+ * without looking for it; a deploy alone is the quiet line, as it comes often. Nothing installs or restarts by itself;
+ * a deploy alone reloads by itself as `useNewBuild` says, unless `reloadsItself` is false. `scheme` is the app's own
+ * link scheme, the one `Site::scheme` names.
+ *
+ * The sign-in gate draws this line itself (its `updateLine`), so an app places it only where it has no gate; inside one
+ * it draws nothing. An app that draws its own lines uses `useUpdate`, `updateMessage`, `takeUpdate` and
+ * `restartsTheApp` instead.
  */
 export function UpdateLine({ appName, scheme, reloadsItself = true }: { appName: string; scheme: string; reloadsItself?: boolean }) {
+  return usePlacedLineDraws() ? <DrawnUpdateLine appName={appName} scheme={scheme} reloadsItself={reloadsItself} /> : null;
+}
+
+/**
+ * The update line as drawn, by the gate or by a placed `UpdateLine`. With no `scheme`, as an app with no Mac window
+ * passes to the gate, an update that restarts the app has no way to be taken from the page, so the line says so in its
+ * words alone and the console names the setting to fix; a deploy still offers Update, which only reloads the page.
+ */
+export function DrawnUpdateLine({ appName, scheme, reloadsItself }: { appName: string; scheme: string | null; reloadsItself: boolean }) {
   const update = useUpdate({ reloadsItself });
+  const stranded = update !== null && update !== 'deploy' && scheme === null;
+  useEffect(() => {
+    if (stranded) console.error(`[app-kit] the Mac window offers an update (${update}), but the sign-in gate's updateLine has no scheme, so the update line has no Update button. Give updateLine the app's link scheme.`);
+  }, [stranded, update]);
   if (!update) return null;
   const { message, action } = updateMessage(appName, update, isAppWindow());
   const strong = restartsTheApp(update);
   return (
-    <Box role="status" sx={strong ? band : line}>
+    <PinnedLine sx={strong ? band : undefined}>
       {message}
-      {action && (
+      {action && scheme !== null ? (
         <Button size="small" variant={strong ? 'contained' : 'text'} disableElevation={strong} onClick={() => takeUpdate(update, scheme)}>
           {action}
         </Button>
-      )}
-    </Box>
+      ) : action && update === 'deploy' ? (
+        <Button size="small" onClick={() => window.location.reload()}>
+          {action}
+        </Button>
+      ) : null}
+    </PinnedLine>
   );
 }

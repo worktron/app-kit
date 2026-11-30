@@ -352,15 +352,16 @@ test('in the Mac app a newer deploy and a release found are one line, "has an up
   const look = () =>
     line.evaluate((element) => {
       const button = element.querySelector('button') as HTMLElement;
-      return { text: getComputedStyle(element).color, band: getComputedStyle(element).backgroundColor, button: getComputedStyle(button).backgroundColor };
+      return { text: getComputedStyle(element).color, band: getComputedStyle(element).backgroundImage, button: getComputedStyle(button).backgroundColor };
     });
   // MUI eases a button's color in, from the quiet line's word to the filled button, so the test waits for the drawn color.
-  await expect.poll(look).toEqual({ text: 'rgba(0, 0, 0, 0.87)', band: 'rgba(25, 118, 210, 0.16)', button: 'rgb(25, 118, 210)' });
+  // The tint lies over the page's own background, so the rows the pinned band covers never show through it.
+  await expect.poll(look).toEqual({ text: 'rgba(0, 0, 0, 0.87)', band: 'linear-gradient(rgba(25, 118, 210, 0.16), rgba(25, 118, 210, 0.16))', button: 'rgb(25, 118, 210)' });
   await page.screenshot({ path: testInfo.outputPath('update-line-release.png'), animations: 'disabled' });
 
   // With the release gone, the deploy alone is the update, on the quiet line: secondary words, no band, Update a word.
   await release(null);
-  await expect.poll(look).toEqual({ text: 'rgba(0, 0, 0, 0.6)', band: 'rgba(0, 0, 0, 0)', button: 'rgba(0, 0, 0, 0)' });
+  await expect.poll(look).toEqual({ text: 'rgba(0, 0, 0, 0.6)', band: 'none', button: 'rgba(0, 0, 0, 0)' });
   await page.screenshot({ path: testInfo.outputPath('update-line-deploy.png'), animations: 'disabled' });
 
   // Update reloads into the deploy.
@@ -370,6 +371,86 @@ test('in the Mac app a newer deploy and a release found are one line, "has an up
   await expect.poll(() => count.loads).toBe(1);
   await expect(page.getByRole('link', { name: 'Dentist on Tuesday' })).toBeVisible();
   await expect(line).toHaveCount(0);
+});
+
+test('the sign-in gate draws the update line, in view along the bottom of the window at any scroll on every screen', async ({ page }, testInfo) => {
+  await fakeTauri(page, { macApp: true });
+  // The Mac window tells each page that loads where a release stands, as the real one does.
+  await page.addInitScript(([flag]) => {
+    (window as unknown as Record<string, unknown>)[flag] = 'available';
+  }, [UPDATE_FLAG]);
+  await page.clock.install();
+  await serve(page);
+  // ?long makes every screen of the tab run well past the window.
+  await page.goto('/?long');
+  await signInByCode(page, 'ana@example.com');
+  await expect(page.getByRole('link', { name: 'Dentist on Tuesday' })).toBeVisible();
+  const line = page.getByRole('status').filter({ hasText: 'the fixture has an update.' });
+  const height = page.viewportSize()!.height;
+
+  /** Where the line and the screen's last row are, in the window. */
+  const placed = async () => {
+    const box = (await line.boundingBox())!;
+    const last = (await page.locator('[data-last-row]').boundingBox())!;
+    return { top: box.y, bottom: box.y + box.height, lastRowBottom: last.y + last.height };
+  };
+  const toEnd = () => page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  const filled = () => line.getByRole('button', { name: 'Update' }).evaluate((button) => getComputedStyle(button).backgroundColor);
+
+  // The fixture places no line of its own: the one line is the gate's, a band with Update filled.
+  await expect(line).toHaveCount(1);
+  await expect.poll(filled).toBe('rgb(25, 118, 210)');
+  // Scrolled to the end of the list, the band holds the bottom of the window, and the last row sits clear above it.
+  await toEnd();
+  await expect.poll(async () => (await placed()).bottom).toBeCloseTo(height, 0);
+  let at = await placed();
+  expect(at.top).toBeGreaterThan(height / 2);
+  expect(at.lastRowBottom).toBeLessThanOrEqual(at.top + 0.5);
+  await page.screenshot({ path: testInfo.outputPath('update-line-release-scrolled.png'), animations: 'disabled' });
+
+  // Another screen, scrolled halfway: the same band, in the same place.
+  await page.goto('/later');
+  await expect(page.getByRole('heading', { name: 'The app at /later' })).toBeVisible();
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight / 2));
+  await expect.poll(async () => (await placed()).bottom).toBeCloseTo(height, 0);
+  await expect(line).toHaveCount(1);
+
+  // A screen exactly the window's height less the line, with a box scrolling inside: the box ends above the band, its
+  // last row clears it, and the window itself never scrolls.
+  await page.goto('/framed');
+  await expect(page.getByText('The framed screen')).toBeVisible();
+  await page.locator('[data-scrolling-box]').evaluate((box) => (box.scrollTop = box.scrollHeight));
+  await expect.poll(async () => (await placed()).bottom).toBeCloseTo(height, 0);
+  at = await placed();
+  expect(at.lastRowBottom).toBeLessThanOrEqual(at.top + 0.5);
+  expect(await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight)).toBeLessThanOrEqual(0);
+  await page.screenshot({ path: testInfo.outputPath('update-line-framed.png'), animations: 'disabled' });
+
+  // With the release gone and a newer deploy found instead, the quiet line takes the same place.
+  await page.goto('/');
+  await expect(page.getByRole('link', { name: 'Dentist on Tuesday' })).toBeVisible();
+  const newer = await serveNewerBuild(page);
+  await page.evaluate(([flag, event]) => {
+    (window as unknown as Record<string, unknown>)[flag as string] = undefined;
+    window.dispatchEvent(new Event(event as string));
+  }, [UPDATE_FLAG, UPDATE_EVENT]);
+  await expect(line).toHaveCount(0);
+  await page.clock.fastForward('01:01');
+  await hidePage(page);
+  await showPage(page);
+  await expect(line).toHaveCount(1);
+  await expect(line.getByRole('button')).toHaveText(['Update']);
+  await toEnd();
+  await expect.poll(async () => (await placed()).bottom).toBeCloseTo(height, 0);
+  at = await placed();
+  expect(at.lastRowBottom).toBeLessThanOrEqual(at.top + 0.5);
+  await page.screenshot({ path: testInfo.outputPath('update-line-deploy-scrolled.png'), animations: 'disabled' });
+
+  // Never on paper.
+  await page.emulateMedia({ media: 'print' });
+  await expect(line).toBeHidden();
+  await page.emulateMedia({ media: 'screen' });
+  await newer.stop();
 });
 
 test('with a newer deploy waiting, a page that is hidden loads it by itself', async ({ page }) => {

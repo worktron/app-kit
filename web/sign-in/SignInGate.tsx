@@ -1,4 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { DrawnUpdateLine } from '../../tauri/window/lines';
+import { GateUpdateLine } from '../lines';
+import { namedApp } from '../title';
 import { announceSignedOut, setCurrentSession } from './current';
 import type { IphoneSignIn } from './iphone-sign-in';
 import { OPENING_GOOGLE, OPENING_MICROSOFT, SIGNING_IN_WITH_GOOGLE, SIGNING_IN_WITH_MICROSOFT } from './lines';
@@ -145,7 +148,28 @@ interface GateProps {
   callbackPath?: string;
   /** The lines under the wordmark in iPhone sign-in's in-between steps, in place of the gate's own. */
   lines?: { openingGoogle?: string; signingInWithGoogle?: string; openingMicrosoft?: string; signingInWithMicrosoft?: string };
+  /**
+   * The app's one update line, which the gate draws itself, pinned along the bottom of the window on every screen and at
+   * any scroll, with the name given to `nameApp`: a release found, installing or failed, or a newer build installed, as a
+   * band, in the Mac window; a newer deploy of the site as the quiet line, everywhere. `scheme` is the app's own link
+   * scheme, the one `Site::scheme` names, which Update opens to install a release; null for an app with no Mac window.
+   * `reloadsItself` is `useNewBuild`'s option of that name. `'own'` for an app that draws its own line, with `useUpdate`
+   * and `updateMessage` from app-kit/tauri/window. Inside the gate a placed `UpdateLine` or `NewBuildLine` draws nothing.
+   */
+  updateLine: UpdateLineSetting;
   children: ReactNode;
+}
+
+/** The sign-in gate's `updateLine`: the gate draws the update line, or the app draws its own. */
+export type UpdateLineSetting = { scheme: string | null; reloadsItself?: boolean } | 'own';
+
+/** The update line the gate draws, with the app's name from `nameApp`, or the page's title when it was never called. */
+function GateLine({ scheme, reloadsItself = true }: { scheme: string | null; reloadsItself?: boolean }) {
+  const named = namedApp();
+  useEffect(() => {
+    if (!named) console.error('[app-kit] the update line names the app with nameApp, which was never called; it uses the page title instead.');
+  }, [named]);
+  return <DrawnUpdateLine appName={named || document.title} scheme={scheme} reloadsItself={reloadsItself} />;
 }
 
 /**
@@ -171,13 +195,21 @@ export type SignInGateProps = GateProps & IphoneProps;
  * for, so a sign-in lands where they were. Signing in and out load no page beyond the provider's own trip to Google.
  * A request the server refuses brings sign-in up over the current address.
  */
-export function SignInGate({ provider, ...props }: SignInGateProps) {
-  if (!provider) return <>{props.children}</>;
-  const { Root } = provider;
+export function SignInGate({ provider, updateLine, ...props }: SignInGateProps) {
+  const Root = provider?.Root;
   return (
-    <Root>
-      <Gate provider={provider} {...props} />
-    </Root>
+    <>
+      <GateUpdateLine.Provider value={updateLine === 'own' ? 'own' : 'kit'}>
+        {provider && Root ? (
+          <Root>
+            <Gate provider={provider} updateLine={updateLine} {...props} />
+          </Root>
+        ) : (
+          props.children
+        )}
+      </GateUpdateLine.Provider>
+      {updateLine !== 'own' && <GateLine {...updateLine} />}
+    </>
   );
 }
 

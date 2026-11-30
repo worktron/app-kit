@@ -295,7 +295,8 @@ for (const look of ['plain', 'console'] as const) {
       await expect(line).toBeVisible();
       const drawn = await line.evaluate((element) => {
         const channels = (value: string) => value.match(/[\d.]+/g)!.map(Number);
-        const band = channels(getComputedStyle(element).backgroundColor);
+        // The tint lies over the page's own background, as the first color of its gradient.
+        const band = channels(getComputedStyle(element).backgroundImage).slice(0, 4);
         const button = channels(getComputedStyle(element.querySelector('button')!).backgroundColor);
         return { band, button, text: getComputedStyle(element).color, body: getComputedStyle(document.querySelector('h1')!).color };
       });

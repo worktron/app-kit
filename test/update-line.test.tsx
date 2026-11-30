@@ -5,7 +5,9 @@
  */
 import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
 import { act, cleanup, render, renderHook, screen, waitFor } from '@testing-library/react';
-import { NewBuildLine } from '../web/lines';
+import { NewBuildLine, UPDATE_LINE_HEIGHT } from '../web/lines';
+import { SignInGate, type UpdateLineSetting } from '../web/sign-in/SignInGate';
+import { nameApp } from '../web/title';
 import { lookForNewBuild } from '../web/new-build';
 import { NEWER_BUILD_EVENT, NEWER_BUILD_FLAG, UPDATE_EVENT, UPDATE_FLAG, UpdateLine, restartsTheApp, updateMessage, useUpdate } from '../tauri/window';
 
@@ -63,10 +65,11 @@ afterEach(() => {
 
 test('with nothing newer, the line draws nothing, and a state the page does not know draws nothing either', () => {
   inTheApp();
-  const { container } = render(<UpdateLine appName="Atlas" scheme="com.example.app" />);
-  expect(container.innerHTML).toBe('');
+  render(<UpdateLine appName="Atlas" scheme="com.example.app" />);
+  // The line is drawn into the page's body, outside the rendered container, so the whole page is asked.
+  expect(screen.queryByRole('status')).toBeNull();
   act(() => release('something newer'));
-  expect(container.innerHTML).toBe('');
+  expect(screen.queryByRole('status')).toBeNull();
 });
 
 test('in the Mac app, a deploy alone is the app\'s update, and Update reloads the page', async () => {
@@ -199,4 +202,84 @@ test('every update but a deploy restarts the app, so the line draws it as a band
   page[UPDATE_FLAG] = 'available';
   render(<UpdateLine appName="Atlas" scheme="com.example.app" />);
   expect(screen.getByRole('button', { name: 'Update' }).className).toContain('MuiButton-contained');
+});
+
+/** The sign-in gate with nobody to sign in, drawing the app, and a line the app still places by hand inside it. */
+const gate = (updateLine: UpdateLineSetting, placed: React.ReactNode = <UpdateLine appName="Placed" scheme="com.example.app" />) => (
+  <SignInGate provider={null} placeholder={null} signedOut={null} updateLine={updateLine}>
+    <main>{placed}</main>
+  </SignInGate>
+);
+
+test('the sign-in gate draws the update line itself, with the name the app gave nameApp, pinned along the bottom of the window', () => {
+  nameApp('Atlas');
+  inTheApp();
+  page[UPDATE_FLAG] = 'available';
+  render(gate({ scheme: 'com.example.app' }));
+  const line = screen.getByRole('status');
+  // One line, the gate's: the one the app placed inside the gate draws nothing.
+  expect(line.textContent).toBe('Atlas has an update.Update');
+  // Drawn into the page's body, so no box of the app scrolls it away; where it sits on screen is the browser test's.
+  expect(line.parentElement).toBe(document.body);
+  screen.getByRole('button', { name: 'Update' }).click();
+  expect(opened).toEqual(['com.example.app://update']);
+});
+
+test("the gate's deploy line is the quiet line, and a placed NewBuildLine inside the gate draws nothing beside it", async () => {
+  nameApp('Atlas');
+  await deployed();
+  render(gate({ scheme: null, reloadsItself: false }, <NewBuildLine appName="Placed" reloadsItself={false} />));
+  act(() => lookForNewBuild());
+  await waitFor(() => expect(screen.getAllByRole('status').map((line) => line.textContent)).toEqual(['Atlas has changed since this page loaded.Reload']));
+});
+
+test("an app that draws its own line tells the gate 'own': the gate draws none, and a placed line inside draws none either", () => {
+  nameApp('Atlas');
+  inTheApp();
+  page[UPDATE_FLAG] = 'available';
+  render(gate('own'));
+  expect(screen.queryByRole('status')).toBeNull();
+});
+
+test('a placed line outside any gate draws, pinned the same way, as for an app with no gate', () => {
+  inTheApp();
+  page[UPDATE_FLAG] = 'available';
+  render(<UpdateLine appName="Placed" scheme="com.example.app" />);
+  expect(screen.getByRole('status').parentElement).toBe(document.body);
+  expect(screen.getByRole('status').textContent).toBe('Placed has an update.Update');
+});
+
+test("with no scheme given the gate, an update that restarts the app is said with no button, and the console names the setting", () => {
+  nameApp('Atlas');
+  inTheApp();
+  page[UPDATE_FLAG] = 'available';
+  const errors = mock(() => {});
+  const realError = console.error;
+  console.error = errors;
+  try {
+    render(gate({ scheme: null }));
+    expect(screen.getByRole('status').textContent).toBe('Atlas has an update.');
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(String((errors.mock.calls as unknown[][])[0]?.[0])).toContain("updateLine has no scheme");
+  } finally {
+    console.error = realError;
+  }
+});
+
+test('while the line shows, the page has room below its last row the height of the line, and gives it back when the line goes', () => {
+  inTheApp();
+  document.body.style.paddingBottom = '12px';
+  try {
+    render(<UpdateLine appName="Atlas" scheme="com.example.app" />);
+    expect(document.documentElement.style.getPropertyValue(UPDATE_LINE_HEIGHT)).toBe('');
+    act(() => release('available'));
+    expect(document.documentElement.style.getPropertyValue(UPDATE_LINE_HEIGHT)).toMatch(/^\d+(\.\d+)?px$/);
+    expect(document.body.style.paddingBottom).toBe(`calc(12px + var(${UPDATE_LINE_HEIGHT}))`);
+    act(() => release(null));
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(document.documentElement.style.getPropertyValue(UPDATE_LINE_HEIGHT)).toBe('');
+    expect(document.body.style.paddingBottom).toBe('12px');
+  } finally {
+    document.body.style.paddingBottom = '';
+  }
 });

@@ -157,7 +157,7 @@ test('the build is the built entry this page runs, and none on the dev server', 
 function signedIn(copies: SavedCopies, email: string) {
   const provider = standInSignIn({ person: { id: `person-${email}`, email } });
   render(
-    <SignInGate provider={provider} placeholder={<p>Placeholder</p>} signedOut={<p>Signed out</p>}>
+    <SignInGate updateLine="own" provider={provider} placeholder={<p>Placeholder</p>} signedOut={<p>Signed out</p>}>
       <ShelfScreen copies={copies} />
     </SignInGate>,
   );
@@ -214,7 +214,7 @@ test("useSaveAfterDraw never saves one person's data for the next who signs in",
     return <p>List</p>;
   }
   render(
-    <SignInGate provider={provider} placeholder={<p>Placeholder</p>} signedOut={<p>Signed out</p>}>
+    <SignInGate updateLine="own" provider={provider} placeholder={<p>Placeholder</p>} signedOut={<p>Signed out</p>}>
       <List />
     </SignInGate>,
   );

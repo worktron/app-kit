@@ -71,7 +71,7 @@ function App({ drawn = true }: { drawn?: boolean }) {
 
 function draw(provider: StandInSignIn, app = <App />, waitForFirstDraw = false) {
   return render(
-    <SignInGate provider={provider} placeholder={<div role="progressbar">timescale</div>} signedOut={<SignInScreen />} waitForFirstDraw={waitForFirstDraw}>
+    <SignInGate updateLine="own" provider={provider} placeholder={<div role="progressbar">timescale</div>} signedOut={<SignInScreen />} waitForFirstDraw={waitForFirstDraw}>
       {app}
     </SignInGate>,
   );
@@ -297,7 +297,7 @@ test('a browser that was signed in last time draws what the app asks while the p
   rememberSignedIn(true);
   const provider = standInSignIn({ loaded: false, person: { id: 'p1', email: null } });
   render(
-    <SignInGate provider={provider} placeholder={<div role="progressbar" />} whileReturning={<div role="banner" />} signedOut={<SignInScreen />}>
+    <SignInGate updateLine="own" provider={provider} placeholder={<div role="progressbar" />} whileReturning={<div role="banner" />} signedOut={<SignInScreen />}>
       <App />
     </SignInGate>,
   );
@@ -341,7 +341,7 @@ describe('sign-up by emailed code', () => {
 
   function drawWith(provider: StandInSignIn, signUp: boolean) {
     return render(
-      <SignInGate provider={provider} placeholder={<div role="progressbar" />} signedOut={<NewAddressScreen />} signUp={signUp}>
+      <SignInGate updateLine="own" provider={provider} placeholder={<div role="progressbar" />} signedOut={<NewAddressScreen />} signUp={signUp}>
         <App />
       </SignInGate>,
     );
@@ -389,7 +389,7 @@ test('with no provider, the gate draws the app with no sign-in, no sign-out and 
     return null;
   }
   render(
-    <SignInGate provider={null} placeholder={<div role="progressbar" />} signedOut={<SignInScreen />}>
+    <SignInGate updateLine="own" provider={null} placeholder={<div role="progressbar" />} signedOut={<SignInScreen />}>
       <App />
       <Who />
     </SignInGate>,

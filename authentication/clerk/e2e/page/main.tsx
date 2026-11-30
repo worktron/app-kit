@@ -24,7 +24,7 @@ function App() {
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <SignInGate
+    <SignInGate updateLine="own"
       provider={provider}
       placeholder={null}
       placeholderWithLine={(line) => <p role="status">{line}</p>}

@@ -652,6 +652,22 @@ const AGE: Feature = {
   present: async (app) => ({ lacks: where(ownAges(app)) }),
 }
 
+// An app on the sign-in gate that still places the update line by hand, screen by screen, where the gate draws it itself,
+// pinned along the bottom of the window (from the version with `updateLine`). Inside a gate on that version a placed line
+// draws nothing, so the placements are leftovers, named with where they are for the app's thread to remove; on an older
+// version they are the line, out of view once the page scrolls. An app with no gate (Messages Service) places it once,
+// and its placed line pins itself, so it is not asked.
+const PLACED_LINE = '<(UpdateLine|NewBuildLine)([^[:alnum:]_]|$)'
+/** The files the app ships that place the update line by hand. */
+const placedLines = (app: Landed) => app.grep(PLACED_LINE, SHIPPED)
+const GATE_LINE: Feature = {
+  feature: 'the update line drawn by the sign-in gate',
+  readme: 'The update line',
+  names: ['SignInGate', 'UpdateLine', 'NewBuildLine', 'updateLine'],
+  appliesTo: (app) => ships(app, '<SignInGate([^[:alnum:]_]|$)') && placedLines(app).length > 0,
+  present: async (app) => ({ lacks: `placed by hand in ${where(placedLines(app)).replace(/^its own in /, '')}` }),
+}
+
 export const FEATURES: Feature[] = [
   ONE_TAP,
   HOSTED_SIGN_IN,
@@ -678,6 +694,7 @@ export const FEATURES: Feature[] = [
   WINDOWS_UPDATES,
   TOOLBAR_ICON,
   AGE,
+  GATE_LINE,
 ]
 
 /**
