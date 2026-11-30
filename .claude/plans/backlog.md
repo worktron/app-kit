@@ -1517,3 +1517,10 @@ How to reproduce: in two checkouts of app-kit whose tauri/window/plugin/src/lib.
 The workaround used for that landing was touching the branch's plugin sources before landing, so its build was newer. A fix keeps the sharing that makes gates fast for dependencies: for example a target folder per checkout for the kit's own crates only (Cargo cannot split that today), a stamp in the shared folder naming the checkout and tree that last built each plugin with a rebuild when it differs, taken under a lock held across build and test, or Cargo's checksum freshness once it is stable.
 
 Done when: a gates run in one checkout never runs another checkout's build of a kit plugin, held by a test that builds two checkouts with different plugin sources against one shared folder and fails on the current gates.
+
+## swift-mac-watch · The Mac release watcher releases Swift Mac apps after each landing, as it does Tauri ones
+Written by: app-kit/swift-updater
+
+Goal: `app-kit mac watch` (tauri/mac-release/watch.ts) releases a Tauri Mac app by itself after each landing on its main, finding the app by `"app-kit": { "mac-release": … }` in its package.json and asking its releases repository which commit was released last. A Swift Mac app on the kit since v0.97.0 releases only by hand, with `app-kit mac release` in its folder (swift/mac-release/release.ts), so a landed fix reaches people only when someone remembers to run it. Teach the watcher to find a Swift app by `"swift-release"` and run its own pinned kit's release there, reading the last released commit from the GitHub release notes, or for a folder target from the feed it published, which the watcher cannot reach through GitHub. Idea from the swift-updater thread, 2026-11-30.
+
+Done when: a made-up Swift app whose main moves is released once by a watcher pass and skipped on the next, held by a unit test beside the Tauri watcher's, and the README's "Updates for a Swift app" says the watcher releases it.
