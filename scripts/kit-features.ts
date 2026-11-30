@@ -642,7 +642,9 @@ const where = (paths: string[]) =>
 const AGE: Feature = {
   feature: "how long ago in the kit's words",
   readme: 'web/: the web client kit',
-  names: ['app-kit/web/age', 'age'],
+  // Only the import name: the entry looks for an app's own copy, never the word `age`, which as a word search of the kit
+  // matches inside every "page" and "message" and slowed the test that holds these names past its limit.
+  names: ['app-kit/web/age'],
   // Only an app with its own is asked: one with none, on the kit's age or showing no ages, has nothing to show.
   appliesTo: (app) => ownAges(app).length > 0,
   present: async (app) => ({ lacks: where(ownAges(app)) }),
