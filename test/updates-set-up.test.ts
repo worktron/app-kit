@@ -91,7 +91,7 @@ function runner() {
       world.item = PUBLIC_KEY;
       return ok('created\n');
     }
-    if (line === 'security find-identity -p codesigning -v') {
+    if (line === 'security find-identity -p codesigning -v' || line === 'security find-identity -p codesigning') {
       const listed = world.identities.map((fingerprint, at) => `  ${at + 1}) ${fingerprint} "Developer ID Application: Example Person (TEAM123456)"`);
       return ok(`${[...listed, `  ${listed.length + 1}) 9999999999999999999999999999999999999999 "Example Code Signing"`].join('\n')}\n     ${listed.length + 1} valid identities found\n`);
     }
@@ -300,4 +300,16 @@ test("a native app whose icon XcodeGen's pre-generation step may draw is said as
   const icon = printed.filter((line) => /icon/i.test(line));
   expect(icon).toHaveLength(1);
   expect(icon[0]).toStartWith("[updates] not checked: the App Store icon, which project.yml's options.preGenCommand may draw");
+});
+
+test("a signing identity the config names that this Mac's keychain lacks stops for a person, and the release line waits", async () => {
+  makeApp({
+    ...DEMO,
+    'src-tauri/tauri.conf.json': `${JSON.stringify({ productName: 'Demo', version: '0.1.0', identifier: 'com.example.demo', bundle: { macOS: { signingIdentity: SECOND_FINGERPRINT } } }, null, 2)}\n`,
+  });
+  const { code } = await setUp();
+  expect(code).toBe(3);
+  expect(json('src-tauri/tauri.conf.json').bundle.macOS.signingIdentity).toBe(SECOND_FINGERPRINT);
+  expect(json('package.json')['app-kit']['mac-release']).toBeUndefined();
+  expect(printed.some((line) => line.startsWith('[updates] a person must:') && line.includes(`no code signing identity "${SECOND_FINGERPRINT}"`))).toBe(true);
 });

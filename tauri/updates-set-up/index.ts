@@ -24,6 +24,7 @@ import { runCommand, type Run } from '../../command-line/run.ts';
 import type { Env } from '../build-env.ts';
 import { keyItem, moveCommand, OLD_VAULT, readNameAndVersion, releasesRepository, VAULT } from '../mac-release/app.ts';
 import { saveNewKey } from '../mac-release/key.ts';
+import { identityName } from '../mac-release/release.ts';
 import { AppStoreConnect, type AppStoreConnectOptions } from '../testflight/app-store-connect.ts';
 import { itemFields, lastLine, notFound, readKey, readToken } from '../testflight/key.ts';
 import { nativeIconProblem, nativeProject } from '../testflight/native.ts';
@@ -108,11 +109,6 @@ const IOS_PLIST_TEXT = `<?xml version="1.0" encoding="UTF-8"?>
 </dict>
 </plist>
 `;
-
-/** The fingerprints of every valid code signing identity the keychain holds, self-signed ones too. */
-export function validFingerprints(listing: string): string[] {
-  return [...listing.matchAll(/^\s*\d+\)\s+([0-9A-F]{40})\s+"/gm)].map((match) => match[1]!);
-}
 
 /** How long one op or security call may take before it counts as failed, rather than waiting on a prompt for good. */
 const OP_LIMIT_MS = 120_000;
@@ -258,13 +254,18 @@ export async function updatesSetUp(options: SetUpOptions): Promise<0 | 1 | 3> {
     }
     const macOS = child(child(config, 'bundle'), 'macOS');
     const identity = typeof macOS.signingIdentity === 'string' ? macOS.signingIdentity.trim() : '';
+    // Every identity, as the release reads them: a self-signed one is untrusted until marked so, and still signs.
+    const every = await run(['security', 'find-identity', '-p', 'codesigning'], { env, timeoutMs: OP_LIMIT_MS });
+    if (identity && identity !== '-' && identityName(every.out, identity) === null) {
+      say('a person must', `this Mac's keychain has no code signing identity "${identity}", which ${where(shell)}'s src-tauri/tauri.conf.json names, so its release cannot sign; add it to the keychain or name one it holds`);
+    }
     if (!identity || identity === '-') {
       let chosen = options.identity ?? null;
-      const listing = await run(['security', 'find-identity', '-p', 'codesigning', '-v'], { env, timeoutMs: OP_LIMIT_MS });
-      if (chosen && !validFingerprints(listing.out).includes(chosen)) {
-        say('a person must', `the keychain holds no valid code signing identity with the fingerprint ${chosen}; security find-identity -p codesigning -v lists those it holds`);
+      if (chosen && identityName(every.out, chosen) === null) {
+        say('a person must', `the keychain holds no code signing identity with the fingerprint ${chosen}; security find-identity -p codesigning lists those it holds`);
         chosen = null;
       } else if (!chosen) {
+        const listing = await run(['security', 'find-identity', '-p', 'codesigning', '-v'], { env, timeoutMs: OP_LIMIT_MS });
         const found = developerIdFingerprints(listing.out);
         if (found.length === 1) chosen = found[0]!;
         else {
