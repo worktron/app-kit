@@ -18,7 +18,7 @@ import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, 
 import { basename, join } from 'path';
 import packageJson from '../package.json';
 import { appsOf, CHANGES_HEADING, kindOf, land, nextVersion, TRAILER, urgencyOf, urgentLine, urgentReadFailure, withChanges, type LandOptions } from '../scripts/land.ts';
-import type { Alone, AloneAnswer } from '../scripts/land-alone.ts';
+import { metamaxAlone, type Alone, type AloneAnswer } from '../scripts/land-alone.ts';
 
 // git found through PATH on a Mac is Apple's launcher, which looks up the developer tools on every call before it starts
 // the real git, about half again the time of each of the hundreds of git processes here; the folder `git --exec-path`
@@ -679,7 +679,7 @@ function metamaxStandIn(dir: string) {
   const home = join(dir, 'metamax');
   const log = join(dir, 'metamax.log');
   mkdirSync(join(home, 'scripts/landing-skills'), { recursive: true });
-  writeFileSync(join(home, 'scripts/landing-skills/review.sh'), `echo "review $1 $METAMAX_REVIEW \${METAMAX_REVIEW_BASE:-}" >> "${log}"\necho "review: the stand-in read it"\n[ "$1" != before ] || echo "highs=0" > "$2/summary"\n`);
+  writeFileSync(join(home, 'scripts/landing-skills/review.sh'), `echo "review $1 $METAMAX_REVIEW \${METAMAX_REVIEW_BASE:-}" >> "${log}"\necho "review: the stand-in read it"\n[ "$1" != before ] || [ -e "${join(dir, 'no-summary')}" ] || echo "highs=0" > "$2/summary"\n`);
   writeFileSync(join(home, 'scripts/land-alone-check.ts'), `import { appendFileSync } from 'fs';\nconst [mode, ...args] = process.argv.slice(2);\nappendFileSync(${JSON.stringify(log)}, \`check \${mode} \${args.join(' ')}\\n\`);\nif (process.env.STAND_IN_NO === mode) { console.log(\`land-alone: no: the stand-in says no at \${mode}\`); process.exit(1); }\nconsole.log('land-alone: yes');\n`);
   return { home, log: () => (existsSync(log) ? readFileSync(log, 'utf8') : '') };
 }
@@ -737,6 +737,23 @@ test.concurrent('the landing command without the switch asks no review or check 
   expect(log().trim().split('\n').map((line) => line.split(' ').slice(0, 2).join(' '))).toEqual(['review before', 'check check', 'check push', 'check landed', 'review after']);
   expect(log()).toMatch(new RegExp(`^check push \\S+/by-itself ${(await gitIn(work)('rev-parse', `${main}~1`))}$`, 'm'));
   expect(log()).toMatch(new RegExp(`^check landed \\S+/by-itself ${main}$`, 'm'));
+});
+
+test.concurrent("metamax's steps: a review after main moved that writes no summary is a no though the try before wrote one, and a landed record the check refuses is a line, never a stop", async () => {
+  const { dir, work } = await scratch();
+  const { home } = metamaxStandIn(dir);
+  const shown: string[] = [];
+  const alone = metamaxAlone({ checkPath: join(home, 'scripts/land-alone-check.ts'), cwd: work, env: { ...env, STAND_IN_NO: 'landed' }, write: (text) => shown.push(text) });
+  try {
+    const pin = await mainOnGitHub(work);
+    expect(await alone.review(pin)).toEqual({ ok: true });
+    writeFileSync(join(dir, 'no-summary'), '');
+    expect(await alone.review(pin)).toEqual({ ok: false, stop: 'not-alone', why: "the landing's own review did not read it" });
+    expect(await alone.landed(pin)).toContain(`landed by itself as ${pin.slice(0, 7)}, but its landed-alone line is missing from the review ledger (the stand-in says no at landed)`);
+    expect(shown.join('')).toContain('land-alone: no: the stand-in says no at landed');
+  } finally {
+    alone.done();
+  }
 });
 
 test('REVIEW.md lists the landing and the gates as changes that land only with a go, read as metamax reads the list', () => {

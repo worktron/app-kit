@@ -73,6 +73,8 @@ export function metamaxAlone({ checkPath, cwd, env = process.env, write = (text)
   return {
     async review(pin) {
       if (missing) return no(missing);
+      // A try after main moved reviews again: only this review's summary may answer whether it read the branch.
+      rmSync(join(state, 'summary'), { force: true });
       const status = await shown(['bash', review, 'before', state], { METAMAX_REVIEW: 'block', METAMAX_REVIEW_BASE: pin });
       if (status === 3) return { ok: false, stop: 'review', why: 'the review stopped the landing (exit 3)' };
       if (status !== 0) return no(`the landing's own review could not run (exit ${status})`);
@@ -93,9 +95,21 @@ export function metamaxAlone({ checkPath, cwd, env = process.env, write = (text)
     },
     async landed(sha) {
       if (missing) return `landed by itself as ${sha.slice(0, 7)}, but its landed-alone line is missing from the review ledger: ${missing}`;
-      const { status, text } = await asked('landed', keep, sha);
-      await shown(['bash', review, 'after', state, sha]);
-      return status === 0 ? null : `landed by itself as ${sha.slice(0, 7)}, but its landed-alone line is missing from the review ledger (${reasonOf(text)}): say so in the notice; the two-week count will miss this landing`;
+      // Main has moved by now, so nothing here may throw: a failure is a line, and the landing stays landed.
+      const missed = (why: string) => `landed by itself as ${sha.slice(0, 7)}, but its landed-alone line is missing from the review ledger (${why}): say so in the notice; the two-week count will miss this landing`;
+      let said: string | null;
+      try {
+        const { status, text } = await asked('landed', keep, sha);
+        said = status === 0 ? null : missed(reasonOf(text));
+      } catch (error) {
+        said = missed(error instanceof Error ? error.message : String(error));
+      }
+      try {
+        await shown(['bash', review, 'after', state, sha]);
+      } catch (error) {
+        write(`review: the after-landing step could not start: ${error instanceof Error ? error.message : String(error)}\n`);
+      }
+      return said;
     },
     done() {
       if (state) rmSync(state, { recursive: true, force: true });
