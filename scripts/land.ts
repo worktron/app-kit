@@ -39,7 +39,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { olderThan, type Unread } from './apps.ts'
-import { metamaxAlone, type Alone } from './land-alone.ts'
+import { metamaxAlone, type Alone, type AloneAnswer } from './land-alone.ts'
 
 export type Kind = 'minor' | 'patch' | 'none'
 export type Outcome = { landed: true; sha: string; version?: string; urgency?: Urgency; apps?: string[] } | { landed: false; reason: string; stop?: 'not-alone' | 'review' }
@@ -299,9 +299,16 @@ export async function land({ cwd, runGates = runGatesScript, tries = 3, log = ()
     if (alone) {
       // On the branch, not the detached head: the review keeps its record under the branch's name. Its sign-off line
       // may amend the commit, never the files. A no puts the branch back where it started, as every stop does.
+      // A step that throws puts the branch back too, before the error goes on.
       log('landing by itself, if its review and check say yes; else nothing is pushed and the owner is asked')
-      let said = await alone.review(pin)
-      if (said.ok) said = await alone.check(pin, original)
+      let said: AloneAnswer
+      try {
+        said = await alone.review(pin)
+        if (said.ok) said = await alone.check(pin, original)
+      } catch (error) {
+        await must('checkout', '-q', '-f', '-B', branch, original)
+        throw error
+      }
       if (!said.ok) {
         await must('checkout', '-q', '-f', '-B', branch, original)
         return { landed: false, reason: said.why, stop: said.stop }

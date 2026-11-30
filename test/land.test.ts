@@ -618,6 +618,23 @@ test.concurrent('by itself, a review that stops the landing pushes nothing and s
   expect(await mainOnGitHub(work)).toBe(main);
 });
 
+test.concurrent('by itself, a review step that throws puts the branch back before the error goes on, and pushes nothing', async () => {
+  const { work, git } = await scratch();
+  await branch(work, 'change', release('A change apps never notice', 'none'));
+  await moveMain(work, 'elsewhere.txt', "Another thread's file\n");
+  const [main, { sha: before }] = await Promise.all([mainOnGitHub(work), headOf(work)]);
+  const { alone, runGates } = aloneStub(work);
+  alone.check = async () => {
+    throw new Error('the check could not start');
+  };
+  // Caught by hand, as the missing package.json test says why.
+  const failure = await landIn(work, { alone, runGates }).then(() => undefined, (error: Error) => error.message);
+  expect(failure).toBe('the check could not start');
+  expect(await headOf(work)).toEqual({ branch: 'change', sha: before });
+  expect(await git('status', '--porcelain')).toBe('');
+  expect(await mainOnGitHub(work)).toBe(main);
+});
+
 test.concurrent('by itself, the check before the push saying no after the gates passed pushes nothing and puts the branch back', async () => {
   const { work } = await scratch();
   await branch(work, 'change', release('A change apps never notice', 'none'));
