@@ -331,7 +331,10 @@ export async function updatesSetUp(options: SetUpOptions): Promise<0 | 1 | 3> {
       const project = nativeProject(folder);
       if ('error' in project) return say('failed', project.error);
       bundleId = project.bundleId;
-      const icon = nativeIconProblem(folder, project);
+      // An icon XcodeGen's options.preGenCommand draws is there only once the project is generated, which the upload does
+      // before its own check; set-up generates nothing, so it leaves that icon to the upload.
+      const drawn = (Bun.YAML.parse(readFileSync(join(folder, 'project.yml'), 'utf8')) as { options?: { preGenCommand?: unknown } } | null)?.options?.preGenCommand;
+      const icon = drawn ? null : nativeIconProblem(folder, project);
       if (icon) say('a person must', icon);
     } else {
       // The export-compliance answer App Store Connect otherwise asks of every build.
