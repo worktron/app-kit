@@ -86,6 +86,11 @@ const FILES: Record<string, { mode: string; text: string | Buffer } | { submodul
   'docs/case.md': { mode: '100644', text: 'lower case first\n' },
   'NOTES.MD': { mode: '100644', text: 'RAILWAY_DEPLOYMENT_DRAINING_SECONDS=10\n' },
   'crates/menu/Cargo.toml': { mode: '100644', text: 'tauri-plugin-app-kit-window = "1"\n' },
+  // A Swift app on the kit, its release settings in a package.json of its own, and the edges of its search.
+  'mac/Sources/App.swift': { mode: '100644', text: 'import MacApp\nimport AppUpdates\n  import MenuBarTheme\n' },
+  'mac/package.json': { mode: '100644', text: '{ "app-kit": { "swift-release": {} } }\n' },
+  'mac/Tests/AppTests.swift': { mode: '100644', text: 'import MacApp\n' },
+  'node_modules/kit/Sources/Kit.swift': { mode: '100644', text: 'import MacApp\n' },
   'node_modules/plugin/Cargo.toml': { mode: '100644', text: 'tauri-plugin-app-kit-window = "1"\n' },
   'src-tauri/target/debug/build/out.rs': { mode: '100644', text: RUST },
   'src-tauri/tests/window.rs': { mode: '100644', text: RUST },

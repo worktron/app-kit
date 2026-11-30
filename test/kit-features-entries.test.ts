@@ -517,3 +517,19 @@ test('a Mac app that releases and builds for Windows on GitHub names its Windows
   // A root package.json that is not JSON says nothing.
   expect(await verdict(WINDOWS, { ...workflow, 'package.json': '{ "app-kit": ' })).toBe('not asked');
 });
+
+test("a Swift Mac app on the kit imports the updates package and names where it releases; a Tauri app is not asked", async () => {
+  const UPDATES = 'Swift Mac app updates from its own signed feed';
+  const app = 'import AppKit\nimport MacApp\n\n@main struct Example {}\n';
+  const settings = { 'package.json': JSON.stringify({ name: 'example', 'app-kit': { 'swift-release': { build: 'bash build.sh', app: 'build/Example.app', identity: 'Example', publish: { folder: '../site/mac' } } } }) };
+  // A menu bar app on the theme and the Mac app package, before and after.
+  expect(await verdict(UPDATES, { 'Sources/App.swift': app })).toBe('lacks');
+  expect(await verdict(UPDATES, { 'Sources/App.swift': app, 'Sources/Updates.swift': 'import AppUpdates\n', ...settings })).toBe('has');
+  // The package taken in, but no release settings: no build would ever ask the feed.
+  expect(await verdict(UPDATES, { 'mac/Sources/App.swift': 'import MenuBarTheme\nimport AppUpdates\n' })).toBe('lacks');
+  // A word in a comment is not an import, and the kit's copy under node_modules is not the app's.
+  expect(await verdict(UPDATES, { 'Sources/App.swift': `${app}// import AppUpdates later\n`, 'node_modules/app-kit/swift/updates/Sources/AppUpdates/Updates.swift': 'import MacApp\n', ...settings })).toBe('lacks');
+  // A Tauri app, and Swift on no kit package.
+  expect(await verdict(UPDATES, { 'src-tauri/Cargo.toml': '[package]\nname = "example"\n', ...settings })).toBe('not asked');
+  expect(await verdict(UPDATES, { 'Sources/App.swift': 'import SwiftUI\n' })).toBe('not asked');
+});

@@ -153,6 +153,21 @@ const USAGE = `app-kit <part> <command>
                               1Password's TestFlight vault, and print the plugins.updater
                               block for tauri.conf.json, with <owner>/<repository> the
                               releases' public repository; refuses when the key exists
+  mac release [--token-only] [--first-release]
+                              from a Swift app's folder, whose package.json has
+                              "app-kit": { "swift-release": … }: build it with its own
+                              build command at landed code, sign it, notarize it for a
+                              Developer ID, sign the update with its Sparkle key from
+                              1Password's TestFlight vault, and publish it to its target,
+                              a public GitHub repository's releases or a folder its own
+                              deploy serves; --first-release takes a folder feed that is
+                              not found as no release yet; exits 0 published, 3 the app
+                              did not build, 4 it holds this Mac's folder paths, 1 else
+  mac key                     from a Swift app's folder: make its Sparkle update key,
+                              once, keep it in 1Password's TestFlight vault, and print the
+                              Info.plist lines; refuses when the key exists
+  mac sparkle <folder>        copy the kit's pinned Sparkle.framework into <folder>, an
+                              app's Contents/Frameworks, downloading and checking it once
   play upload                 from a Tauri app's checkout: build its Android App Bundle
                               signed with its upload key from 1Password's TestFlight vault,
                               numbered one past every build Google Play holds, and put it
@@ -324,7 +339,16 @@ async function icons([command, ...args]: string[]): Promise<boolean> {
 
 async function mac([command, ...args]: string[]): Promise<boolean> {
   let code: number
-  if (command === 'release' && (args.length === 0 || (args.length === 1 && args[0] === '--token-only'))) {
+  // A Swift app's folder (release settings in its package.json, no src-tauri) releases and makes its key the Swift way.
+  const swift = (await import('../swift/mac-release/app.ts')).isSwiftApp(process.cwd())
+  const flags = new Set(args)
+  if (command === 'release' && swift && args.every((arg) => arg === '--token-only' || arg === '--first-release') && flags.size === args.length) {
+    code = await (await import('../swift/mac-release/release.ts')).releaseSwift({ cwd: process.cwd(), tokenOnly: flags.has('--token-only'), firstRelease: flags.has('--first-release') })
+  } else if (command === 'key' && swift && args.length === 0) {
+    code = await (await import('../swift/mac-release/key.ts')).makeSwiftKey({ cwd: process.cwd() })
+  } else if (command === 'sparkle' && args.length === 1 && !args[0]!.startsWith('-')) {
+    code = await (await import('../swift/mac-release/sparkle.ts')).copySparkle(args[0]!)
+  } else if (command === 'release' && !swift && (args.length === 0 || (args.length === 1 && args[0] === '--token-only'))) {
     code = await (await import('../tauri/mac-release/release.ts')).release({ cwd: process.cwd(), tokenOnly: args[0] === '--token-only' })
   } else if (command === 'watch') {
     let ghUser: string | undefined

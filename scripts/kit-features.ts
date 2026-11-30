@@ -550,6 +550,24 @@ const WINDOWS_UPDATES: Feature = {
   present: async (app) => has(typeof rootAppKit(app)[WINDOWS_RELEASE_KEY] === 'string'),
 }
 
+// A Mac app written in Swift on the kit (its Swift imports the menu bar theme or the Mac app package) updates itself from
+// a signed feed of its own: its Swift imports the updates package, and a package.json says where `app-kit mac release`
+// publishes (README's "Updates for a Swift app"). An app with no Swift on the kit's packages, as a Tauri app, is not asked.
+const SWIFT_SOURCES = [':(glob)**/*.swift', ':(exclude,glob)**/node_modules/**', ':(exclude,glob)**/.*/**', ':(exclude,glob)**/Tests/**']
+const SWIFT_UPDATES_MODULE = 'AppUpdates'
+const SWIFT_RELEASE_KEY = 'swift-release'
+const SWIFT_UPDATES: Feature = {
+  feature: 'Swift Mac app updates from its own signed feed',
+  readme: 'Updates for a Swift app',
+  names: ['MacApp', 'MenuBarTheme', SWIFT_UPDATES_MODULE, SWIFT_RELEASE_KEY],
+  appliesTo: (app) => app.grep('^[[:space:]]*import[[:space:]]+(MacApp|MenuBarTheme)([[:space:]]|$)', SWIFT_SOURCES).length > 0,
+  present: async (app) =>
+    has(
+      app.grep(`^[[:space:]]*import[[:space:]]+${SWIFT_UPDATES_MODULE}([[:space:]]|$)`, SWIFT_SOURCES).length > 0 &&
+        app.grep(`"${SWIFT_RELEASE_KEY}"`, [':(glob)**/package.json', ':(exclude,glob)**/node_modules/**']).length > 0,
+    ),
+}
+
 // An extension whose toolbar icons are drawn in one colour (--toolbar-color in a package.json script) shows them dark on
 // a dark toolbar unless its worker turns on toolbar-icon.js. The kit's copy of that file defines the function and the
 // copied hidden page imports from it, so what counts is a file that imports it and calls it. Chrome's own Light or Dark
@@ -692,6 +710,7 @@ export const FEATURES: Feature[] = [
   HISTORY,
   FIND,
   WINDOWS_UPDATES,
+  SWIFT_UPDATES,
   TOOLBAR_ICON,
   AGE,
   GATE_LINE,

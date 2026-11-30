@@ -9,7 +9,9 @@
 # Messages and Contacts databases, and its lint, for the Mac, and the iPhone simulator it builds nothing for, with no
 # warnings, and the window plugin's Rust tests and its lint, for the Mac,
 # the iPhone simulator and Android, with no warnings, since its warnings would show in every app's build, and the Swift
-# packages' tests and their bare swiftc builds, the menu bar theme's and the Mac app package's, with no warnings either.
+# packages' tests and their bare swiftc builds, the menu bar theme's, the Mac app package's and the updates package's,
+# with no warnings either, and the updates package end to end: a fixture app released twice by `app-kit mac release`
+# to a folder served on this Mac, whose first copy updates itself to the second, off the screen.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 bun install --frozen-lockfile >/dev/null
@@ -42,6 +44,10 @@ bash swift/menu-bar/e2e/swiftc-build.sh
 # The Mac app package the same two ways: its log, launch at login, Dock icon, native host, build, refresh and runner.
 (cd swift/mac-app && swift build -Xswiftc -warnings-as-errors && swift test -Xswiftc -warnings-as-errors)
 bash swift/mac-app/e2e/swiftc-build.sh
+# The updates package the same two ways, against the kit's pinned Sparkle, then end to end (swift/updates/e2e/install.ts,
+# which runs the bare swiftc build itself): a background-only fixture that never comes to the front.
+(cd swift/updates && swift build -Xswiftc -warnings-as-errors && swift test -Xswiftc -warnings-as-errors)
+bun swift/updates/e2e/install.ts
 # The window recording program, a Swift package built only by Swift's package manager, as command-line/window-recording.ts
 # builds it. Its tests make no display and record nothing, so they need no Screen Recording permission.
 (cd swift/window-recording && swift build -Xswiftc -warnings-as-errors && swift test -Xswiftc -warnings-as-errors)

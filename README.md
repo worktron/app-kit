@@ -7,7 +7,7 @@ The baseline every app of ours ships with, written once instead of copied from t
 | `web/` | `app-kit/web`, `.../server`, `.../first-paint`, `.../push/server`, `.../push/vite`, `.../playwright`, `.../playwright-webkit` | Web apps: the web client kit, the MUI theme for each look, its sign-in gate and the provider interface the gate takes, the server's sending of the built page, a Vite plugin for the first frame, notifications for a web app on the Home Screen with their worker and the server's sending, and the steps browser tests share. |
 | `extension/` | `app-kit/extension/...` | Browser extensions: the worker files Chrome loads, the Amazon requests never sent among them, the plain look's stylesheet for their pages, the native host, the test harness. |
 | `tauri/` | `app-kit/tauri/sign-in`, `.../sign-in/server`, `app-kit/tauri/iphone-notifications`, `.../iphone-notifications/server`, `app-kit/tauri/iphone-sign-in`, `app-kit/tauri/iphone-dictation`, `app-kit/tauri/iphone-health`, `app-kit/tauri/window`, `app-kit/tauri/playwright` | Mac and iPhone apps built with Tauri: a window onto the hosted site, with the plugin the shell builds and the Mac menu bar; desktop sign-in through the browser, with its server routes; iPhone notifications through Apple's push service, with the plugin the shell builds and the server's sending; iPhone sign-in in Apple's sign-in sheet, with its plugin; iPhone dictation with punctuation through Apple's speech recognizer, with its plugin; the sleep in Apple Health, and the heart rate for an app that asks, sent to the app's server, with its plugin; the `app-kit iphone run` command, which builds the app and starts it on a Simulator or a paired iPhone, with at most two Simulators on the Mac at once, each shut down 10 minutes after its app starts; the `app-kit iphone-simulator quiet` command, which keeps a simulator silent and boots it without its wallpaper and widgets; the `app-kit testflight` commands, which upload an iPhone build after each landing; the `app-kit mac` commands, which publish a Mac release every installed copy updates itself to; the bridge faked for browser tests. |
-| `swift/` | the Swift files of `swift/menu-bar` and `swift/mac-app`, built by the app | Mac apps built in Swift: the menu bar theme, with its panel, pieces, tokens and bundled font, and a window's pieces and controls in the plain look; and the Mac app package: the log, launch at login, the Dock icon while a window is open, the native messaging host, the build for About, the refresh after wake and a program run with a time limit. |
+| `swift/` | the Swift files of `swift/menu-bar`, `swift/mac-app` and `swift/updates`, built by the app | Mac apps built in Swift: the menu bar theme, with its panel, pieces, tokens and bundled font, and a window's pieces and controls in the plain look; and the Mac app package: the log, launch at login, the Dock icon while a window is open, the native messaging host, the build for About, the refresh after wake and a program run with a time limit; and updates from the app's own signed feed, with `app-kit mac release` publishing to a GitHub repository or a folder its server serves. |
 | `command-line/` | `app-kit/command-line` | Command-line tools: the `--version` line with the commit it runs from, help and wrong usage with their exit codes, color on a terminal only, opening the browser with an off switch, the warning when installed from a worktree, a secret read from 1Password, and the runner for outside programs with a time limit. |
 | `authentication/` | `app-kit/authentication/clerk`, `.../clerk/server`, `.../clerk/playwright`, `.../clerk/testing`, `.../stand-in`, `.../stand-in/playwright`, `.../agent-keys`, `.../agent-keys/openapi`, `.../agent-keys/testing`, `.../server-sign-in` | Who is calling: Clerk's adapter, with its test steps and a stand-in for its server API, the test stand-in, keys for agents with their API reference and a check of every route, and whether a server requires sign-in. |
 | `server/` | `app-kit/server/start`, `app-kit/server/every`, `app-kit/server/process-usage`, `app-kit/server/ask-model`, `app-kit/server/google`, `app-kit/server/postgres`, `app-kit/amazon-orders`, `app-kit/amazon-cart` | Server-only pieces no kind of app owns: the server's start and its clean stop, a job on a clock, one reading of what a Mac process has used and the cores each used between two readings, what a refusal from Google means, the Postgres database opener on Drizzle, and reading Amazon's order, cart and product pages, the last into the request that adds to a cart. |
@@ -2472,7 +2472,7 @@ After that every `bun run app-kit play upload` sends the next build. A build num
 
 ## swift/: Mac apps built in Swift
 
-What a Mac app written in Swift takes from the kit: the menu bar theme, with a window's pieces in the plain look, and the Mac app package, what every Swift Mac app writes for itself. A Swift app builds the kit's Swift files as they are at a tag, from the copy bun installs, or from any copy of the folder at that tag.
+What a Mac app written in Swift takes from the kit: the menu bar theme, with a window's pieces in the plain look, the Mac app package, what every Swift Mac app writes for itself, and its updates, from a signed feed on GitHub or its own server. A Swift app builds the kit's Swift files as they are at a tag, from the copy bun installs, or from any copy of the folder at that tag.
 
 ### Menu bar theme
 
@@ -2722,6 +2722,72 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 and a status read in the model is `let outcome = try await Program.run(bun, arguments: ["bin/status.ts", "--json"], directory: checkout, limit: 30)`, with `outcome.timedOut` written to the log when the limit stopped it.
 
 The gates run the package's Swift tests (`swift test` in `swift/mac-app`) and its bare `swiftc` build (`e2e/swiftc-build.sh`), in Swift 5 mode and against the newest macOS 26 SDK at the macOS 14 floor, at no warnings. Every test writes only to its own folder in `/tmp/app-kit-tests/<pid>`, and `StaysOffTheMachineTests` fails a test file that reaches the Mac's own login item, Dock, app in front, Chrome folder or notification centers. What no test reaches is macOS itself: a real login item, a real window coming forward, and Chrome starting the host, which each app checks once it takes the package in.
+
+### Updates for a Swift app
+
+A Swift Mac app on the kit updates itself from a signed feed of its own, with Sparkle, the updater most Mac apps outside the App Store use, at the one version the kit pins (2.10.1). Two halves: `swift/updates`, a Swift package with one module, `AppUpdates`, that the app runs, and `app-kit mac release`, which builds, signs and publishes each release. The app checks quietly at launch and each time it comes forward, at most hourly; a newer build is downloaded without a word and offered as "Update to <version>", which installs it and restarts the app into it, and Sparkle also puts it in place when the app next quits. Check for Updates… shows its answer in the menu item itself, in the same words as the Tauri apps' item ("Checking for Updates…", "<App> <version> Is Up to Date", "Could Not Check for Updates, Try Again"). Only a build the release made asks the feed, so a build from a checkout never replaces itself with a release.
+
+Where the releases live is chosen per app, in its `package.json`:
+
+- A public GitHub repository of the app's own, which holds only built apps, for an app anyone may download. Each release is a GitHub release, `v<version>`, marked the latest, holding the archive and the feed, and installed copies read `https://github.com/<owner>/<repository>/releases/latest/download/appcast.xml`.
+- A folder the app's own deploy copies to its server, for an app whose server already serves it, such as a hub on the owner's private network. The release writes the archive and `appcast.xml` into the folder, the feed naming the archive by its file name, which Sparkle reads beside the feed, and keeps the newest three archives. The folder is outside the checkout or ignored by git, since the release refuses a checkout with changes. The server serves the folder's files at the address in `SUFeedURL`; that address ends in `/appcast.xml`, and it is https unless the app's Info.plist lets it read that host over http (App Transport Security: `NSAllowsLocalNetworking` for an IP address or a `.local` name, an `NSExceptionDomains` entry for another), which only the app's own private network should need.
+
+```json
+"app-kit": {
+  "swift-release": {
+    "build": "bash scripts/build.sh",
+    "app": "build/My App.app",
+    "identity": "Example Code Signing",
+    "entitlements": "My App.entitlements",
+    "publish": { "github": "<owner>/my-app-releases" }
+  }
+}
+```
+
+or `"publish": { "folder": "../my-app-site/public/mac" }`. `build` is the app's own build command, run by `/bin/sh` in the app's folder, and `app` the app it leaves; `entitlements` is optional, and an app sandboxed by it is refused, since Sparkle's updater needs helpers a sandboxed app must carry that the release takes out. `identity` is a code signing identity's name or SHA-1 fingerprint, as for a Tauri app (Releases and updates, above): the same one for every build, since macOS ties an app's permissions to its signature, and a Developer ID Application certificate for an app other people download, which the release then signs with the hardened runtime and a secure timestamp, notarizes and staples, through the same App Store Connect key the Tauri release uses.
+
+Once per app:
+
+1. For a GitHub target, the releases repository, public and not empty: `gh repo create <owner>/<app>-releases --public --add-readme`.
+2. The key that signs its updates, from the app's folder: `bun run app-kit mac key`. It makes an Ed25519 key in this process, keeps it in 1Password's TestFlight vault as "<App> Sparkle update signing key" (the private key and the public key as two fields), handing it to 1Password on standard input, so it is in no program's arguments and no file, and prints the Info.plist lines. It never replaces an item that exists, since a new key would strand every installed copy.
+3. In the app's Info.plist, the printed lines: `SUPublicEDKey`, and `SUFeedURL`, the GitHub address above or the folder's address on the app's server.
+4. Sparkle in the build, at the kit's version. An app built by Swift's package manager or Xcode adds `node_modules/app-kit/swift/updates` as a local package with a dependency on its `AppUpdates` product, which brings Sparkle with it; Xcode embeds the framework, and a build by Swift's package manager alone copies it into the app with `app-kit mac sparkle`, below. A bare `swiftc` build compiles the module as it does the Mac app package, against the framework `app-kit mac sparkle` puts in the app (downloaded once into `~/Library/Caches/app-kit/sparkle/2.10.1` and checked against its SHA-256):
+
+   ```sh
+   kit=node_modules/app-kit/swift/updates
+   bun run app-kit mac sparkle "My App.app/Contents/Frameworks"
+   swiftc -parse-as-library -emit-library -static -emit-module -module-name AppUpdates -F "My App.app/Contents/Frameworks" \
+     -emit-module-path build/AppUpdates.swiftmodule -o build/libAppUpdates.a "$kit"/Sources/AppUpdates/*.swift
+   swiftc -I build -L build -lAppUpdates -F "My App.app/Contents/Frameworks" -framework Sparkle \
+     -Xlinker -rpath -Xlinker @executable_path/../Frameworks -file-prefix-map "$PWD"=app \
+     Sources/*.swift -o "My App.app/Contents/MacOS/My App"
+   ```
+
+   `-file-prefix-map` keeps this Mac's folder paths out of the program, which Swift otherwise writes in for `#file` and `fatalError`: the release searches an app bound for a public GitHub repository for them and refuses it (exit 4).
+5. In the app, one `Updates` for as long as it runs:
+
+   ```swift
+   import AppUpdates
+
+   let updates = Updates { log.note("updates", $0) }
+   appMenu.addItem(updates.menuItem)          // an AppKit menu: the item keeps its own words
+   // or a menu bar panel's footer item: its words updates.item.title, choosable while updates.item.isEnabled,
+   // its action updates.choose(); and updates.cameForward() each time the panel opens, since a menu bar app is not
+   // always made active when it is
+   ```
+
+   Every decision goes to the app's log. The app is started through LaunchServices, as Finder, the Dock, `open` and launch at login start it: Sparkle finds the running copy that way, and takes a copy started by running its program file for one that has quit, installing over it at once.
+
+Each release, from the app's folder, at landed code:
+
+```sh
+bun run app-kit mac release                    # the next version
+bun run app-kit mac release --first-release    # a folder target whose feed is not served yet
+```
+
+It refuses a Mac that is not Apple silicon, a checkout with changes, a HEAD not on `origin/main`, and a folder that differs from it, as the Tauri release does; settings it cannot use; an identity the keychain lacks; a sandboxed app; for GitHub, a repository that is not public, is empty, or gh may not write to; and a key whose public half is not the Info.plist's. It runs the build with `APP_COMMIT` set to the commit and `APP_KIT_MAC_RELEASE=1`, then refuses a built app whose `SUFeedURL` is not its target's, whose public key is not the key's, or that does not embed Sparkle at the kit's version. The version is one past the higher of the last release and the app's own: the latest GitHub release, or for a folder the feed read at `SUFeedURL`, where installed copies read it, never the local folder; a folder feed that is not found stops the release unless `--first-release` says there is none yet. It stamps a copy with the version, marks it as the release's (`AppKitMacRelease`), allows Sparkle's quiet download and turns off Sparkle's own schedule, signs Sparkle's helpers and then the app, never with `--deep`, and for a Developer ID notarizes, staples and checks it with Gatekeeper. It signs the archive with the key read from 1Password into its own process, as the Tauri release reads its key (the service account's token, or `op` signed in; `--token-only` never asks), and publishes. Every line starts `[mac release]`; it exits 0 published, 3 when the app did not build, 4 when it holds this Mac's folder paths, and 1 for anything else. A Swift app releases by hand: the watcher that releases after each landing (above) takes Tauri apps only.
+
+The gates run the package's Swift tests and its bare `swiftc` build at no warnings, and `swift/updates/e2e/install.ts`, which runs the whole path off the screen: a fixture app released twice by `app-kit mac release` to a folder served over HTTP on this Mac, signed with a throwaway certificate in a keychain of its own, and the first release, started as Finder starts it, finds the second through Sparkle, installs it, restarts into it, and its Check for Updates… says it is up to date. The fixture never draws or comes to the front, and the run deletes what it made, keychain included. What no check reaches is a Developer ID release, notarized, to a real GitHub repository, which each app proves with its first release.
 
 ## command-line/: command-line tools
 
