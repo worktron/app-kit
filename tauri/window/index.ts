@@ -3,6 +3,7 @@ import {
   FULL_SCREEN_EVENT,
   FULL_SCREEN_FLAG,
   MENU_EVENT,
+  MENU_FIND,
   MENU_SETTINGS,
   MENU_SIGN_OUT,
   NEWER_BUILD_EVENT,
@@ -20,13 +21,14 @@ import {
  * loads or listens late still knows: whether the window is in full screen, where its close, minimize and zoom buttons
  * hide; whether a newer build of the app is installed, for the page to offer a restart into it; and where an update from the
  * app's releases stands, for the page to offer Update. Outside the Mac window none is ever set. It also hands the page
- * the menu items that are the page's, Settings… and Sign Out.
+ * the menu items that are the page's, Settings…, Sign Out, and Find… for a page with its own search.
  */
 
 export {
   FULL_SCREEN_EVENT,
   FULL_SCREEN_FLAG,
   MENU_EVENT,
+  MENU_FIND,
   MENU_SETTINGS,
   MENU_SIGN_OUT,
   NEWER_BUILD_EVENT,
@@ -111,12 +113,12 @@ export function updateLink(scheme: string): string {
 
 export { UpdateLine, useUpdate, updateMessage, takeUpdate, restartsTheApp, type Update } from './lines';
 
-/** A menu item the page carries out: Settings… or Sign Out. */
-export type WindowMenuItem = typeof MENU_SETTINGS | typeof MENU_SIGN_OUT;
+/** A menu item the page carries out: Settings…, Sign Out, or Find… for a page with its own search. */
+export type WindowMenuItem = typeof MENU_SETTINGS | typeof MENU_SIGN_OUT | typeof MENU_FIND;
 
 /**
- * Runs `act` each time `item` is chosen from the Mac window's menu, which `AppMenu` builds with `.settings()` or
- * `.sign_out()`. The window has already come forward. Outside the Mac window it never runs.
+ * Runs `act` each time `item` is chosen from the Mac window's menu, which `AppMenu` builds with `.settings()`,
+ * `.sign_out()` or `.find_handed_to_page()`. The window has already come forward. Outside the Mac window it never runs.
  */
 export function useWindowMenu(item: WindowMenuItem, act: () => void): void {
   const latest = useRef(act);

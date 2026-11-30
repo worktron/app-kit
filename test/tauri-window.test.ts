@@ -20,6 +20,7 @@ import {
   FULL_SCREEN_EVENT,
   FULL_SCREEN_FLAG,
   MENU_EVENT,
+  MENU_FIND,
   MENU_SETTINGS,
   MENU_SIGN_OUT,
   NEWER_BUILD_EVENT,
@@ -102,11 +103,12 @@ test('the Mac window tells the page where an update stands under the names its h
   expect(states).toEqual([...UPDATE_STATES]);
 });
 
-test("the Mac menu hands the page Settings and Sign Out under the names its hook reads", () => {
+test("the Mac menu hands the page Settings, Sign Out and Find under the names its hook reads", () => {
   const rust = read('src/menu.rs');
   expect(constant(rust, 'MENU_EVENT')).toBe(MENU_EVENT);
   expect(constant(rust, 'SETTINGS')).toBe(MENU_SETTINGS);
   expect(constant(rust, 'SIGN_OUT')).toBe(MENU_SIGN_OUT);
+  expect(constant(rust, 'FIND')).toBe(MENU_FIND);
 });
 
 test("the menu check's lines are the words the release's judge reads, and each kit item's line is one the kit logs", () => {
@@ -339,6 +341,17 @@ test('a menu hook runs for its own item each time it is chosen, with the newest 
   unmount();
   choose(MENU_SETTINGS);
   expect(chosen).toEqual(['first', 'second']);
+});
+
+test("a page with its own search hears Find… under its own name, and the other items' hooks do not", () => {
+  const choose = (item: string) => window.dispatchEvent(new CustomEvent(MENU_EVENT, { detail: item }));
+  const chosen: string[] = [];
+  renderHook(() => {
+    useWindowMenu(MENU_FIND, () => chosen.push('find'));
+    useWindowMenu(MENU_SETTINGS, () => chosen.push('settings'));
+  });
+  choose(MENU_FIND);
+  expect(chosen).toEqual(['find']);
 });
 
 // The Rust registers the Kotlin half by its package and class name, which Tauri's Android build finds only if they match

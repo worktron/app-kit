@@ -1,5 +1,6 @@
 //! Find in page on the Mac: Edit > Find > Find… (⌘F), Find Next (⌘G) and Find Previous (⇧⌘G), and the find bar they
-//! open at the top right of the window, over the page: the words, "3 of 12", back and next, and Done.
+//! open at the top right of the window, over the page: the words, "3 of 12", back and next, and Done. For an app whose
+//! page has its own search, Find… goes to the page and the bar opens on Find in Page… (⇧⌘F) instead (menu.rs).
 //!
 //! The search is WebKit's own, the one Safari uses, through the calls WebKit's own test browser (MiniBrowser) makes:
 //! `_findString:options:maxCount:` marks every match and scrolls to the current one, and the find delegate it answers
@@ -333,6 +334,21 @@ fn close() {
         }
     });
     log::info!("find: the find bar closed");
+}
+
+/// Find… handed to the page (`AppMenu::find_handed_to_page`): an open bar closes first, giving the web view the keys
+/// back, since while the bar's field holds them the page's own search field cannot take them. A closed bar is left as
+/// it is. Sent through the web view, ahead of the page's script, which reaches it after.
+pub(crate) fn close_for_the_page<R: Runtime>(window: &tauri::WebviewWindow<R>) {
+    let reached = window.with_webview(|_| {
+        let open = BAR.with(|bar| bar.borrow().as_ref().is_some_and(|bar| !bar.panel.isHidden()));
+        if open {
+            close();
+        }
+    });
+    if reached.is_err() {
+        log::warn!("could not reach the window's web view to close the find bar before the page's own find");
+    }
 }
 
 /// Shows WebKit's answer for `words`, unless the field holds other words by now: each change to the field starts a

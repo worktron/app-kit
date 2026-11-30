@@ -11,6 +11,9 @@
 // find-page.png in target/find-pictures/<its process id>/ in the plugin's folder, and fails unless the page's picture
 // holds the marks' yellow.
 //
+// Last, the menu is swapped for the one an app whose page has its own search builds (`AppMenu::find_handed_to_page`):
+// Find in Page… opens the bar, and Find… closes it, gives the web view the keys back and hands the page `find`.
+//
 // Not held here: a key pressed on the keyboard. A window in a process barred from the Dock can never be the key window,
 // so ⌘F, ⌘G and ⇧⌘G are chosen from the menu, whose shortcuts tests/menu.rs reads off the real menu bar.
 
@@ -84,7 +87,9 @@ mod mac {
         <p>The earlier NOTICE from January was never signed. Keep the notice and the envelope.</p>\
         <p>A reply to the notice goes by recorded delivery. notice, notice, notice.</p>\
         <p>Open question: whether the second page was a notice at all, or only a notice of a notice.</p>\
-        <iframe src=\"/frame\" style=\"width:300px;height:60px\"></iframe>";
+        <iframe src=\"/frame\" style=\"width:300px;height:60px\"></iframe>\
+        <input id=\"search\">\
+        <script>addEventListener(\"app-kit-menu\", (event) => { search.focus(); document.title = \"heard \" + event.detail; });</script>";
     const FRAME: &str = "<!doctype html><p>The agent's copy of the notice</p>";
 
     fn serve(listener: TcpListener) {
@@ -212,6 +217,29 @@ mod mac {
             std::thread::sleep(LOOK_EVERY);
         }
         finish(1, &format!("failed: {what}: the count said {last:?}, not {expected:?}"));
+    }
+
+    /// The page's title, which the page sets to "heard <item>" once the menu hands it an item.
+    fn page_title(handle: &AppHandle<Wry>) -> String {
+        let (sent, answer) = mpsc::channel::<String>();
+        handle
+            .get_webview_window(MAIN)
+            .expect("the window")
+            .with_webview(move |platform| {
+                let title: Option<Retained<NSString>> = unsafe { msg_send![platform.inner() as *mut AnyObject, title] };
+                let _ = sent.send(title.map_or(String::new(), |title| title.to_string()));
+            })
+            .unwrap();
+        answer.recv_timeout(GIVE_UP_AFTER).unwrap_or_else(|_| finish(1, "failed: the web view never gave its title"))
+    }
+
+    /// Whether the menu bar holds Edit > Find > Find in Page….
+    fn has_find_in_page(mtm: MainThreadMarker) -> bool {
+        let Some(bar) = NSApplication::sharedApplication(mtm).mainMenu() else { return false };
+        let menus = (0..bar.numberOfItems()).filter_map(|at| bar.itemAtIndex(at)).filter_map(|item| item.submenu());
+        let Some(edit) = menus.into_iter().find(|menu| menu.title().to_string() == "Edit") else { return false };
+        let Some(find) = (0..edit.numberOfItems()).filter_map(|at| edit.itemAtIndex(at)).find_map(|item| item.submenu().filter(|menu| menu.title().to_string() == "Find")) else { return false };
+        (0..find.numberOfItems()).filter_map(|at| find.itemAtIndex(at)).any(|item| item.title().to_string() == "Find in Page…")
     }
 
     /// Types `words` over what the field holds, through its field editor, as typed text arrives.
@@ -434,11 +462,31 @@ mod mac {
             wait_until("Done never closed the bar", bar_closed);
             println!("ok: Done closes the bar");
 
+            // An app whose page has its own search: the bar is on Find in Page…, and Find… goes to the page.
+            handle.set_menu(AppMenu::new().find_handed_to_page().build(&handle).unwrap()).unwrap();
+            wait_until("the menu with Find handed to the page never became the app's", has_find_in_page);
+            choose(&["Edit", "Find", "Find in Page…"]);
+            wait_until("Find in Page… never opened the find bar with its field taking the keys", bar_open);
+            println!("ok: with Find handed to the page, Find in Page… opens the find bar");
+            if page_title(&handle) != "Lease renewal" {
+                finish(1, "failed: the page heard of a menu item before Find… was chosen");
+            }
+            choose(&["Edit", "Find", "Find…"]);
+            wait_until("Find… handed to the page never closed the find bar and gave the page back the keys", bar_closed);
+            let started = Instant::now();
+            while page_title(&handle) != "heard find" {
+                if started.elapsed() > GIVE_UP_AFTER {
+                    finish(1, &format!("failed: the page never heard find, its title is {:?}", page_title(&handle)));
+                }
+                std::thread::sleep(LOOK_EVERY);
+            }
+            println!("ok: Find… handed to the page closes the open find bar, the web view takes the keys, and the page hears find");
+
             let url = handle.get_webview_window(MAIN).unwrap().url().unwrap();
             if url.path() != "/" {
                 finish(1, &format!("failed: the window moved to {}", url.path()));
             }
-            finish(0, "ok: Find, Find Next and Find Previous find words on the page with a count, and Escape and Done close the bar");
+            finish(0, "ok: Find, Find Next and Find Previous find words on the page with a count, Escape and Done close the bar, and Find… handed to the page closes it");
         });
         app.run(|_, _| {});
         finish(1, "failed: the app ended before Find was chosen");

@@ -29,9 +29,13 @@ export const UPDATE_HOST = 'update';
 
 /** The window event the Mac window dispatches when a menu item the page carries out is chosen, its detail the item. */
 export const MENU_EVENT = 'app-kit-menu';
-/** The items the page carries out: Settings… and Sign Out (plugin/src/menu.rs). */
+/**
+ * The items the page carries out: Settings…, Sign Out, and Find… for an app whose page has its own search
+ * (`AppMenu::find_handed_to_page`), chosen once the window has closed its find bar (plugin/src/menu.rs).
+ */
 export const MENU_SETTINGS = 'settings';
 export const MENU_SIGN_OUT = 'sign-out';
+export const MENU_FIND = 'find';
 
 /**
  * Where the window hands the kit's start page its settings before the page's script runs (Site::start_page_window):
@@ -95,7 +99,7 @@ export const MENU_CHECK_NEVER_ANSWERED = 'the app did not answer before any item
  * answer, so its line may come after later items. Back and Forward, with `history`, are the kit's only when the check
  * names them (`MENU_CHECK_KIT_HISTORY`), by their shortcuts ⌘[ and ⌘]: an app's own item of that title owes no kit line.
  */
-/** What the kit logs, after the item's name, of Settings… or Sign Out handed to the page (plugin/src/menu.rs). */
+/** What the kit logs, after the item's name, of Settings…, Sign Out or Find… handed to the page (plugin/src/menu.rs). */
 const HANDED_TO_PAGE = 'chosen from the menu, bringing the window forward and handing it to the page';
 
 export const MENU_CHECK_KIT_ITEMS: readonly { title: string; end?: true; history?: true; lines: readonly string[] }[] = [
@@ -112,8 +116,10 @@ export const MENU_CHECK_KIT_ITEMS: readonly { title: string; end?: true; history
   { title: 'Reload', lines: ['Reload chosen'] },
   { title: 'Back', history: true, lines: ['Back chosen'] },
   { title: 'Forward', history: true, lines: ['Forward chosen'] },
-  // Edit's Find submenu (plugin/src/find.rs), which logs each choice before it reaches the web view.
-  { title: 'Find…', lines: ['Find chosen, opening the find bar'] },
+  // Edit's Find submenu (plugin/src/find.rs), which logs each choice before it reaches the web view. With Find… handed
+  // to the page, the find bar is on Find in Page… and Find… is the page's.
+  { title: 'Find…', lines: ['Find chosen, opening the find bar', HANDED_TO_PAGE] },
+  { title: 'Find in Page…', lines: ['Find chosen, opening the find bar'] },
   { title: 'Find Next', lines: ['Find Next chosen'] },
   { title: 'Find Previous', lines: ['Find Previous chosen'] },
 ];

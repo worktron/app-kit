@@ -413,8 +413,14 @@ pub fn history_items<R: Runtime, M: Manager<R>>(manager: &M) -> tauri::Result<[M
 /// counted (find.rs).
 #[cfg(target_os = "macos")]
 pub fn find_items<R: Runtime, M: Manager<R>>(manager: &M) -> tauri::Result<[MenuItem<R>; 3]> {
+    let [next, previous] = find_step_items(manager)?;
+    Ok([MenuItemBuilder::with_id(find::FIND_ITEM, "Find…").accelerator("CmdOrCtrl+F").build(manager)?, next, previous])
+}
+
+/// Find Next (⌘G) and Find Previous (⇧⌘G), which step through the find bar's matches in either Find menu.
+#[cfg(target_os = "macos")]
+pub(crate) fn find_step_items<R: Runtime, M: Manager<R>>(manager: &M) -> tauri::Result<[MenuItem<R>; 2]> {
     Ok([
-        MenuItemBuilder::with_id(find::FIND_ITEM, "Find…").accelerator("CmdOrCtrl+F").build(manager)?,
         MenuItemBuilder::with_id(find::FIND_NEXT_ITEM, "Find Next").accelerator("CmdOrCtrl+G").build(manager)?,
         MenuItemBuilder::with_id(find::FIND_PREVIOUS_ITEM, "Find Previous").accelerator("Shift+CmdOrCtrl+G").build(manager)?,
     ])

@@ -1,5 +1,6 @@
 // The menu bar AppMenu builds, read back from macOS: what each menu holds, in order, with each item's shortcut, for
-// an app with and without Settings and Sign Out, and one that updates itself. macOS makes menus only on the main
+// an app with and without Settings and Sign Out, one that updates itself, and one whose page has its own search, which
+// takes Find… (⌘F) and leaves the find bar on Find in Page… (⇧⌘F). macOS makes menus only on the main
 // thread, which a test harness never runs on, so this test is its own program (harness = false in Cargo.toml). The menu
 // is read, never shown: the test process is barred from the Dock and the menu bar before anything is built.
 
@@ -27,6 +28,8 @@ fn main() {
         // The kit's own Settings window takes the same place and shortcut as the page's Settings….
         ("an app with the kit's Settings window", &app, AppMenu::new().settings_window(), WITH_SETTINGS_WINDOW),
         ("an app that updates itself", &updating, AppMenu::new(), WITH_UPDATES),
+        // Only Edit's Find submenu differs from the bar with neither.
+        ("an app whose page has its own search", &app, AppMenu::new().find_handed_to_page(), WITH_FIND_HANDED_TO_PAGE),
     ];
     for (name, app, menu, expected) in cases {
         menu.build(app.handle()).unwrap().set_as_app_menu().unwrap();
@@ -327,6 +330,53 @@ const WITH_SETTINGS_WINDOW: &str = "
       -
       Find
         Find… ⌘F
+        Find Next ⌘G
+        Find Previous ⇧⌘G
+    View
+      Actual Size ⌘0
+      Zoom In ⌘=
+      Zoom Out ⌘-
+      -
+      Reload ⌘R
+      -
+      Enter Full Screen ⌃⌘F
+    History
+      Back ⌘[
+      Forward ⌘]
+    Window
+      Minimize ⌘M
+      Zoom
+      -
+      Bring All to Front
+";
+
+/// The bar with neither, but for Find…, handed to the page, and the find bar on Find in Page….
+#[cfg(target_os = "macos")]
+const WITH_FIND_HANDED_TO_PAGE: &str = "
+    test
+      About test
+      -
+      Services
+      -
+      Hide test ⌘H
+      Hide Others ⌥⌘H
+      Show All
+      -
+      Quit test ⌘Q
+    File
+      Close Window ⌘W
+    Edit
+      Undo ⌘Z
+      Redo ⇧⌘Z
+      -
+      Cut ⌘X
+      Copy ⌘C
+      Paste ⌘V
+      Select All ⌘A
+      -
+      Find
+        Find… ⌘F
+        Find in Page… ⇧⌘F
         Find Next ⌘G
         Find Previous ⇧⌘G
     View

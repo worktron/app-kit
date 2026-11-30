@@ -2,12 +2,13 @@
 //! About, Check for Updates… when the app updates itself (updates.rs), Settings… (⌘,) and Sign Out when the app has
 //! them, Services, Hide and Quit; File's Close Window (⌘W); the Edit
 //! menu, without which a text field loses ⌘C and ⌘V, with Find… (⌘F), Find Next (⌘G) and Find Previous (⇧⌘G) in its
-//! Find submenu, which the plugin carries out in the window's find bar (find.rs); View's zoom, Reload (⌘R) and full screen; History's Back (⌘[) and
+//! Find submenu, which the plugin carries out in the window's find bar (find.rs), or, for an app whose page has its own
+//! search (`find_handed_to_page`), Find… handed to the page and the find bar on Find in Page… (⇧⌘F); View's zoom, Reload (⌘R) and full screen; History's Back (⌘[) and
 //! Forward (⌘]), where Safari and Chrome keep them; and Window's Minimize (⌘M), Zoom and Bring All to Front, where
 //! macOS lists the open windows. Close Window, Minimize and the rest of macOS's own items are macOS's, with its shortcuts
-//! and its handling. The window carries out Reload, the zoom, Back and Forward; Settings and Sign Out are the page's,
-//! which the window brings forward and tells (`MENU_EVENT`), unless the app asks for the kit's own Settings window
-//! (`settings_window`, settings.rs), which the plugin opens.
+//! and its handling. The window carries out Reload, the zoom, Back and Forward; Settings, Sign Out and a Find… handed to
+//! the page are the page's, which the window brings forward and tells (`MENU_EVENT`), unless the app asks for the kit's
+//! own Settings window (`settings_window`, settings.rs), which the plugin opens.
 //! The page's names are tauri/window/names.ts's, and test/tauri-window.test.ts holds them to it.
 
 use tauri::menu::{AboutMetadata, Menu, MenuBuilder, MenuItem, MenuItemBuilder, SubmenuBuilder, WINDOW_SUBMENU_ID};
@@ -18,11 +19,14 @@ const MENU_EVENT: &str = "app-kit-menu";
 /// The names of the items the page carries out, as the event's detail.
 const SETTINGS: &str = "settings";
 const SIGN_OUT: &str = "sign-out";
+const FIND: &str = "find";
 
 const SETTINGS_ITEM: &str = "app-kit-settings";
 /// Settings… when it opens the kit's own Settings window rather than going to the page.
 pub(crate) const SETTINGS_WINDOW_ITEM: &str = "app-kit-settings-window";
 const SIGN_OUT_ITEM: &str = "app-kit-sign-out";
+/// Find… when it goes to the page, which has its own search (`AppMenu::find_handed_to_page`).
+pub(crate) const FIND_HANDED_TO_PAGE_ITEM: &str = "app-kit-find-handed-to-page";
 pub(crate) const RELOAD_ITEM: &str = "app-kit-reload";
 pub(crate) const BACK_ITEM: &str = "app-kit-back";
 pub(crate) const FORWARD_ITEM: &str = "app-kit-forward";
@@ -38,6 +42,7 @@ pub const VIEW_MENU: &str = "app-kit-view";
 pub struct AppMenu {
     settings: Settings,
     sign_out: bool,
+    find_handed_to_page: bool,
     commit: Option<String>,
     open_at_login_by_default: bool,
     back_and_forward_pages: Option<crate::menu_check::NamedPages>,
@@ -88,6 +93,14 @@ impl AppMenu {
         self
     }
 
+    /// Find… (⌘F) handed to the page, for an app whose page has its own search: the window comes forward and the page
+    /// hears `find`, after the find bar is closed if it was open, so the page takes the keys. The find bar moves to Find
+    /// in Page… (⇧⌘F), with Find Next (⌘G) and Find Previous (⇧⌘G) as they were.
+    pub fn find_handed_to_page(mut self) -> Self {
+        self.find_handed_to_page = true;
+        self
+    }
+
     /// The commit the build was made from, which About shows after the version, as "Version 1.4.0 (3f2a9c1)".
     pub fn commit(mut self, commit: impl Into<String>) -> Self {
         self.commit = Some(commit.into());
@@ -123,6 +136,21 @@ impl AppMenu {
         }
     }
 
+    /// Edit's Find submenu: the kit's `find_items`, or with `find_handed_to_page`, Find… for the page and Find in Page…
+    /// for the find bar ahead of the bar's Find Next and Find Previous.
+    fn find_items<R: Runtime>(&self, app: &AppHandle<R>) -> tauri::Result<Vec<MenuItem<R>>> {
+        if !self.find_handed_to_page {
+            return Ok(crate::find_items(app)?.into());
+        }
+        let [next, previous] = crate::find_step_items(app)?;
+        Ok(vec![
+            MenuItemBuilder::with_id(FIND_HANDED_TO_PAGE_ITEM, "Find…").accelerator("CmdOrCtrl+F").build(app)?,
+            MenuItemBuilder::with_id(crate::find::FIND_ITEM, "Find in Page…").accelerator("Shift+CmdOrCtrl+F").build(app)?,
+            next,
+            previous,
+        ])
+    }
+
     pub fn build<R: Runtime>(&self, app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         if self.open_at_login_by_default {
             crate::login_item::asked(app);
@@ -148,9 +176,9 @@ impl AppMenu {
         }
         let first = first.quit_with_text(format!("Quit {name}")).build()?;
         let file = SubmenuBuilder::with_id(app, FILE_MENU, "File").close_window().build()?;
-        let find = crate::find_items(app)?;
+        let find = self.find_items(app)?;
         let find = SubmenuBuilder::with_id(app, crate::find::FIND_MENU, "Find")
-            .items(&find.each_ref().map(|item| item as &dyn tauri::menu::IsMenuItem<R>))
+            .items(&find.iter().map(|item| item as &dyn tauri::menu::IsMenuItem<R>).collect::<Vec<_>>())
             .build()?;
         let edit = SubmenuBuilder::new(app, "Edit")
             .undo()
@@ -202,6 +230,7 @@ pub(crate) fn page_command(id: &str) -> Option<&'static str> {
     match id {
         SETTINGS_ITEM => Some(SETTINGS),
         SIGN_OUT_ITEM => Some(SIGN_OUT),
+        FIND_HANDED_TO_PAGE_ITEM => Some(FIND),
         _ => None,
     }
 }
@@ -280,9 +309,9 @@ fn go<R: Runtime>(window: &tauri::WebviewWindow<R>, way: Way) {
     }
 }
 
-/// Carries out the window's own menu items: Reload, Back and Forward, the kit's Settings window, and Settings and Sign
-/// Out handed to the page, with the window brought forward, since either can be chosen with it closed. The zoom is
-/// `change_zoom`'s.
+/// Carries out the window's own menu items: Reload, Back and Forward, the kit's Settings window, and Settings, Sign Out
+/// and Find… handed to the page, with the window brought forward, since each can be chosen with it closed. Find… closes
+/// the find bar first, so the page's own search takes the keys. The zoom is `change_zoom`'s.
 /// It runs inside the plugin's event handler, where no window may be built (`settings::open_after_event`).
 pub(crate) fn menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
     if id == SETTINGS_WINDOW_ITEM {
@@ -299,6 +328,10 @@ pub(crate) fn menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
     } else if let Some(command) = page_command(id) {
         log::info!("{command} chosen from the menu, bringing the window forward and handing it to the page");
         crate::show(app);
+        if command == FIND {
+            // Sent ahead of the script, which runs after it: both reach the web view in the order sent.
+            crate::find::close_for_the_page(&window);
+        }
         let _ = window.eval(page_script(command));
     }
 }
