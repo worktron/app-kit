@@ -48,13 +48,13 @@ const DEMO = {
 let place: ReturnType<typeof scratch>;
 let app: string;
 let asc: Awaited<ReturnType<typeof appStoreConnect>>;
-/** What the stand-ins hold: whether the releases repository and the key exist, and the keychain's identities. */
-let world: { releases: Set<string>; item: string | null; identities: string[] };
+/** What the stand-ins hold: the releases repositories, the key item's public and private halves, the keychain's identities, and its service account token. */
+let world: { releases: Set<string>; item: string | null; privateKey: string; identities: string[]; token: boolean };
 let printed: string[];
 
 beforeEach(async () => {
   place = scratch('updates-set-up-');
-  world = { releases: new Set(), item: null, identities: [FINGERPRINT] };
+  world = { releases: new Set(), item: null, privateKey: PRIVATE_KEY, identities: [FINGERPRINT], token: true };
   asc = await appStoreConnect({ bundleId: 'com.example.demo' });
 });
 
@@ -82,7 +82,7 @@ function runner() {
       return ok(`https://github.com/${created[1]}\n`);
     }
     if (line === `op item get ${ITEM} --vault TestFlight --format json`) {
-      return world.item ? ok(JSON.stringify({ title: ITEM, fields: [{ label: 'public key', value: world.item }] })) : notInVault('TestFlight');
+      return world.item ? ok(JSON.stringify({ title: ITEM, fields: [{ label: 'private key', value: world.privateKey }, { label: 'public key', value: world.item }] })) : notInVault('TestFlight');
     }
     if (line === `op item get ${ITEM} --vault Personal --format json`) return notInVault('Personal');
     if (line === 'bunx tauri signer generate --ci') return ok(`Your keypair was generated successfully\nPrivate: (Keep it secret!)\n${PRIVATE_KEY}\n\nPublic:\n${PUBLIC_KEY}\n`);
@@ -95,7 +95,7 @@ function runner() {
       const listed = world.identities.map((fingerprint, at) => `  ${at + 1}) ${fingerprint} "Developer ID Application: Example Person (TEAM123456)"`);
       return ok(`${[...listed, `  ${listed.length + 1}) 9999999999999999999999999999999999999999 "Example Code Signing"`].join('\n')}\n     ${listed.length + 1} valid identities found\n`);
     }
-    if (command[0] === '/usr/bin/security') return ok(`${TOKEN}\n`);
+    if (command[0] === '/usr/bin/security') return world.token ? ok(`${TOKEN}\n`) : exit(44, 'security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.\n');
     if (line === 'op item get App Store Connect API --vault TestFlight --format json') return ok(ITEM_JSON);
     return undefined;
   });
@@ -236,6 +236,8 @@ test('a second iPhone or Apple TV app of one repository is declared under a name
   await setUp();
   expect(json('package.json')['app-kit']).toEqual({ testflight: ['mobile', 'tv=demo-tv'] });
   expect(printed.find((line) => line.startsWith('[updates] found'))).toBe('[updates] found: an iPhone app in mobile/, a native iPhone or Apple TV app in tv/');
+  // The Apple TV app has no icon drawn, which its upload would refuse.
+  expect(printed.some((line) => line.startsWith('[updates] a person must:') && /icon/i.test(line))).toBe(true);
 });
 
 test('an app with no tester group that reaches every build waits on a person', async () => {
@@ -251,4 +253,42 @@ test('an app with no tester group that reaches every build waits on a person', a
 test("the keychain's Developer ID identities are read by fingerprint alone", () => {
   const listing = `  1) ${FINGERPRINT} "Developer ID Application: Example Person (TEAM123456)"\n  2) ${SECOND_FINGERPRINT} "Example Code Signing"\n     2 valid identities found\n`;
   expect(developerIdFingerprints(listing)).toEqual([FINGERPRINT]);
+});
+
+test('a 1Password key item with no private half stops for a person, and no key is made beside it', async () => {
+  makeApp();
+  world.item = PUBLIC_KEY;
+  world.privateKey = '';
+  const { code, stand } = await setUp();
+  expect(code).toBe(3);
+  expect(creates(stand).filter((call) => call.command[0] !== 'gh')).toEqual([]);
+  expect(json('package.json')['app-kit']?.['mac-release']).toBeUndefined();
+  expect(printed.some((line) => line.startsWith('[updates] a person must:') && line.includes('no "private key"'))).toBe(true);
+});
+
+test('an --identity the keychain does not hold is refused, and the release line waits', async () => {
+  makeApp();
+  const { code } = await setUp({ identity: SECOND_FINGERPRINT });
+  expect(code).toBe(3);
+  expect(json('src-tauri/tauri.conf.json').bundle?.macOS?.signingIdentity).toBeUndefined();
+  expect(json('package.json')['app-kit']['mac-release']).toBeUndefined();
+});
+
+test('a check with no service account token never asks the signed-in 1Password, and says why it could not look', async () => {
+  makeApp();
+  world.token = false;
+  const { code, stand } = await setUp({ check: true });
+  expect(code).toBe(3);
+  expect(stand.named('op')).toEqual([]);
+  expect(printed.filter((line) => line.includes('service account token'))).toHaveLength(2);
+  expect(printed.some((line) => line.includes('a person must'))).toBe(false);
+});
+
+test('a second app at the root of a repository whose list names another is left to a person, never written under a name the watcher refuses', async () => {
+  const { 'src-tauri/src/lib.rs': _menu, ...iphoneOnly } = DEMO;
+  makeApp({ ...iphoneOnly, 'src-tauri/src/lib.rs': 'pub fn run() {}\n', 'package.json': `${JSON.stringify({ name: 'demo', 'app-kit': { testflight: 'tv' } }, null, 2)}\n` });
+  const before = readFileSync(join(app, 'package.json'), 'utf8');
+  const { code } = await setUp();
+  expect(code).toBe(3);
+  expect(readFileSync(join(app, 'package.json'), 'utf8')).toBe(before);
 });

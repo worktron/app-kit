@@ -25,11 +25,11 @@ import type { Env } from '../build-env.ts';
 import { keyItem, moveCommand, OLD_VAULT, readNameAndVersion, releasesRepository, VAULT } from '../mac-release/app.ts';
 import { saveNewKey } from '../mac-release/key.ts';
 import { AppStoreConnect, type AppStoreConnectOptions } from '../testflight/app-store-connect.ts';
-import { itemFields, lastLine, notFound, readKey } from '../testflight/key.ts';
-import { nativeProject } from '../testflight/native.ts';
+import { itemFields, lastLine, notFound, readKey, readToken } from '../testflight/key.ts';
+import { nativeIconProblem, nativeProject } from '../testflight/native.ts';
 import { bundleIdentifier } from '../testflight/signing.ts';
 import { appStoreIconProblem } from '../testflight/upload.ts';
-import { repositoryOf } from '../watch-main.ts';
+import { appAddress, repositoryOf } from '../watch-main.ts';
 import { appKitSettings, ENCRYPTION_KEY, IOS_PLIST, MAC_RELEASE_KEY, plainFolder, shellsOf, TESTFLIGHT_KEY, testflightFolders, type AppFiles, type Shell } from './needs.ts';
 
 export type SetUpOptions = {
@@ -109,6 +109,14 @@ const IOS_PLIST_TEXT = `<?xml version="1.0" encoding="UTF-8"?>
 </plist>
 `;
 
+/** The fingerprints of every valid code signing identity the keychain holds, self-signed ones too. */
+export function validFingerprints(listing: string): string[] {
+  return [...listing.matchAll(/^\s*\d+\)\s+([0-9A-F]{40})\s+"/gm)].map((match) => match[1]!);
+}
+
+/** How long one op or security call may take before it counts as failed, rather than waiting on a prompt for good. */
+const OP_LIMIT_MS = 120_000;
+
 export async function updatesSetUp(options: SetUpOptions): Promise<0 | 1 | 3> {
   const run = options.run ?? runCommand;
   const env = options.env ?? process.env;
@@ -122,6 +130,8 @@ export async function updatesSetUp(options: SetUpOptions): Promise<0 | 1 | 3> {
     print(`[updates] ${said}: ${what}`);
   };
   const git = async (args: string[]) => run(['git', ...args], { cwd: options.cwd, env });
+  let token: Promise<string | null> | undefined;
+  const serviceAccountToken = () => (token ??= readToken(run));
 
   const top = await git(['rev-parse', '--show-toplevel']);
   if (top.code !== 0) {
@@ -191,24 +201,37 @@ export async function updatesSetUp(options: SetUpOptions): Promise<0 | 1 | 3> {
     }
 
     // The update key: 1Password's item by the app's name, in the TestFlight vault, which the release reads.
+    // A check reads it as the watchers do, through the vault's service account alone, so it never asks on the screen; the
+    // set-up, run on the owner's word, may ask the signed-in op, which alone sees the old vault.
     const item = keyItem(app.productName);
-    let held: { vault: string; publicKey: string } | null = null;
-    for (const vault of [VAULT, OLD_VAULT]) {
-      const got = await run(['op', 'item', 'get', item, '--vault', vault, '--format', 'json'], { env });
+    const pubkey = typeof updater.pubkey === 'string' ? updater.pubkey.trim() : '';
+    const token = await serviceAccountToken();
+    let held: { vault: string; publicKey: string; privateKey: string } | null = null;
+    for (const vault of check && !token ? [] : check ? [VAULT] : [VAULT, OLD_VAULT]) {
+      const opEnv = { ...env };
+      if (vault === VAULT && token) opEnv.OP_SERVICE_ACCOUNT_TOKEN = token;
+      else delete opEnv.OP_SERVICE_ACCOUNT_TOKEN;
+      const got = await run(['op', 'item', 'get', item, '--vault', vault, '--format', 'json'], { env: opEnv, timeoutMs: OP_LIMIT_MS });
       if (got.code === 0) {
-        const fields = itemFields(got.out, item, ['public key']);
+        const fields = itemFields(got.out, item, ['public key', 'private key']);
         if (typeof fields === 'string') return say('failed', fields);
-        held = { vault, publicKey: fields['public key'] ?? '' };
+        held = { vault, publicKey: fields['public key'] ?? '', privateKey: fields['private key'] ?? '' };
         break;
       }
       if (!notFound(got.out)) return say('failed', `op could not look for "${item}" in the vault "${vault}": ${lastLine(got.out)}`);
     }
-    const pubkey = typeof updater.pubkey === 'string' ? updater.pubkey.trim() : '';
-    if (held?.vault === OLD_VAULT) return say('a person must', `move "${item}" into the ${VAULT} vault, where the release reads it with nobody there: ${moveCommand(item)}`);
-    if (pubkey && !held) return say('a person must', `${where(shell)}'s config has an update key, and 1Password's ${VAULT} vault holds no "${item}"; find the key that matches it (a renamed item, or an app renamed since), since a new key would strand every installed copy`);
-    if (pubkey && held && held.publicKey !== pubkey) return say('a person must', `the public key of "${item}" in 1Password is not ${where(shell)}'s plugins.updater.pubkey; nothing replaced, since installed copies trust the config's`);
+    if (check && !token) {
+      say('missing', `the ${VAULT} vault's service account token in the login keychain (README, "TestFlight"), which the watchers read 1Password with; without it the update key "${item}" was not looked for`);
+    }
+    const lookedFor = !check || Boolean(token);
+    if (lookedFor && held && (!held.publicKey || !held.privateKey)) return say('a person must', `"${item}" in 1Password's ${held.vault} vault has no "public key" or no "private key", which the release signs with; mend the item by hand, since a new key would strand every installed copy`);
+    if (lookedFor && held?.vault === OLD_VAULT) return say('a person must', `move "${item}" into the ${VAULT} vault, where the release reads it with nobody there: ${moveCommand(item)}`);
+    if (lookedFor && pubkey && !held) return say('a person must', `${where(shell)}'s config has an update key, and 1Password's ${VAULT} vault holds no "${item}"; find the key that matches it (a renamed item, or an app renamed since), since a new key would strand every installed copy`);
+    if (lookedFor && pubkey && held && held.publicKey !== pubkey) return say('a person must', `the public key of "${item}" in 1Password is not ${where(shell)}'s plugins.updater.pubkey; nothing replaced, since installed copies trust the config's`);
     let publicKey = pubkey || held?.publicKey || '';
-    if (held) say('already there', `the update key "${item}" in 1Password's ${VAULT} vault`);
+    if (!lookedFor) {
+      // Not looked for: already said.
+    } else if (held) say('already there', `the update key "${item}" in 1Password's ${VAULT} vault`);
     else if (check) say('missing', `the update key "${item}" in 1Password's ${VAULT} vault`);
     else {
       const saved = await saveNewKey({ cwd: folder, item, run, env });
@@ -237,8 +260,11 @@ export async function updatesSetUp(options: SetUpOptions): Promise<0 | 1 | 3> {
     const identity = typeof macOS.signingIdentity === 'string' ? macOS.signingIdentity.trim() : '';
     if (!identity || identity === '-') {
       let chosen = options.identity ?? null;
-      if (!chosen) {
-        const listing = await run(['security', 'find-identity', '-p', 'codesigning', '-v'], { env });
+      const listing = await run(['security', 'find-identity', '-p', 'codesigning', '-v'], { env, timeoutMs: OP_LIMIT_MS });
+      if (chosen && !validFingerprints(listing.out).includes(chosen)) {
+        say('a person must', `the keychain holds no valid code signing identity with the fingerprint ${chosen}; security find-identity -p codesigning -v lists those it holds`);
+        chosen = null;
+      } else if (!chosen) {
         const found = developerIdFingerprints(listing.out);
         if (found.length === 1) chosen = found[0]!;
         else {
@@ -288,7 +314,12 @@ export async function updatesSetUp(options: SetUpOptions): Promise<0 | 1 | 3> {
       const own = shell.folder || '.';
       if (declared === undefined) settings[TESTFLIGHT_KEY] = own;
       else {
-        const named = `${own}=${(repository?.split('/')[1] ?? 'app').toLowerCase()}-${(shell.folder.split('/').pop() ?? 'app').toLowerCase()}`;
+        // The watcher keeps each app under its name, so a second app gives one: the repository's and its folder's.
+        const name = `${repository?.split('/')[1] ?? 'app'}-${shell.folder.split('/').pop() ?? ''}`.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
+        const named = `${own}=${name}`;
+        if (!shell.folder || typeof appAddress(`app#${named}`) === 'string') {
+          return say('a person must', `add ${where(shell)} to the root package.json's "${TESTFLIGHT_KEY}" list by hand, under a name of its own after = (README, "TestFlight"), since the list already names another app of this repository`);
+        }
         settings[TESTFLIGHT_KEY] = [...(Array.isArray(declared) ? declared : [declared]), named];
       }
       writeJson(packageFile, pkg);
@@ -300,6 +331,8 @@ export async function updatesSetUp(options: SetUpOptions): Promise<0 | 1 | 3> {
       const project = nativeProject(folder);
       if ('error' in project) return say('failed', project.error);
       bundleId = project.bundleId;
+      const icon = nativeIconProblem(folder, project);
+      if (icon) say('a person must', icon);
     } else {
       // The export-compliance answer App Store Connect otherwise asks of every build.
       const plist = join(folder, IOS_PLIST);
@@ -323,8 +356,9 @@ export async function updatesSetUp(options: SetUpOptions): Promise<0 | 1 | 3> {
     }
 
     // Apple's side, which only a person makes: the app's record, and a tester group that reaches every build.
-    const key = await readKey(run, env, { tokenOnly: false });
-    if (!('key' in key)) return say('a person must', `sign in to 1Password (op signin), so App Store Connect can be asked about ${bundleId}: ${'error' in key ? key.error : 'no token'}`);
+    const key = await readKey(run, env, { tokenOnly: check });
+    if ('missing' in key) return say('missing', `the ${VAULT} vault's service account token in the login keychain (README, "TestFlight"), without which ${bundleId}'s record at App Store Connect was not asked about`);
+    if ('error' in key) return say('a person must', `sign in to 1Password (op signin), so App Store Connect can be asked about ${bundleId}: ${key.error}`);
     const asc = new AppStoreConnect(key.key, options.appStoreConnect);
     try {
       const appId = await asc.appId(bundleId);
