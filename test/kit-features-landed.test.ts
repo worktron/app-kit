@@ -37,6 +37,7 @@ const EVERY_KIND = [
   "import { toolbarIconFollowsMode } from 'app-kit/extension/worker/toolbar-icon.js';",
   'toolbarIconFollowsMode(chrome.action);',
   "import { UpdateLine } from 'app-kit/tauri/window';",
+  '<UpdateLine appName="App" scheme="com.example.app" />',
   "window.history.pushState(null, '', href);",
   "import Anthropic from '@anthropic-ai/sdk';",
   "import { AppearanceSetting, lookTheme, TextSizeSetting } from 'app-kit/web';",

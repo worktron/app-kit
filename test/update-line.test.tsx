@@ -283,3 +283,11 @@ test('while the line shows, the page has room below its last row the height of t
     document.body.style.paddingBottom = '';
   }
 });
+
+test('the gate will not compile without updateLine, so an app moving to this version says how it wants the line', () => {
+  // Typecheck holds this: the line below is an error, which @ts-expect-error requires, so the setting being optional
+  // would fail typecheck here.
+  // @ts-expect-error updateLine is required
+  const missing = <SignInGate provider={null} placeholder={null} signedOut={null}>{null}</SignInGate>;
+  expect(missing.props).not.toHaveProperty('updateLine');
+});
