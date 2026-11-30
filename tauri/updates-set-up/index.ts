@@ -256,6 +256,7 @@ export async function updatesSetUp(options: SetUpOptions): Promise<0 | 1 | 3> {
     const identity = typeof macOS.signingIdentity === 'string' ? macOS.signingIdentity.trim() : '';
     // Every identity, as the release reads them: a self-signed one is untrusted until marked so, and still signs.
     const every = await run(['security', 'find-identity', '-p', 'codesigning'], { env, timeoutMs: OP_LIMIT_MS });
+    if (every.code !== 0) return say('failed', `security could not list this Mac's code signing identities: ${lastLine(every.out)}`);
     if (identity && identity !== '-' && identityName(every.out, identity) === null) {
       say('a person must', `this Mac's keychain has no code signing identity "${identity}", which ${where(shell)}'s src-tauri/tauri.conf.json names, so its release cannot sign; add it to the keychain or name one it holds`);
     }
