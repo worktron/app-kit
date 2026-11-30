@@ -165,8 +165,9 @@ export function restartLink(scheme: string): string {
 }
 
 /**
- * The link that installs the update found and restarts into it, for the page to open in the window. With no update
- * found, or one already installing, the window ignores it.
+ * The link that installs the update found and restarts into it, for the page to open in the window. With none found
+ * yet, a Mac window asks the releases first and installs what they name, reloading the page when they name none; with
+ * one already installing, it ignores it.
  */
 export function updateLink(scheme: string): string {
   return `${scheme}://${UPDATE_HOST}`;

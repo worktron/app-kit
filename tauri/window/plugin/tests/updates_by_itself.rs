@@ -2,11 +2,14 @@
 // app bundle: published while the app runs, it is found when the window comes forward, waits while the window is on
 // screen, starts installing once the window has been closed for the time `Site::update_test` gives, waits again when
 // the window is opened while it downloads, installs once the window is closed again, waits while the page holds the
-// restart, and restarts quietly once the page says it may, through a stand-in for macOS's opener that records what it was asked. Then the app as the restart opens
-// it, with the arguments the stand-in recorded, keeps its window closed and tells the page it updated.
+// restart, and restarts quietly once the page says it may, through a stand-in for macOS's opener that records what it
+// was asked. Then the app as the restart opens it, with the arguments the stand-in recorded, keeps its window closed and
+// tells the page it updated. Last, from the old version again, the page's Update pressed before any newer version was
+// found asks the releases, installs the release published meanwhile and restarts into it in front.
 //
 // Each app is its own process, since an app reads the arguments it was started with and ends by quitting: this program
-// starts itself twice, once for the app before the update and once for the app after it, and checks what each logged
+// starts itself three times, for the app before the update, the app after it and the app whose Update is pressed, and
+// checks what each logged
 // and what the restart recorded. The windows are borderless, far off every screen, fully transparent and deaf to the
 // mouse, and the processes are barred from the Dock and the menu bar and never activate; the test stops if a window of
 // its own is on a screen. macOS runs a web view only on the main thread, so this test is its own program (harness =
@@ -382,6 +385,29 @@ mod mac {
         });
     }
 
+    /// The app whose page's Update is pressed before any newer version was found: it asks the releases then, installs
+    /// the release published meanwhile and restarts into it, in front, as Update does.
+    fn pressed() -> ! {
+        let archive = std::fs::read(scratch().join("Example.app.tar.gz")).unwrap();
+        let feed = signed_feed(archive);
+        the_app(BEFORE, Some(feed), move |app| {
+            let window = app.get_webview_window(MAIN).unwrap();
+            window.show().unwrap();
+            wait_until("the window never showed", || window.is_visible().ok() == Some(true));
+            hold_off_screen("once the window showed");
+            wait_for_line("no newer version is released");
+            PUBLISHED.store(true, Ordering::SeqCst);
+            QUITS.store(true, Ordering::SeqCst);
+            // What the update line's Update does in an app whose window asks the releases first (lines.tsx takeUpdate).
+            window.eval(format!("window.location.href = '{SCHEME}://update'")).unwrap();
+            hold_off_screen("as Update was pressed");
+            // The app quits once the release is in place, which can be before anything here prints, so the test reads
+            // what it logged and what the restart asked of the opener; this only keeps an app that never quits from
+            // holding the run.
+            wait_for_line("this app never quits: the release Update asked for was never installed");
+        });
+    }
+
     /// The app after the update, as the restart opens it: its window stays closed, and the page is told it updated.
     fn after() -> ! {
         the_app(AFTER, None, |app| {
@@ -474,27 +500,55 @@ mod mac {
         if !out.contains(&format!("{LOGGED}restarting once this copy has quit, in the background with the window left closed")) {
             finish(1, "failed: the app before the update never asked for a quiet restart");
         }
-        // The restart's helper outlives the app, waits for it to quit, then runs the opener.
+        let quiet = format!("-n\n-g\n{}\n--args\n--app-kit-updated-from={BEFORE}\n--app-kit-quiet-restart\n", bundle().display());
+        opener_asked(&quiet);
+        println!("ok: the app restarts quietly, opened in the background, told the version it came from");
+
+        run_app("after", &[&format!("--app-kit-updated-from={BEFORE}"), "--app-kit-quiet-restart"]);
+
+        make_bundle(&bundle(), BEFORE);
+        std::fs::remove_file(&record).unwrap();
+        let out = run_app("pressed", &[]);
+        for line in [
+            "Update asked for before a newer version was found, asking the releases now".to_string(),
+            format!("version {AFTER} is released, running {BEFORE}, installing it for Update"),
+        ] {
+            if !out.contains(&format!("{LOGGED}{line}\n")) {
+                finish(1, &format!("failed: the app whose Update was pressed never logged \"{line}\""));
+            }
+        }
+        println!("ok: Update pressed before a release was found asks the releases and installs the one they name");
+        if !out.contains(&format!("{LOGGED}restarting once this copy has quit, so the app comes back in the Dock icon the person pinned")) {
+            finish(1, "failed: the app whose Update was pressed never asked for a restart in front");
+        }
+        if !std::fs::read_to_string(program()).unwrap().contains(AFTER) {
+            finish(1, "failed: Update said it installed the release, but the app's bundle still holds the old program");
+        }
+        opener_asked(&format!("-n\n{}\n--args\n--app-kit-updated-from={BEFORE}\n", bundle().display()));
+        println!("ok: after Update the app restarts into the release in front, told the version it came from");
+        let _ = std::fs::remove_dir_all(&root);
+        finish(0, "ok: a release installs by itself while the window is closed and the app comes back quietly, saying it updated, and Update asks the releases first");
+    }
+
+    /// Checks the restart asked the stand-in opener for `expected`. The restart's helper outlives the app, waits for it
+    /// to quit, then runs the opener, which renames its record into place once it is whole.
+    fn opener_asked(expected: &str) {
+        let record = record();
         let started = Instant::now();
         while !record.exists() && started.elapsed() < GIVE_UP_AFTER {
             std::thread::sleep(LOOK_EVERY);
         }
         let asked = std::fs::read_to_string(&record).unwrap_or_else(|_| finish(1, "failed: the restart never ran the opener"));
-        let quiet = format!("-n\n-g\n{}\n--args\n--app-kit-updated-from={BEFORE}\n--app-kit-quiet-restart\n", bundle().display());
-        if asked != quiet {
-            finish(1, &format!("failed: the restart asked the opener for\n{asked}rather than\n{quiet}"));
+        if asked != expected {
+            finish(1, &format!("failed: the restart asked the opener for\n{asked}rather than\n{expected}"));
         }
-        println!("ok: the app restarts quietly, opened in the background, told the version it came from");
-
-        run_app("after", &[&format!("--app-kit-updated-from={BEFORE}"), "--app-kit-quiet-restart"]);
-        let _ = std::fs::remove_dir_all(&root);
-        finish(0, "ok: a release installs by itself while the window is closed and the app comes back quietly, saying it updated");
     }
 
     pub fn main() {
         match std::env::var(PHASE).as_deref() {
             Ok("before") => before(),
             Ok("after") => after(),
+            Ok("pressed") => pressed(),
             _ => test(),
         }
     }
