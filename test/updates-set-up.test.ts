@@ -293,9 +293,11 @@ test('a second app at the root of a repository whose list names another is left 
   expect(readFileSync(join(app, 'package.json'), 'utf8')).toBe(before);
 });
 
-test("a native app whose icon XcodeGen's pre-generation step draws is left to the upload's own icon check", async () => {
+test("a native app whose icon XcodeGen's pre-generation step may draw is said as not checked, never as set up or as a person's to fix", async () => {
   const tv = 'name: Demo TV\noptions:\n  preGenCommand: bun scripts/draw-icon.ts\ntargets:\n  DemoTV:\n    type: application\n    platform: tvOS\n    settings:\n      base:\n        PRODUCT_BUNDLE_IDENTIFIER: com.example.demo\n';
   makeApp({ 'package.json': DEMO['package.json'], 'tv/project.yml': tv });
   await setUp();
-  expect(printed.filter((line) => /icon/i.test(line))).toEqual([]);
+  const icon = printed.filter((line) => /icon/i.test(line));
+  expect(icon).toHaveLength(1);
+  expect(icon[0]).toStartWith("[updates] not checked: the App Store icon, which project.yml's options.preGenCommand may draw");
 });

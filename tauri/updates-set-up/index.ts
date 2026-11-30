@@ -46,7 +46,7 @@ export type SetUpOptions = {
 };
 
 /** One step's outcome, each a line. */
-type Said = 'made' | 'already there' | 'missing' | 'a person must' | 'failed';
+type Said = 'made' | 'already there' | 'missing' | 'a person must' | 'not checked' | 'failed';
 
 /** The app's files as they are on disk: every file git tracks or would add, and each one's text. */
 function filesOnDisk(root: string, listed: string): AppFiles {
@@ -331,11 +331,12 @@ export async function updatesSetUp(options: SetUpOptions): Promise<0 | 1 | 3> {
       const project = nativeProject(folder);
       if ('error' in project) return say('failed', project.error);
       bundleId = project.bundleId;
-      // An icon XcodeGen's options.preGenCommand draws is there only once the project is generated, which the upload does
-      // before its own check; set-up generates nothing, so it leaves that icon to the upload.
+      // An icon XcodeGen's options.preGenCommand may draw is there only once the project is generated, which the upload
+      // does before its own check and set-up never does; so a problem found beside such a step is said as not checked.
+      const icon = nativeIconProblem(folder, project);
       const drawn = (Bun.YAML.parse(readFileSync(join(folder, 'project.yml'), 'utf8')) as { options?: { preGenCommand?: unknown } } | null)?.options?.preGenCommand;
-      const icon = drawn ? null : nativeIconProblem(folder, project);
-      if (icon) say('a person must', icon);
+      if (icon && drawn) say('not checked', `the App Store icon, which project.yml's options.preGenCommand may draw before the upload checks it; as the files stand, ${icon}`);
+      else if (icon) say('a person must', icon);
     } else {
       // The export-compliance answer App Store Connect otherwise asks of every build.
       const plist = join(folder, IOS_PLIST);
