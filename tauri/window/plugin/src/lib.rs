@@ -739,21 +739,26 @@ fn mac_window_event<R: Runtime>(app: &AppHandle<R>, event: &tauri::WindowEvent) 
             }
             log::info!("the window was closed, so it is hidden and the app runs on; Quit ends it");
         }
-        // Each time the window comes forward it looks whether a newer build has been installed, and if so tells the
-        // page, which offers Restart, and asks the releases for a newer version, at most once an hour.
-        WindowEvent::Focused(true) => {
-            updates::came_forward(app);
-            let state = app.state::<MacWindow>();
-            if state.launched.newer_build_installed() {
-                log::info!("a newer build is installed than the one running, telling the page");
-                if let Some(window) = app.get_webview_window(MAIN) {
-                    let _ = window.eval(mac::newer_build_script());
-                }
-            }
-        }
+        WindowEvent::Focused(true) => window_came_forward(app),
         // Going into or out of full screen ends with a resize, by which the window knows which it is in.
         WindowEvent::Resized(_) => tell_full_screen(app, false),
         _ => {}
+    }
+}
+
+/// Each time the window comes forward it asks the releases for a newer version, and looks whether a newer build has
+/// been installed, and if so tells the page, which offers Restart. Public, hidden, for tests/updates_by_itself.rs: its
+/// process never activates, so macOS never tells its window it came forward.
+#[cfg(target_os = "macos")]
+#[doc(hidden)]
+pub fn window_came_forward<R: Runtime>(app: &AppHandle<R>) {
+    updates::came_forward(app);
+    let state = app.state::<MacWindow>();
+    if state.launched.newer_build_installed() {
+        log::info!("a newer build is installed than the one running, telling the page");
+        if let Some(window) = app.get_webview_window(MAIN) {
+            let _ = window.eval(mac::newer_build_script());
+        }
     }
 }
 

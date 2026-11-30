@@ -796,7 +796,28 @@ fn install_by_itself<R: Runtime>(app: &AppHandle<R>) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let result = match update.download(|_, _| {}, || {}).await {
-            Ok(bytes) => update.install(bytes),
+            Ok(bytes) => {
+                // Looked at again, since the person may have opened a window while it downloaded: then it waits, unless
+                // they pressed Update meanwhile. on_screen asks the main thread, so it is read before the lock is taken.
+                let shown = on_screen(&app);
+                let waits = {
+                    let updates = app.state::<Updates>();
+                    let mut by_itself = updates.by_itself.lock().unwrap();
+                    let waits = shown && !by_itself.pressed;
+                    if waits {
+                        by_itself.installing = false;
+                    }
+                    waits
+                };
+                if waits {
+                    log::info!(
+                        "version {} downloaded, but a window of the app came on screen meanwhile, so it waits to install by itself",
+                        update.version
+                    );
+                    return;
+                }
+                update.install(bytes)
+            }
             Err(error) => Err(error),
         };
         let updates = app.state::<Updates>();

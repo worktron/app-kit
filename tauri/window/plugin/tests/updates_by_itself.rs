@@ -1,7 +1,8 @@
 // A release installs by itself in a real Mac window, from a releases feed this test serves on loopback, into a scratch
-// app bundle: found as the app starts, it waits while the window is on screen, installs once the window has been closed
-// for the time `Site::update_test` gives, waits while the page holds the restart, and restarts quietly once the page
-// says it may, through a stand-in for macOS's opener that records what it was asked. Then the app as the restart opens
+// app bundle: published while the app runs, it is found when the window comes forward, waits while the window is on
+// screen, starts installing once the window has been closed for the time `Site::update_test` gives, waits again when
+// the window is opened while it downloads, installs once the window is closed again, waits while the page holds the
+// restart, and restarts quietly once the page says it may, through a stand-in for macOS's opener that records what it was asked. Then the app as the restart opens
 // it, with the arguments the stand-in recorded, keeps its window closed and tells the page it updated.
 //
 // Each app is its own process, since an app reads the arguments it was started with and ends by quitting: this program
@@ -11,8 +12,9 @@
 // its own is on a screen. macOS runs a web view only on the main thread, so this test is its own program (harness =
 // false in Cargo.toml).
 //
-// Not held here: the five minutes and the hour the app waits (updates.rs's unit tests hold `next_step` to them), and
-// what macOS's opener does with `-g`, which only an installed app shows.
+// Not held here: the five minutes and the hour the app waits (updates.rs's unit tests hold `next_step` to them), what
+// macOS's opener does with `-g`, which only an installed app shows, and macOS telling the window it came forward, which
+// a process that never activates is never told: the test calls what that event calls, `window_came_forward`.
 
 #[cfg(target_os = "macos")]
 mod mac {
@@ -20,7 +22,7 @@ mod mac {
     use std::net::TcpListener;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{mpsc, Mutex};
     use std::time::{Duration, Instant};
 
@@ -30,7 +32,7 @@ mod mac {
     use objc2_foundation::{NSPoint, NSRect};
     use tauri::webview::PageLoadEvent;
     use tauri::{ActivationPolicy, Manager, Url, WebviewUrl, Wry};
-    use tauri_plugin_app_kit_window::{show_once_placed, Site, UpdateTest, MAIN};
+    use tauri_plugin_app_kit_window::{show_once_placed, window_came_forward, Site, UpdateTest, MAIN};
 
     const SCHEME: &str = "com.example.updatesbyitself";
     const BEFORE: &str = "0.1.0";
@@ -50,6 +52,12 @@ mod mac {
     static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
     /// Set once the app is meant to quit, for its restart.
     static QUITS: AtomicBool = AtomicBool::new(false);
+    /// Whether the feed names the newer version yet: it is published while the app runs.
+    static PUBLISHED: AtomicBool = AtomicBool::new(false);
+    /// While set, a download of the release is held unanswered, until the test lets it go.
+    static DOWNLOAD_HELD: AtomicBool = AtomicBool::new(false);
+    /// How many downloads of the release the app has started.
+    static DOWNLOADS: AtomicUsize = AtomicUsize::new(0);
 
     struct Lines;
 
@@ -68,8 +76,8 @@ mod mac {
         fn flush(&self) {}
     }
 
-    fn logged(line: &str) -> bool {
-        LINES.lock().unwrap().iter().any(|logged| logged == line)
+    fn times_logged(line: &str) -> usize {
+        LINES.lock().unwrap().iter().filter(|logged| *logged == line).count()
     }
 
     fn finish(code: i32, line: &str) -> ! {
@@ -102,7 +110,19 @@ mod mac {
     }
 
     fn wait_for_line(line: &str) {
-        wait_until(&format!("never logged \"{line}\"; logged:\n{}", LINES.lock().unwrap().join("\n")), || logged(line));
+        wait_for_lines(line, 1);
+    }
+
+    fn wait_for_lines(line: &str, times: usize) {
+        let check = || times_logged(line) >= times;
+        let started = Instant::now();
+        while started.elapsed() < GIVE_UP_AFTER {
+            if check() {
+                return;
+            }
+            std::thread::sleep(LOOK_EVERY);
+        }
+        finish(1, &format!("failed: logged \"{line}\" fewer than {times} times; logged:\n{}", LINES.lock().unwrap().join("\n")));
     }
 
     fn overlaps(a: NSRect, b: NSRect) -> bool {
@@ -137,13 +157,17 @@ mod mac {
         }
     }
 
-    /// Serves `respond`'s answer to each request's path until the process ends; returns the address.
-    fn serve(respond: impl Fn(&str) -> (&'static str, Vec<u8>) + Send + 'static) -> String {
+    /// Serves `respond`'s answer to each request's path until the process ends, each request on its own thread, so one
+    /// held answer holds no other; returns the address.
+    fn serve(respond: impl Fn(&str) -> (&'static str, Vec<u8>) + Send + Sync + 'static) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
+        let respond = std::sync::Arc::new(respond);
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
+                let respond = respond.clone();
+                std::thread::spawn(move || {
                 let mut reader = BufReader::new(&stream);
                 let mut request = String::new();
                 let _ = reader.read_line(&mut request);
@@ -156,6 +180,7 @@ mod mac {
                 let (kind, body) = respond(&path);
                 let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
                 let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&body));
+                });
             }
         });
         address
@@ -262,20 +287,29 @@ mod mac {
         let signed = minisign::sign(None, &pair.sk, archive.as_slice(), Some(&comment), Some("signature from tauri secret key")).unwrap();
         let signature = base64::engine::general_purpose::STANDARD.encode(signed.into_string());
         let fixture = include_str!("../../../../test/fixtures/mac-release/latest.json").to_string();
-        let latest = std::sync::Arc::new(Mutex::new(String::new()));
+        // The feed as it is before the newer version is published, naming the running one, and after.
+        let latest = std::sync::Arc::new(Mutex::new([String::new(), String::new()]));
         let served = latest.clone();
         let address = serve(move |path| {
             if path == "/latest.json" {
-                ("application/json", served.lock().unwrap().as_bytes().to_vec())
+                let published = PUBLISHED.load(Ordering::SeqCst) as usize;
+                ("application/json", served.lock().unwrap()[published].as_bytes().to_vec())
             } else {
+                DOWNLOADS.fetch_add(1, Ordering::SeqCst);
+                while DOWNLOAD_HELD.load(Ordering::SeqCst) {
+                    std::thread::sleep(LOOK_EVERY);
+                }
                 ("application/gzip", archive.clone())
             }
         });
-        *latest.lock().unwrap() = fixture
-            .replace("{version}", AFTER)
-            .replace("{pub_date}", "2026-11-30T21:31:00Z")
-            .replace("{signature}", &signature)
-            .replace("{url}", &format!("{address}/Example.app.tar.gz"));
+        let feed = |version: &str| {
+            fixture
+                .replace("{version}", version)
+                .replace("{pub_date}", "2026-11-30T21:31:00Z")
+                .replace("{signature}", &signature)
+                .replace("{url}", &format!("{address}/Example.app.tar.gz"))
+        };
+        *latest.lock().unwrap() = [feed(BEFORE), feed(AFTER)];
         serde_json::json!({
             "pubkey": public,
             "endpoints": [format!("{address}/latest.json")],
@@ -283,8 +317,9 @@ mod mac {
         })
     }
 
-    /// The app before the update: finds the release, waits while its window is on screen, installs once it is closed,
-    /// waits while the page holds the restart, and restarts quietly once it says yes.
+    /// The app before the update: finds the release published while it runs once its window comes forward, waits while
+    /// the window is on screen, starts installing once it is closed, waits again when it is opened during the download,
+    /// installs once it is closed again, waits while the page holds the restart, and restarts quietly once it says yes.
     fn before() -> ! {
         let archive = std::fs::read(scratch().join("Example.app.tar.gz")).unwrap();
         let feed = signed_feed(archive);
@@ -294,16 +329,37 @@ mod mac {
             window.show().unwrap();
             wait_until("the window never showed", || window.is_visible().ok() == Some(true));
             hold_off_screen("once the window showed");
+            wait_for_line("no newer version is released");
+            PUBLISHED.store(true, Ordering::SeqCst);
+            window_came_forward(&app);
             wait_for_line(&format!("version {AFTER} is released, running {BEFORE}, offering Update"));
+            println!("ok: a release published while the app runs is found when its window comes forward");
             wait_for_line(&format!("version {AFTER} waits to install by itself: a window of the app is on screen"));
             if std::fs::read_to_string(program()).unwrap().contains(AFTER) {
                 finish(1, "failed: the release installed while the window was on screen");
             }
             println!("ok: a release found waits to install while the window is on screen");
 
+            let installing = format!("no window has been on screen for 1 second, installing version {AFTER} by itself");
+            DOWNLOAD_HELD.store(true, Ordering::SeqCst);
             window.hide().unwrap();
             wait_for_line(&format!("version {AFTER} waits to install by itself until no window has been on screen for 1 second"));
-            wait_for_line(&format!("no window has been on screen for 1 second, installing version {AFTER} by itself"));
+            wait_for_line(&installing);
+            wait_until("the app never started downloading the release", || DOWNLOADS.load(Ordering::SeqCst) == 1);
+            window.show().unwrap();
+            wait_until("the window never showed again", || window.is_visible().ok() == Some(true));
+            hold_off_screen("once the window showed again");
+            DOWNLOAD_HELD.store(false, Ordering::SeqCst);
+            wait_for_line(&format!(
+                "version {AFTER} downloaded, but a window of the app came on screen meanwhile, so it waits to install by itself"
+            ));
+            if std::fs::read_to_string(program()).unwrap().contains(AFTER) {
+                finish(1, "failed: the release installed though the window was opened while it downloaded");
+            }
+            println!("ok: a window opened while the release downloads keeps it from installing");
+
+            window.hide().unwrap();
+            wait_for_lines(&installing, 2);
             wait_for_line(&format!(
                 "version {AFTER} installed by itself; it restarts into it once no window is on screen and the page says nothing would be lost"
             ));
@@ -381,8 +437,9 @@ mod mac {
         out
     }
 
+    /// The test's own folder, under the kit's folder for its tests' processes, never the system temporary folder.
     fn scratch_root() -> PathBuf {
-        std::env::temp_dir().join(format!("app-kit-updates-by-itself-{}", std::process::id()))
+        Path::new("/tmp/app-kit-tests").join(std::process::id().to_string()).join("updates-by-itself")
     }
 
     /// The test: makes the scratch app and the release, runs the app before the update and checks the restart it asked
