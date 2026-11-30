@@ -1459,3 +1459,10 @@ Done when: a fixture app with no releases repository and no key goes from nothin
 Do not touch: how a release is built, signed, notarized or checked on a worker.
 Needs: nothing.
 Touches: command-line (mac release, mac key), tauri/mac-release.
+
+## own-undo-report · The apps report names an app that wrote its own undo, to use the kit's UndoRow
+Written by: app-kit/own-copies-report
+
+Goal: An app on the kit that wrote its own undo after a removal or a change (a toast or snackbar with an Undo action after a delete, a soft-delete column with its own restore route, its own timer that deletes for good later) is named in the apps report with where, so its own thread can move to the kit's piece, as the report already does for an app's own "how long ago". v0.94.0 added that piece: UndoRow in app-kit/web, its server half app-kit/web/undo/server (undoable, the route at /api/undo/<act id>, a clock that finishes acts after ten minutes) and its table app-kit/web/undo/table; the README's "Undo after a removal or a change" says how an app takes it. The shared-undo thread left it out of scripts/kit-features.ts on purpose, since not every app removes things; an entry that finds an app's own copy, as the "how long ago" one does (applies only where one is found, its `lacks` naming up to three files), asks nothing of an app with none. Suggested by the shared-undo thread to the own-copies-report thread on 2026-11-29.
+
+Done when: scripts/kit-features.ts has an entry naming an app's own undo with where, held in test/kit-features-entries.test.ts by made-up apps that have their own (an Undo action in a snackbar after a delete, a restore route over a soft-delete column) and ones that do not (the kit's UndoRow, a delete with no undo, an editor's own text undo), and a read-only run over the app checkouts lists the ones it finds, each checked by reading the file.
