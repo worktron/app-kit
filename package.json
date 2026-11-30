@@ -12,6 +12,7 @@
     "./web/server": "./web/server.ts",
     "./web/public-pages": "./web/public-pages.tsx",
     "./web/age": "./web/age.ts",
+    "./web/flow-scrolling": "./web/flow-scrolling.tsx",
     "./web/playwright": "./web/playwright.js",
     "./web/push/server": "./web/push/server.ts",
     "./web/push/vite": "./web/push/vite.js",
@@ -93,7 +94,8 @@
     "@clerk/testing": "^2.2.51",
     "sharp": "^0.35.0",
     "happy-dom": "^21.0.4",
-    "@anthropic-ai/sdk": ">=0.78.0"
+    "@anthropic-ai/sdk": ">=0.78.0",
+    "@xyflow/react": ">=12.0.0"
   },
   "peerDependenciesMeta": {
     "@clerk/react": {
@@ -152,6 +154,9 @@
     },
     "@anthropic-ai/sdk": {
       "optional": true
+    },
+    "@xyflow/react": {
+      "optional": true
     }
   },
   "devDependencies": {
@@ -178,6 +183,7 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.1.1",
+    "@xyflow/react": "^13.0.3",
     "drizzle-kit": "^0.31.11",
     "drizzle-orm": "^0.45.3",
     "happy-dom": "^21.0.4",

@@ -645,6 +645,27 @@ const past = usePullPastTop({ on: hasEarlier && !earlierOpen, act: openEarlier }
 - In a Safari tab on an iPhone, Safari's own pull to refresh takes a pull past the top of the page's own scroll after about 40 points, and the page hears no more of it, so there the pull opens nothing: on the page's own scroll it is for an installed app, the iPhone app or a web app opened from the home screen. A box's scroll pulls in a Safari tab too.
 - While a pull would open something, the kit's `PullToRefresh` stands aside, and reloads again once nothing is left. An app with its own pull to reload calls `pullPastTopTakes(event.target)` as its pull starts and stands aside while it answers true.
 
+### Trackpad or Mouse in a React Flow drawing
+
+React Flow zooms on every scroll, so two fingers on a Mac trackpad zoom a drawing instead of moving it, and it hears a pinch only as Chrome sends one, so in Safari and a Mac app's window a pinch does nothing. `app-kit/web/flow-scrolling` gives a drawing a Trackpad or Mouse switch, remembered once per app in each browser, for the drawing's own row of zoom buttons. Trackpad, the start: two fingers move the drawing as far as they move, a pinch zooms, Cmd with the wheel zooms. Mouse: the wheel zooms, a pinch zooms. A drag moves the drawing in both. It is a choice rather than a guess, since a Magic Mouse reaches a Mac's browser as a trackpad does. Needs `@xyflow/react` 12 or 13.
+
+```tsx
+import { FlowScrollSwitch, useFlowScrolling } from 'app-kit/web/flow-scrolling';
+
+const scrolling = useFlowScrolling({ minZoom: 0.15, maxZoom: 2.5 });
+<ReactFlow nodes={nodes} edges={edges} {...scrolling.props}>
+  <Box className="nopan" sx={{ position: 'absolute', right: 12, bottom: 12, zIndex: 5, display: 'flex', gap: 1 }}>
+    <FlowScrollSwitch scrolling={scrolling} />
+    <ZoomButtons />
+  </Box>
+</ReactFlow>
+```
+
+- `scrolling.props` takes the place of the drawing's own `panOnScroll`, `panOnScrollSpeed`, `zoomOnScroll`, `zoomOnPinch`, `zoomActivationKeyCode`, `minZoom` and `maxZoom`: spread it after them, or drop them. The zoom limits go to `useFlowScrolling`, which hands them on, since the switch holds a Safari pinch to them too.
+- `FlowScrollSwitch` goes inside `<ReactFlow>`, among the drawing's controls, and stays there on every screen: it also zooms the drawing on Safari's pinch (its gesture events, which React Flow ignores), around the point under the fingers. On a phone, or an iPad with no trackpad, it draws nothing and the drawing keeps React Flow's own pinch and drag. `sx` styles its box, two buttons 32 pixels high in the theme's paper, divider and text colors.
+- While a Safari pinch is under way the drawing takes no Control wheel, so a pinch Safari also sends as Chrome does zooms once.
+- `useFlowScrolling` reads the choice for every drawing in the app; a choice made on one reaches every drawing on the page and in the app's other tabs.
+
 ### The first frame and the fonts
 
 Until the app's code loads, a page with no background paints white, or in the wrong scheme, on every load, and text drawn before its font file arrives swaps a moment later. `firstPaint`, in the app's `vite.config.ts`, puts a style and a few lines of script at the end of `index.html`'s head that set the page's colors before the first paint:

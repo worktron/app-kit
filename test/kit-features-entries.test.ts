@@ -533,3 +533,17 @@ test("a Swift Mac app on the kit imports the updates package and names where it 
   expect(await verdict(UPDATES, { 'src-tauri/Cargo.toml': '[package]\nname = "example"\n', ...settings })).toBe('not asked');
   expect(await verdict(UPDATES, { 'Sources/App.swift': 'import SwiftUI\n' })).toBe('not asked');
 });
+
+test("an app that draws with React Flow takes the kit's Trackpad or Mouse switch, as mosquito's Network tab will, not scroll props of its own, as metamax's tech tree has", async () => {
+  const FLOW = 'Trackpad or Mouse in a React Flow drawing';
+  const kit =
+    "import { ReactFlow } from '@xyflow/react';\nimport { FlowScrollSwitch, useFlowScrolling } from 'app-kit/web/flow-scrolling';\nconst scrolling = useFlowScrolling({ minZoom: 0.15, maxZoom: 2.5 });\nreturn <ReactFlow {...scrolling.props}><FlowScrollSwitch scrolling={scrolling} /></ReactFlow>;\n";
+  expect(await verdict(FLOW, { 'client/src/network/NetworkDrawing.tsx': kit })).toBe('has');
+  const own = "import { ReactFlow } from '@xyflow/react';\nreturn <ReactFlow panOnScroll={false} zoomOnScroll={false} />;\n";
+  expect(await verdict(FLOW, { 'client/src/features/projects/TechTree.tsx': own })).toBe('lacks');
+  // The props taken but the switch never placed leave Safari's pinch dead and no way to pick Mouse.
+  const propsAlone = "import { ReactFlow } from '@xyflow/react';\nimport { useFlowScrolling } from 'app-kit/web/flow-scrolling';\nreturn <ReactFlow {...useFlowScrolling({ minZoom: 0.5, maxZoom: 2 }).props} />;\n";
+  expect(await verdict(FLOW, { 'src/client/components/Graph.tsx': propsAlone })).toBe('lacks');
+  // React Flow only in a test is not a drawing the app ships.
+  expect(await verdict(FLOW, { 'client/src/graph.test.tsx': "import { ReactFlow } from '@xyflow/react';\n" })).toBe('not asked');
+});

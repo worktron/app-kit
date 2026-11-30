@@ -686,6 +686,16 @@ const GATE_LINE: Feature = {
   present: async (app) => ({ lacks: `placed by hand in ${where(placedLines(app)).replace(/^its own in /, '')}` }),
 }
 
+// An app that draws with React Flow: two fingers on a Mac trackpad zoom its drawing instead of moving it, and a pinch
+// does nothing in Safari or a Mac app's window, until it takes the kit's Trackpad or Mouse switch.
+const FLOW_SCROLLING: Feature = {
+  feature: 'Trackpad or Mouse in a React Flow drawing',
+  readme: 'Trackpad or Mouse in a React Flow drawing',
+  names: ['app-kit/web/flow-scrolling', 'useFlowScrolling', 'FlowScrollSwitch'],
+  appliesTo: (app) => ships(app, importing('@xyflow/react')),
+  present: async (app) => has(ships(app, importing('app-kit/web/flow-scrolling')) && ships(app, '<FlowScrollSwitch([^[:alnum:]_]|$)')),
+}
+
 export const FEATURES: Feature[] = [
   ONE_TAP,
   HOSTED_SIGN_IN,
@@ -714,6 +724,7 @@ export const FEATURES: Feature[] = [
   TOOLBAR_ICON,
   AGE,
   GATE_LINE,
+  FLOW_SCROLLING,
 ]
 
 /**
