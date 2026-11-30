@@ -3,6 +3,7 @@
 //!
 //! The window loads the app's own site, so sign-in, data and every deploy are the site's. This plugin adds:
 //! - desktop sign-in's shell half: the browser's `<scheme>://sign-in` link handed to the page (app-kit/tauri/sign-in);
+//! - `<scheme>://open`, which any web page can open to bring the window to the front, as a Dock click does;
 //! - links: the site stays in the window, other sites go to the default browser, mail, phone and text links to their
 //!   apps, and anything else does nothing (links.rs);
 //! - the page's grant, named as local and remote, since a built app counts a page under frontendDist as local;
@@ -543,15 +544,47 @@ fn run_event<R: Runtime>(app: &AppHandle<R>, event: &RunEvent, site: &Site) {
     }
 }
 
-/// Takes desktop sign-in's links among `urls`, from the Mac's, the iPhone's or Android's open event or the link Windows
-/// hands a second copy of the app.
+/// The host of the app's own link that brings its window to the front and does nothing else, `<scheme>://open`, which
+/// any web page can open (names.ts: OPEN_HOST, openAppLink).
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "windows", test))]
+const OPEN_HOST: &str = "open";
+
+/// Whether `url` is the app's own `<scheme>://open`, with no path after the host: the scheme answers only the paths it
+/// handles. A query or fragment is ignored and never read, so the link carries nothing in.
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "windows", test))]
+fn is_open_link(url: &Url, scheme: &str) -> bool {
+    url.scheme() == scheme && url.host_str() == Some(OPEN_HOST) && matches!(url.path(), "" | "/")
+}
+
+/// Brings the window to the front for the app's own `<scheme>://open`, as a Dock click does: shown again if it was
+/// closed, unminimized and focused. On the iPhone and Android the system has already brought the app forward by opening
+/// the link, and on Windows the single-instance plugin has brought the running window forward, so this only logs there.
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "windows", test))]
+fn bring_forward_for_link<R: Runtime>(app: &AppHandle<R>, url: &Url) {
+    if app.get_webview_window(MAIN).is_some() {
+        log::info!("brought the window forward for a link to {}", loggable(url));
+    } else {
+        log::info!("a link to {} came before the window was made; it opens as at launch", loggable(url));
+    }
+    #[cfg(target_os = "macos")]
+    show(app);
+    #[cfg(target_os = "windows")]
+    windows::bring_forward(app);
+}
+
+/// Takes the app's own links among `urls`, from the Mac's, the iPhone's or Android's open event or the link Windows
+/// hands a second copy of the app: desktop sign-in's, and `<scheme>://open`, which brings the window forward.
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "windows", test))]
 fn opened<R: Runtime>(app: &AppHandle<R>, site: &Site, urls: &[Url]) {
     let Some(scheme) = site.scheme.as_deref() else { return };
     for url in urls.iter().filter(|url| url.scheme() == scheme) {
+        if is_open_link(url, scheme) {
+            bring_forward_for_link(app, url);
+            continue;
+        }
         match sign_in::sign_in_link(url, scheme) {
             Some(sign_in) => hand_over(app, site, sign_in),
-            None => log::info!("ignored a link to {}: not a sign-in with a ticket and nonce it could take", loggable(url)),
+            None => log::info!("ignored a link to {}: neither the app's open link nor a sign-in with a ticket and nonce it could take", loggable(url)),
         }
     }
 }
@@ -786,6 +819,28 @@ mod tests {
         // Tauri's test runtime reports a bundled page by the app's own origin alone, never its path: the window is on
         // the bundled page, not the site.
         assert_eq!(window.url().unwrap().as_str(), "tauri://localhost");
+    }
+
+    // Any page or app can open the app's scheme, so the open link is taken only as the app's own scheme and host with
+    // no path, and nothing after it is read; a sign-in link is still a sign-in.
+    #[test]
+    fn only_the_apps_own_open_link_brings_the_window_forward() {
+        let url = |s: &str| -> Url { s.parse().unwrap() };
+        for taken in ["com.example.app://open", "com.example.app://open/", "com.example.app://open?from=x#y"] {
+            assert!(is_open_link(&url(taken), "com.example.app"), "{taken}");
+        }
+        for other in [
+            "com.example.app://open/elsewhere",
+            "com.example.app://opened",
+            "com.example.app://restart",
+            "com.example.app://sign-in?ticket=abc&nonce=0b6e2f5c-8d1a-4c3e-9f70-2a4b6c8d0e1f",
+            "other.app://open",
+            "https://open/",
+        ] {
+            assert!(!is_open_link(&url(other), "com.example.app"), "{other}");
+        }
+        let sign_in = url("com.example.app://sign-in?ticket=abc&nonce=0b6e2f5c-8d1a-4c3e-9f70-2a4b6c8d0e1f");
+        assert!(sign_in::sign_in_link(&sign_in, "com.example.app").is_some());
     }
 
     #[test]

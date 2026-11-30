@@ -48,6 +48,7 @@
     "./tauri/iphone-dictation": "./tauri/iphone-dictation/index.ts",
     "./tauri/iphone-health": "./tauri/iphone-health/index.ts",
     "./tauri/window": "./tauri/window/index.ts",
+    "./tauri/window/names": "./tauri/window/names.ts",
     "./tauri/playwright": "./tauri/playwright.js",
     "./server/google": "./server/google/index.ts",
     "./server/google/demo": "./server/google/demo.ts",

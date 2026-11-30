@@ -17,6 +17,21 @@ export const NEWER_BUILD_EVENT = 'app-kit-newer-build';
 export const RESTART_HOST = 'restart';
 
 /**
+ * The host of the app's own link that brings its window to the front, as a Dock click does, and does nothing else:
+ * `<scheme>://open` (plugin/src/lib.rs). The window logs `brought the window forward for a link to <scheme>://open`.
+ */
+export const OPEN_HOST = 'open';
+
+/**
+ * The link a web page opens (`location.href = …`) to bring the app's window to the front, as a page in the browser that
+ * ends something the app started does. `scheme` is the app's own link scheme, the one `Site::scheme` names. This file
+ * imports nothing, so a page the server builds can import it as `app-kit/tauri/window/names`.
+ */
+export function openAppLink(scheme: string): string {
+  return `${scheme}://${OPEN_HOST}`;
+}
+
+/**
  * The flag the Mac window sets, and the window event it dispatches, when an update from the app's releases is found,
  * installing or failed (plugin/src/updates.rs), with the flag's value one of `UPDATE_STATES`.
  */

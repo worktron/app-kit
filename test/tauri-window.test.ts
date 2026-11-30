@@ -54,6 +54,8 @@ import {
   MAC_RELEASE_VARIABLE,
   OPEN_AT_LOGIN_COMMANDS,
   OPEN_AT_LOGIN_STATES,
+  OPEN_HOST,
+  openAppLink,
   SETTINGS_PAGE,
   SETTINGS_PAGE_SETTINGS,
   SETTINGS_WINDOW,
@@ -216,9 +218,11 @@ test('the newer-build hook is false until the window says so, and true from then
   expect(renderHook(() => useNewerBuildInstalled()).result.current).toBe(true);
 });
 
-test("the restart and update links are the app's own scheme with the hosts the window takes", () => {
+test("the restart, update and open links are the app's own scheme with the hosts the window takes", () => {
   expect(restartLink('com.example.app')).toBe('com.example.app://restart');
   expect(updateLink('com.example.app')).toBe('com.example.app://update');
+  expect(openAppLink('com.example.app')).toBe('com.example.app://open');
+  expect(constant(read('src/lib.rs'), 'OPEN_HOST')).toBe(OPEN_HOST);
 });
 
 test('the update hook reads a state set before it listened, follows each one, and ignores what it does not know', () => {

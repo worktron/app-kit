@@ -88,6 +88,11 @@ harness = false
 name = "find"
 harness = false
 
+# tests/open_link.rs sends the app's open link to a real window, which macOS runs only on the main thread.
+[[test]]
+name = "open_link"
+harness = false
+
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSGeometry", "NSString"] }
