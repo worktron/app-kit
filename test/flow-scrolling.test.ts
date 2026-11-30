@@ -45,6 +45,26 @@ test('a choice made in another tab reaches this one', () => {
   expect(result.current.mode).toBe('mouse');
 });
 
+test('where the browser blocks storage, a choice still holds on this page', () => {
+  const { result } = renderHook(() => useFlowScrolling(ZOOM));
+  // As text-size.test.ts blocks it: the storage itself refuses to be reached, as in some private windows.
+  const real = Object.getOwnPropertyDescriptor(window, 'localStorage')!;
+  Object.defineProperty(window, 'localStorage', { get: () => { throw new DOMException('blocked', 'SecurityError'); }, configurable: true });
+  try {
+    act(() => result.current.choose('mouse'));
+    expect(result.current.mode).toBe('mouse');
+  } finally {
+    Object.defineProperty(window, 'localStorage', real);
+  }
+  expect(localStorage.getItem(FLOW_SCROLL_KEY)).toBeNull();
+  // Another tab storing a choice shows storage works after all, and the stored choice is the one.
+  act(() => {
+    localStorage.setItem(FLOW_SCROLL_KEY, 'trackpad');
+    window.dispatchEvent(new StorageEvent('storage', { key: FLOW_SCROLL_KEY, newValue: 'trackpad' }));
+  });
+  expect(result.current.mode).toBe('trackpad');
+});
+
 test('a stored value the kit never wrote reads as the start', () => {
   localStorage.setItem(FLOW_SCROLL_KEY, 'touch');
   expect(renderHook(() => useFlowScrolling(ZOOM)).result.current.mode).toBe('trackpad');

@@ -128,6 +128,16 @@ test.describe("Safari's engine", () => {
     await page.context().close();
   });
 
+  test('a pinch whose fingers move keeps the point it began on under them', async ({ baseURL }) => {
+    const page = await openInWebkit(baseURL);
+    await gesture(page, 'gesturestart', 1, 200, 150);
+    await gesture(page, 'gesturechange', 2, 260, 190);
+    await gesture(page, 'gestureend', 2, 260, 190);
+    // The drawing's point (200, 150) is now at (260, 190) on the screen, at zoom 2.
+    await expect.poll(() => viewport(page)).toEqual({ x: 260 - 400, y: 190 - 300, zoom: 2 });
+    await page.context().close();
+  });
+
   test('a pinch stops at the drawing\'s largest zoom', async ({ baseURL }) => {
     const page = await openInWebkit(baseURL);
     await gesture(page, 'gesturestart', 1);

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { Box, type SxProps, type Theme } from '@mui/material';
 // Only names React Flow 12 and 13 both export: 13 renamed the store hooks (useStore, useStoreApi) an add-on would
-// usually reach for, and four of the apps that draw with React Flow are on 12 (test/flow-scrolling-imports.test.ts).
+// usually reach for, and four of the apps that draw with React Flow are on 12 (test/flow-scrolling.test.ts holds it).
 import { useReactFlow } from '@xyflow/react';
 import { local, read, write } from './storage';
 
@@ -33,8 +33,12 @@ export const FLOW_SCROLL_START: FlowScrollMode = 'trackpad';
 type Listener = () => void;
 const listeners = new Set<Listener>();
 
-/** The stored choice, or the start when there is none or storage is blocked. */
+/** A choice this page could not store, as where a browser blocks storage: it holds until the page is left. */
+let unstored: FlowScrollMode | null = null;
+
+/** The choice: one this page could not store, else the stored one, else the start. */
 export function flowScrollMode(): FlowScrollMode {
+  if (unstored) return unstored;
   return read(local, FLOW_SCROLL_KEY) === 'mouse' ? 'mouse' : FLOW_SCROLL_START;
 }
 
@@ -44,11 +48,14 @@ export function flowScrollMode(): FlowScrollMode {
  */
 export function chooseFlowScrollMode(mode: FlowScrollMode): void {
   write(local, FLOW_SCROLL_KEY, mode);
+  unstored = read(local, FLOW_SCROLL_KEY) === mode ? null : mode;
   for (const listener of listeners) listener();
 }
 
 function onOtherTab(event: StorageEvent) {
   if (event.key !== FLOW_SCROLL_KEY && event.key !== null) return;
+  // Another tab could store it, so this page's storage works: the stored choice is the one.
+  unstored = null;
   for (const listener of listeners) listener();
 }
 
@@ -149,9 +156,10 @@ function useSafariPinch(anchor: React.RefObject<HTMLElement | null>, limits: Flo
       event.preventDefault();
       const { from, at } = pinch;
       const zoom = Math.min(maxZoom, Math.max(minZoom, from.zoom * (event as SafariGesture).scale));
-      // The point of the drawing under the fingers stays under them.
+      // The point of the drawing that was under the fingers as the pinch began stays under them as they move.
+      const now = pointIn(event as SafariGesture);
       const ratio = zoom / from.zoom;
-      flow.setViewport({ x: at.x - (at.x - from.x) * ratio, y: at.y - (at.y - from.y) * ratio, zoom });
+      flow.setViewport({ x: now.x - (at.x - from.x) * ratio, y: now.y - (at.y - from.y) * ratio, zoom });
     };
     const onEnd = (event: Event) => {
       if (!pinch) return;
@@ -224,6 +232,8 @@ export function FlowScrollSwitch({ scrolling, sx }: FlowScrollSwitchProps) {
                 onClick={() => scrolling.choose(mode)}
                 sx={{
                   height: 32,
+                  // An iPad with a trackpad shows it too, and its screen still takes a finger.
+                  '@media (any-pointer: coarse)': { height: 44 },
                   px: 1.25,
                   border: 0,
                   borderLeft: '1px solid',

@@ -43,6 +43,9 @@ const EVERY_KIND = [
   "import { AppearanceSetting, lookTheme, TextSizeSetting } from 'app-kit/web';",
   "const theme = lookTheme({ name: 'plain' });",
   'const shown = `${minutes}m ago`;',
+  "import { ReactFlow } from '@xyflow/react';",
+  "import { FlowScrollSwitch, useFlowScrolling } from 'app-kit/web/flow-scrolling';",
+  '<FlowScrollSwitch scrolling={scrolling} />',
 ].join('\n');
 
 const RUST = 'let menu = AppMenu::new(app)?;\nlet url = WebviewUrl::External(site);\napp.settings_window()?;\n';
