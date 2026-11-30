@@ -267,6 +267,7 @@ export async function updatesSetUp(options: SetUpOptions): Promise<0 | 1 | 3> {
         chosen = null;
       } else if (!chosen) {
         const listing = await run(['security', 'find-identity', '-p', 'codesigning', '-v'], { env, timeoutMs: OP_LIMIT_MS });
+        if (listing.code !== 0) return say('failed', `security could not list this Mac's valid code signing identities: ${lastLine(listing.out)}`);
         const found = developerIdFingerprints(listing.out);
         if (found.length === 1) chosen = found[0]!;
         else {
