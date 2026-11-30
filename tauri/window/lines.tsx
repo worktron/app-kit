@@ -3,17 +3,31 @@ import type { Theme } from '@mui/material/styles';
 import { useEffect } from 'react';
 import { isAppWindow } from '../../web/installed-app';
 import { newBuildMessage, PinnedLine, usePlacedLineDraws } from '../../web/lines';
-import { useNewBuild } from '../../web/new-build';
-import { restartLink, updateLink, useAppUpdate, useNewerBuildInstalled } from './index';
+import { newBuildHeld, unsavedInput, useNewBuild } from '../../web/new-build';
+import { appUpdated, dismissAppUpdated, restartLink, updateAsks, updateLink, useAppUpdate, useAppUpdated, useNewerBuildInstalled } from './index';
+import { MAY_RESTART, type MAY_RESTART_ANSWERS } from './names';
 
 /**
  * Which update the app has, in the order the line offers them: an update from the app's releases installing, which
  * comes first because the install puts the newer app on disk before it restarts, and the window, coming forward in
  * between, would otherwise say a newer build is installed; a newer build of the app installed over the running one;
  * an update from the releases that failed or was found (`available`, the window's own name); a newer deploy of the
- * site. A release or a restart loads the newest page too, so it hides a deploy.
+ * site; and last, that the app updated since the copy before it (`updated`), until the person puts that away. A release
+ * or a restart loads the newest page too, so it hides a deploy.
  */
-export type Update = 'installing' | 'restart' | 'failed' | 'available' | 'deploy';
+export type Update = 'installing' | 'restart' | 'failed' | 'available' | 'deploy' | 'updated';
+
+/**
+ * Whether the Mac app may restart now into an update it installed by itself, as the window asks the page before it
+ * does: not while the app holds back the loads the kit starts by itself (`holdNewBuild`, "held"), nor while the page
+ * holds something the person entered (`unsavedInput`, "entered"), the same rule the page's own reload while hidden
+ * follows. `useUpdate` installs it where the window finds it.
+ */
+export function mayRestart(): (typeof MAY_RESTART_ANSWERS)[number] {
+  if (newBuildHeld()) return 'held';
+  if (unsavedInput()) return 'entered';
+  return 'yes';
+}
 
 /**
  * Which update the app has, or null when it has none. Outside the Mac window only a newer deploy is ever found.
@@ -25,10 +39,18 @@ export function useUpdate({ reloadsItself = true }: { reloadsItself?: boolean } 
   // A deploy reloads the page by itself only while it is the one update: the line offers the release or the restart
   // otherwise, which loads the newest page anyway.
   const deploy = useNewBuild({ reloadsItself: reloadsItself && !release && !restart });
+  const updated = useAppUpdated();
+  // The window asks the page before it restarts into an update it installed by itself; a page without the answer is
+  // never restarted by itself.
+  useEffect(() => {
+    const page = window as unknown as Record<string, unknown>;
+    page[MAY_RESTART] = mayRestart;
+  }, []);
   if (release === 'installing') return 'installing';
   if (restart) return 'restart';
   if (release) return release;
-  return deploy ? 'deploy' : null;
+  if (deploy) return 'deploy';
+  return updated ? 'updated' : null;
 }
 
 /**
@@ -47,17 +69,20 @@ export function updateMessage(appName: string, update: Update, inApp: boolean): 
       return { message: `${appName} has an update.`, action: 'Update' };
     case 'deploy':
       return newBuildMessage(appName, inApp);
+    case 'updated':
+      return { message: `${appName} updated to ${appUpdated() ?? 'its newest version'}.`, action: 'OK' };
   }
 }
 
 /**
  * Whether `update` restarts the app once it is taken, or is restarting it already: a release found, installing or
- * failed, or a newer build installed. Only a newer deploy of the site does not, which reloads the page alone. The update
- * line draws these as a band with a filled button, since each is a step waiting on the person and comes rarely, and a
- * deploy, which comes often, as the quiet line. An app that draws its own line asks this for the same look.
+ * failed, or a newer build installed. A newer deploy of the site does not, nor does the note that the app updated. The
+ * update line draws these as a band with a filled button, since each is a step waiting on the person and comes rarely,
+ * and a deploy, which comes often, or the note, which asks nothing, as the quiet line. An app that draws its own line
+ * asks this for the same look.
  */
 export function restartsTheApp(update: Update): boolean {
-  return update !== 'deploy';
+  return update !== 'deploy' && update !== 'updated';
 }
 
 /**
@@ -81,12 +106,16 @@ const band = (theme: Theme) => {
 };
 
 /**
- * Takes `update`: a deploy reloads the page; a release found or failed opens `updateLink(scheme)`, which installs it
- * and restarts the app into it; a newer build installed opens `restartLink(scheme)`. Either restart loads the newest
- * page too. Nothing else is taken.
+ * Takes `update`: a deploy opens `updateLink(scheme)` in a window whose Update asks the releases first (`updateAsks`),
+ * which installs a release they name and otherwise reloads the page, and elsewhere reloads the page; a release found or
+ * failed opens `updateLink(scheme)`, which installs it and restarts the app into it; a newer build installed opens
+ * `restartLink(scheme)`; the note that the app updated is put away. Either restart loads the newest page too.
  */
 export function takeUpdate(update: Update, scheme: string): void {
-  if (update === 'deploy') window.location.reload();
+  if (update === 'deploy') {
+    if (updateAsks()) window.location.href = updateLink(scheme);
+    else window.location.reload();
+  } else if (update === 'updated') dismissAppUpdated();
   else if (update === 'available' || update === 'failed') window.location.href = updateLink(scheme);
   else if (update === 'restart') window.location.href = restartLink(scheme);
 }
@@ -98,9 +127,11 @@ export function takeUpdate(update: Update, scheme: string): void {
  * only a deploy is found, it is `NewBuildLine`'s "<App> has changed since this page loaded." with Reload. It is pinned
  * along the bottom of the window, in view at any scroll and on every screen. An update that restarts the app
  * (`restartsTheApp`) is drawn as a band in a tint of the theme's primary color with Update filled, so the step is found
- * without looking for it; a deploy alone is the quiet line, as it comes often. Nothing installs or restarts by itself;
- * a deploy alone reloads by itself as `useNewBuild` says, unless `reloadsItself` is false. `scheme` is the app's own
- * link scheme, the one `Site::scheme` names.
+ * without looking for it; a deploy alone is the quiet line, as it comes often. After the app restarts into a newer
+ * version, by Update or by itself, the quiet line says "<App> updated to <version>." with OK, until OK or the app's next
+ * launch. The Mac app installs a release by itself only while no window is on screen, and restarts into it only when
+ * `mayRestart` says nothing would be lost; a deploy alone reloads by itself as `useNewBuild` says, unless
+ * `reloadsItself` is false. `scheme` is the app's own link scheme, the one `Site::scheme` names.
  *
  * The sign-in gate draws this line itself (its `updateLine`), so an app places it only where it has no gate; inside one
  * it draws nothing. An app that draws its own lines uses `useUpdate`, `updateMessage`, `takeUpdate` and
@@ -117,7 +148,7 @@ export function UpdateLine({ appName, scheme, reloadsItself = true }: { appName:
  */
 export function DrawnUpdateLine({ appName, scheme, reloadsItself }: { appName: string; scheme: string | null; reloadsItself: boolean }) {
   const update = useUpdate({ reloadsItself });
-  const stranded = update !== null && update !== 'deploy' && scheme === null;
+  const stranded = update !== null && update !== 'deploy' && update !== 'updated' && scheme === null;
   useEffect(() => {
     if (stranded) console.error(`[app-kit] the Mac window offers an update (${update}), but the sign-in gate's updateLine has no scheme, so the update line has no Update button. Give updateLine the app's link scheme.`);
   }, [stranded, update]);
@@ -131,8 +162,8 @@ export function DrawnUpdateLine({ appName, scheme, reloadsItself }: { appName: s
         <Button size="small" variant={strong ? 'contained' : 'text'} disableElevation={strong} onClick={() => takeUpdate(update, scheme)}>
           {action}
         </Button>
-      ) : action && update === 'deploy' ? (
-        <Button size="small" onClick={() => window.location.reload()}>
+      ) : action && (update === 'deploy' || update === 'updated') ? (
+        <Button size="small" onClick={() => (update === 'deploy' ? window.location.reload() : dismissAppUpdated())}>
           {action}
         </Button>
       ) : null}

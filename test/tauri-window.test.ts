@@ -24,14 +24,19 @@ import {
   MENU_SETTINGS,
   MENU_SIGN_OUT,
   NEWER_BUILD_EVENT,
+  MAY_RESTART,
+  MAY_RESTART_ANSWERS,
   NEWER_BUILD_FLAG,
   RESTART_HOST,
   restartLink,
+  UPDATE_ASKS_FLAG,
   UPDATE_EVENT,
   UPDATE_FLAG,
   UPDATE_HOST,
   UPDATE_STATES,
   updateLink,
+  UPDATED_EVENT,
+  UPDATED_FLAG,
   useAppUpdate,
   useNewerBuildInstalled,
   useWindowFullScreen,
@@ -103,6 +108,13 @@ test('the Mac window tells the page where an update stands under the names its h
   expect(constant(rust, 'UPDATE_HOST')).toBe(UPDATE_HOST);
   const states = [...rust.matchAll(/UpdateState::\w+ => "([^"]+)"/g)].map((match) => match[1]);
   expect(states).toEqual([...UPDATE_STATES]);
+  expect(constant(rust, 'UPDATE_ASKS_FLAG')).toBe(UPDATE_ASKS_FLAG);
+  expect(constant(rust, 'MAY_RESTART')).toBe(MAY_RESTART);
+  const answers = rust.match(/const MAY_RESTART_ANSWERS: \[&str; \d\] = \[([^\]]*)\];/)?.[1];
+  expect(answers?.split(',').map((answer) => answer.trim().replaceAll('"', ''))).toEqual([...MAY_RESTART_ANSWERS]);
+  const mac = read('src/mac.rs');
+  expect(constant(mac, 'UPDATED_FLAG')).toBe(UPDATED_FLAG);
+  expect(constant(mac, 'UPDATED_EVENT')).toBe(UPDATED_EVENT);
 });
 
 test("the Mac menu hands the page Settings, Sign Out and Find under the names its hook reads", () => {

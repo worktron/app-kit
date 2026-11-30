@@ -93,6 +93,12 @@ harness = false
 name = "open_link"
 harness = false
 
+# tests/updates_by_itself.rs installs a release into a scratch app from a real window, which macOS runs only on the main
+# thread, and starts itself again as the app before and after the update.
+[[test]]
+name = "updates_by_itself"
+harness = false
+
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSGeometry", "NSString"] }

@@ -130,6 +130,22 @@ pub struct Site {
     kept: Vec<String>,
     #[cfg(target_os = "macos")]
     select_download: fn(&std::path::Path),
+    #[cfg(target_os = "macos")]
+    update_test: Option<UpdateTest>,
+}
+
+/// What a test of installing by itself puts in place of the real thing: the program the app counts as launched from,
+/// inside a scratch app bundle the update replaces, the opener the restart opens it again with, which records what it
+/// was asked, and shorter times than `updates::TIMING`'s. Never for an app.
+#[cfg(target_os = "macos")]
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct UpdateTest {
+    pub program: std::path::PathBuf,
+    pub opener: std::path::PathBuf,
+    pub look_every: std::time::Duration,
+    pub away_for: std::time::Duration,
+    pub ask_every: std::time::Duration,
 }
 
 impl Site {
@@ -141,6 +157,8 @@ impl Site {
             kept: Vec::new(),
             #[cfg(target_os = "macos")]
             select_download: downloads::select_in_finder,
+            #[cfg(target_os = "macos")]
+            update_test: None,
         }
     }
 
@@ -151,6 +169,29 @@ impl Site {
     pub fn on_downloaded(mut self, downloaded: fn(&std::path::Path)) -> Self {
         self.select_download = downloaded;
         self
+    }
+
+    /// Installs updates by itself into a scratch app bundle, restarting through a stand-in opener, on shorter times: for
+    /// tests/updates_by_itself.rs, which must never replace a real app or open one.
+    #[cfg(target_os = "macos")]
+    #[doc(hidden)]
+    pub fn update_test(mut self, test: UpdateTest) -> Self {
+        self.update_test = Some(test);
+        self
+    }
+
+    /// The program the app was launched from, the opener its restart uses, and when it looks whether to install by
+    /// itself: the real ones, unless a test put others in their place.
+    #[cfg(target_os = "macos")]
+    fn update_settings(&self) -> (Option<std::path::PathBuf>, std::path::PathBuf, updates::Timing) {
+        match &self.update_test {
+            Some(test) => (
+                Some(test.program.clone()),
+                test.opener.clone(),
+                updates::Timing { look_every: test.look_every, away_for: test.away_for, ask_every: test.ask_every },
+            ),
+            None => (std::env::current_exe().ok(), relaunch::OPENER.into(), updates::TIMING),
+        }
     }
 
     /// The app's own link scheme, as tauri.conf.json registers it: desktop sign-in's link from the browser arrives on
@@ -296,18 +337,27 @@ impl Site {
                 _api.register_android_plugin(android::IDENTIFIER, "WindowPlugin")?;
                 #[cfg(target_os = "macos")]
                 {
-                    app.manage(MacWindow { launched: mac::Launched::now(), full_screen_told: Mutex::new(None), zoom: Mutex::new(None) });
+                    let (program, opener, timing) = for_setup.update_settings();
+                    let after = relaunch::launched_after(std::env::args_os().skip(1).collect::<Vec<_>>().iter());
+                    log_launched_after(app, after.as_ref());
+                    app.manage(MacWindow {
+                        launched: mac::Launched::at(program.clone()),
+                        opener,
+                        after,
+                        full_screen_told: Mutex::new(None),
+                        zoom: Mutex::new(None),
+                    });
                     app.manage(settings::SettingsState::default());
                     // After the log plugin's setup, so the first launch's line reaches the log.
                     login_item::ready(app);
-                    updates::start(app);
+                    updates::start(app, program, timing);
                     menu_check::start_if_asked(app, &for_setup.address);
                 }
                 #[cfg(target_os = "windows")]
                 {
                     windows::check_order(app, &for_setup)?;
                     windows::listen(app, &for_setup);
-                    updates::start(app);
+                    updates::start(app, std::env::current_exe().ok());
                 }
                 Ok(())
             })
@@ -348,9 +398,15 @@ fn on_main(label: &str) -> bool {
 /// Just before it shows, a window larger than the work area of its screen, or partly off it, is made to fit inside it,
 /// never below the app's minimum size, whether its size is the one the app asked for or the one the window-state plugin
 /// put back (fit.rs). A window that fits is shown where it is.
+/// After a quiet restart, into an update installed by itself while the window was closed, the window stays closed, as
+/// the person left it, until the Dock, the app's link or its shortcut brings it forward.
 pub fn show_once_placed<R: Runtime>(window: &WebviewWindow<R>) {
     #[cfg(target_os = "macos")]
     {
+        if restarted_quietly(window.app_handle()) {
+            log::info!("the window stays closed, as it was when the update installed by itself; the Dock opens it");
+            return;
+        }
         let window = window.clone();
         dispatch2::DispatchQueue::main().exec_async(move || {
             fit::fit_to_screen(&window);
@@ -530,7 +586,11 @@ fn run_event<R: Runtime>(app: &AppHandle<R>, event: &RunEvent, site: &Site) {
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => show(app),
         #[cfg(target_os = "macos")]
-        RunEvent::Exit => relaunch::exited(app, launched_program(app).as_deref()),
+        RunEvent::Exit => {
+            if let Some(state) = app.try_state::<MacWindow>() {
+                relaunch::exited(app, state.launched.path.as_deref(), &state.opener);
+            }
+        }
         #[cfg(target_os = "macos")]
         RunEvent::MenuEvent(event) => {
             change_zoom(app, event.id().as_ref());
@@ -643,11 +703,14 @@ fn launched_program<R: Runtime>(app: &AppHandle<R>) -> Option<std::path::PathBuf
     app.try_state::<MacWindow>()?.launched.path.clone()
 }
 
-/// What the Mac window keeps: the program it was launched from, what the page was last told about full screen, and
-/// the zoom, read from its file the first time it is needed.
+/// What the Mac window keeps: the program it was launched from, the opener its restart uses, the restart it was
+/// started by if any, what the page was last told about full screen, and the zoom, read from its file the first time it
+/// is needed.
 #[cfg(target_os = "macos")]
 struct MacWindow {
     launched: mac::Launched,
+    opener: std::path::PathBuf,
+    after: Option<relaunch::Relaunch>,
     full_screen_told: Mutex<Option<bool>>,
     zoom: Mutex<Option<f64>>,
 }
@@ -718,11 +781,42 @@ fn mac_page_loaded<R: Runtime>(webview: &Webview<R>) {
     if state.launched.newer_build_installed() {
         let _ = webview.eval(mac::newer_build_script());
     }
+    if let Some(version) = updated_to(app) {
+        let _ = webview.eval(mac::updated_script(&version));
+    }
     if let Some(script) = updates::page_loaded_script(app) {
         let _ = webview.eval(script);
     }
     let _ = webview.set_zoom(state.zoom(app));
     find::page_loaded(webview);
+}
+
+/// Whether this copy came back from an update installed by itself, with its window to stay closed.
+#[cfg(target_os = "macos")]
+fn restarted_quietly<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.try_state::<MacWindow>().is_some_and(|state| state.after.as_ref().is_some_and(|after| after.quiet))
+}
+
+/// The version this copy updated to, when a restart brought it from another one: the page says so in the update line.
+#[cfg(target_os = "macos")]
+fn updated_to<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
+    let running = app.package_info().version.to_string();
+    let state = app.try_state::<MacWindow>()?;
+    let after = state.after.as_ref()?;
+    (after.from != running).then_some(running)
+}
+
+/// Logs the restart this copy was started by, if any.
+#[cfg(target_os = "macos")]
+fn log_launched_after<R: Runtime>(app: &AppHandle<R>, after: Option<&relaunch::Relaunch>) {
+    let Some(after) = after else { return };
+    let running = app.package_info().version.to_string();
+    let how = if after.quiet { ", by itself while the window was closed, so the window stays closed" } else { "" };
+    if after.from == running {
+        log::info!("restarted into a newer build of version {running}{how}");
+    } else {
+        log::info!("updated from version {} to {running}{how}; the update line says so", after.from);
+    }
 }
 
 /// Restarts the app into the newer build installed, opening it again through macOS once this copy has quit, so it comes
@@ -732,7 +826,8 @@ fn mac_page_loaded<R: Runtime>(webview: &Webview<R>) {
 fn restart<R: Runtime>(app: &AppHandle<R>) {
     if app.state::<MacWindow>().launched.newer_build_installed() {
         log::info!("Restart asked for with a newer build installed, restarting into it");
-        relaunch::request(app, launched_program(app).as_deref());
+        let from = app.package_info().version.to_string();
+        relaunch::request(app, launched_program(app).as_deref(), relaunch::Relaunch { quiet: false, from });
     } else {
         log::info!("Restart asked for with no newer build installed, so there is nothing to restart into; ignored");
     }

@@ -68,6 +68,14 @@ export function holdNewBuild(): () => void {
 }
 
 /**
+ * Whether the app holds back the loads the kit starts by itself (`holdNewBuild`), which holds back the Mac app's restart
+ * into an update it installed by itself too.
+ */
+export function newBuildHeld(): boolean {
+  return waiting.holds > 0;
+}
+
+/**
  * Loads a newer build at a move to another screen, a moment the person chose to leave the one they were on. The app
  * calls it right after its navigate has pushed the new history entry, for each move it counts as a safe moment, and
  * draws the new screen in place only when it returns false. With a newer build found and no hold in place, the page

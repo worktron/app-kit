@@ -8,8 +8,21 @@ import { act, cleanup, render, renderHook, screen, waitFor } from '@testing-libr
 import { NewBuildLine, UPDATE_LINE_HEIGHT } from '../web/lines';
 import { SignInGate, type UpdateLineSetting } from '../web/sign-in/SignInGate';
 import { nameApp } from '../web/title';
-import { lookForNewBuild } from '../web/new-build';
-import { NEWER_BUILD_EVENT, NEWER_BUILD_FLAG, UPDATE_EVENT, UPDATE_FLAG, UpdateLine, restartsTheApp, updateMessage, useUpdate } from '../tauri/window';
+import { forgetNewBuild, holdNewBuild, lookForNewBuild } from '../web/new-build';
+import {
+  MAY_RESTART,
+  NEWER_BUILD_EVENT,
+  NEWER_BUILD_FLAG,
+  UPDATE_ASKS_FLAG,
+  UPDATE_EVENT,
+  UPDATE_FLAG,
+  UPDATED_EVENT,
+  UPDATED_FLAG,
+  UpdateLine,
+  restartsTheApp,
+  updateMessage,
+  useUpdate,
+} from '../tauri/window';
 
 const page = window as unknown as Record<string, unknown>;
 const realFetch = globalThis.fetch;
@@ -57,6 +70,11 @@ afterEach(() => {
   document.head.innerHTML = '';
   delete page[UPDATE_FLAG];
   delete page[NEWER_BUILD_FLAG];
+  delete page[UPDATE_ASKS_FLAG];
+  delete page[UPDATED_FLAG];
+  delete page[MAY_RESTART];
+  sessionStorage.clear();
+  forgetNewBuild();
   delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
   delete (navigator as { userAgent?: unknown }).userAgent;
   delete (window.location as { reload?: unknown }).reload;
@@ -81,6 +99,18 @@ test('in the Mac app, a deploy alone is the app\'s update, and Update reloads th
   screen.getByRole('button', { name: 'Update' }).click();
   expect(reload).toHaveBeenCalledTimes(1);
   expect(opened).toEqual([]);
+});
+
+test("in a Mac app whose Update asks the releases first, a deploy's Update goes to the app, which installs a release or reloads", async () => {
+  inTheApp();
+  page[UPDATE_ASKS_FLAG] = true;
+  await deployed();
+  render(<UpdateLine appName="Atlas" scheme="com.example.app" reloadsItself={false} />);
+  act(() => lookForNewBuild());
+  await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Atlas has an update.Update'));
+  screen.getByRole('button', { name: 'Update' }).click();
+  expect(opened).toEqual(['com.example.app://update']);
+  expect(reload).not.toHaveBeenCalled();
 });
 
 test('a release found beside a deploy is one line, whose Update installs the release', async () => {
@@ -290,4 +320,63 @@ test('the gate will not compile without updateLine, so an app moving to this ver
   // @ts-expect-error updateLine is required
   const missing = <SignInGate provider={null} placeholder={null} signedOut={null}>{null}</SignInGate>;
   expect(missing.props).not.toHaveProperty('updateLine');
+});
+
+test('after the app restarts from an older version, the quiet line says it updated, and OK puts that away for the run', () => {
+  inTheApp();
+  render(<UpdateLine appName="Atlas" scheme="com.example.app" />);
+  expect(screen.queryByRole('status')).toBeNull();
+  act(() => tell(UPDATED_FLAG, UPDATED_EVENT, '0.1.20'));
+  expect(screen.getByRole('status').textContent).toBe('Atlas updated to 0.1.20.OK');
+  // It asks nothing of the person, so it is the quiet line, not the band.
+  expect(restartsTheApp('updated')).toBe(false);
+  expect(screen.getByRole('button', { name: 'OK' }).className).not.toContain('MuiButton-contained');
+  act(() => screen.getByRole('button', { name: 'OK' }).click());
+  expect(screen.queryByRole('status')).toBeNull();
+  expect(opened).toEqual([]);
+  expect(reload).not.toHaveBeenCalled();
+  // A page that loads again in the same run is told the same version, and stays quiet.
+  cleanup();
+  render(<UpdateLine appName="Atlas" scheme="com.example.app" />);
+  expect(screen.queryByRole('status')).toBeNull();
+});
+
+test('a release found comes before the note that the app updated, and the note shows with no scheme given the gate', () => {
+  nameApp('Atlas');
+  inTheApp();
+  page[UPDATED_FLAG] = '0.1.20';
+  const { result } = renderHook(() => useUpdate());
+  expect(result.current).toBe('updated');
+  act(() => release('available'));
+  expect(result.current).toBe('available');
+  cleanup();
+  delete page[UPDATE_FLAG];
+  render(gate({ scheme: null }));
+  expect(screen.getByRole('status').textContent).toBe('Atlas updated to 0.1.20.OK');
+  act(() => screen.getByRole('button', { name: 'OK' }).click());
+  expect(screen.queryByRole('status')).toBeNull();
+});
+
+test('the page tells the Mac window a restart would lose nothing only with no hold and nothing entered', () => {
+  inTheApp();
+  renderHook(() => useUpdate());
+  const mayRestart = page[MAY_RESTART] as () => string;
+  expect(mayRestart()).toBe('yes');
+  const letGo = holdNewBuild();
+  expect(mayRestart()).toBe('held');
+  letGo();
+  const field = document.createElement('input');
+  field.value = 'a STOP not yet sent';
+  document.body.append(field);
+  try {
+    expect(mayRestart()).toBe('entered');
+  } finally {
+    field.remove();
+  }
+  expect(mayRestart()).toBe('yes');
+});
+
+test('the line has words for every update, the note that the app updated among them', () => {
+  page[UPDATED_FLAG] = '0.1.20';
+  expect(updateMessage('Atlas', 'updated', true)).toEqual({ message: 'Atlas updated to 0.1.20.', action: 'OK' });
 });

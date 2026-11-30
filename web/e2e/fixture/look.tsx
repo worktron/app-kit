@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { Autocomplete, Box, Button, CssBaseline, List, ListItem, ListItemText, MenuItem, Select, Switch, TextField, Typography } from '@mui/material';
 import { ThemeProvider } from '@mui/material/styles';
 import { AppearanceSetting, fieldsNeverZoom, followTextSize, lookTheme, TextSizeSetting } from '../..';
-import { UPDATE_FLAG, UpdateLine } from '../../../tauri/window';
+import { UPDATE_FLAG, UPDATED_FLAG, UpdateLine } from '../../../tauri/window';
 
 // The kit's MUI themes drawn on a settings page, the Plain Look Studies page's General and Profiles tabs as a web page
 // draws them: section labels, rows between hairlines, status in colored words, a switch, a menu that reads as text, a
@@ -141,15 +141,18 @@ function LabeledFields() {
 
 followTextSize();
 
-// ?update=release draws the Mac window's update line above the page with a release found, as the window tells it.
+// ?update=release draws the Mac window's update line above the page with a release found, as the window tells it, and
+// ?update=updated the line after the app restarted into a newer version.
 const release = search.get('update') === 'release';
+const updated = search.get('update') === 'updated';
 if (release) (window as unknown as Record<string, unknown>)[UPDATE_FLAG] = 'available';
+if (updated) (window as unknown as Record<string, unknown>)[UPDATED_FLAG] = '0.1.20';
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <ThemeProvider theme={theme}>
       <CssBaseline />
-      {release && <UpdateLine appName="Beeline" scheme="com.example.beeline" />}
+      {(release || updated) && <UpdateLine appName="Beeline" scheme="com.example.beeline" />}
       <Settings />
     </ThemeProvider>
   </StrictMode>,

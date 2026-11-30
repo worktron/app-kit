@@ -42,6 +42,28 @@ export const UPDATE_STATES = ['available', 'installing', 'failed'] as const;
 /** The host of the app's own link that installs the update found: `<scheme>://update`. */
 export const UPDATE_HOST = 'update';
 
+/**
+ * The flag the window sets on each page when its Update, with no newer version found yet, asks the releases first and
+ * reloads the page only when they name none (plugin/src/updates.rs), so the page's Update for a newer deploy of the site
+ * goes there too. A window built before it ignores that link, so without the flag the page reloads itself.
+ */
+export const UPDATE_ASKS_FLAG = '__APP_KIT_UPDATE_ASKS__';
+
+/**
+ * The flag the Mac window sets, and the window event it dispatches, once the app has restarted from an older version:
+ * the flag holds the version it updated to (plugin/src/mac.rs). The update line says so once.
+ */
+export const UPDATED_FLAG = '__APP_KIT_UPDATED__';
+export const UPDATED_EVENT = 'app-kit-updated';
+
+/**
+ * The function the update line installs on the page that the Mac window calls before it restarts into an update it
+ * installed by itself, and its answers: "yes", or "held" by `holdNewBuild`, or "entered" for something the person
+ * entered on the page (plugin/src/updates.rs). A page without it is never restarted by itself.
+ */
+export const MAY_RESTART = '__APP_KIT_MAY_RESTART__';
+export const MAY_RESTART_ANSWERS = ['yes', 'held', 'entered'] as const;
+
 /** The window event the Mac window dispatches when a menu item the page carries out is chosen, its detail the item. */
 export const MENU_EVENT = 'app-kit-menu';
 /**

@@ -330,3 +330,27 @@ for (const look of ['plain', 'console'] as const) {
     });
   }
 }
+
+// After the app restarts into a newer version, by Update or by itself, the line says so on the quiet line: it asks
+// nothing of the person, so no band and no filled button, and OK puts it away.
+for (const scheme of ['light', 'dark'] as const) {
+  test(`the line after an update on the plain theme in ${scheme} is the quiet line, and OK puts it away`, async ({ page }, testInfo) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.setViewportSize({ width: 460, height: 900 });
+    await page.goto('/look.html?update=updated');
+    const line = page.getByRole('status').filter({ hasText: 'Beeline updated to 0.1.20.' });
+    await expect(line).toBeVisible();
+    const drawn = await line.evaluate((element) => ({
+      band: getComputedStyle(element).backgroundImage,
+      fill: getComputedStyle(element.querySelector('button')!).backgroundColor,
+    }));
+    expect(drawn).toEqual({ band: 'none', fill: 'rgba(0, 0, 0, 0)' });
+    await page.screenshot({ path: testInfo.outputPath(`updated-line-${scheme}.png`), animations: 'disabled' });
+    await line.getByRole('button', { name: 'OK' }).click();
+    await expect(line).toHaveCount(0);
+    // A reload in the same run of the app keeps it put away.
+    await page.reload();
+    await expect(page.getByRole('heading').first()).toBeVisible();
+    await expect(page.getByRole('status').filter({ hasText: 'updated to' })).toHaveCount(0);
+  });
+}

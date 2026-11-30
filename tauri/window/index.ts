@@ -9,10 +9,13 @@ import {
   NEWER_BUILD_EVENT,
   NEWER_BUILD_FLAG,
   RESTART_HOST,
+  UPDATE_ASKS_FLAG,
   UPDATE_EVENT,
   UPDATE_FLAG,
   UPDATE_HOST,
   UPDATE_STATES,
+  UPDATED_EVENT,
+  UPDATED_FLAG,
 } from './names';
 
 /*
@@ -35,11 +38,16 @@ export {
   NEWER_BUILD_FLAG,
   OPEN_HOST,
   openAppLink,
+  MAY_RESTART,
+  MAY_RESTART_ANSWERS,
   RESTART_HOST,
+  UPDATE_ASKS_FLAG,
   UPDATE_EVENT,
   UPDATE_FLAG,
   UPDATE_HOST,
   UPDATE_STATES,
+  UPDATED_EVENT,
+  UPDATED_FLAG,
 } from './names';
 
 const read = (name: string): unknown => (window as unknown as Record<string, unknown>)[name];
@@ -97,6 +105,57 @@ export function useAppUpdate(): AppUpdate | null {
 }
 
 /**
+ * Whether the window's Update, with no newer version found yet, asks the releases first and reloads the page only when
+ * they name none, so the page's Update for a newer deploy of the site opens `updateLink(scheme)` too. False outside the
+ * installed Mac or Windows app, and in an app installed before this, whose Update ignores the link with none found.
+ */
+export function updateAsks(): boolean {
+  return flag(UPDATE_ASKS_FLAG);
+}
+
+/** Where the version the person put the "updated" line away for is kept, for the rest of this run of the app. */
+const UPDATED_SEEN_KEY = 'app-kit-updated-seen';
+/** The same, for a page where session storage is blocked: it lasts until the page reloads. */
+let updatedSeen: string | null = null;
+
+function seenUpdated(): string | null {
+  try {
+    return sessionStorage.getItem(UPDATED_SEEN_KEY) ?? updatedSeen;
+  } catch {
+    return updatedSeen;
+  }
+}
+
+/**
+ * The version the app updated to, when the Mac window says it restarted from an older one, until the person puts the
+ * line away (`dismissAppUpdated`). Null otherwise, and outside the Mac window.
+ */
+export function appUpdated(): string | null {
+  const version = read(UPDATED_FLAG);
+  if (typeof version !== 'string' || version === '') return null;
+  return seenUpdated() === version ? null : version;
+}
+
+/** Puts the "updated" line away for the rest of this run of the app: the update line's OK. */
+export function dismissAppUpdated(): void {
+  const version = read(UPDATED_FLAG);
+  if (typeof version === 'string') {
+    try {
+      sessionStorage.setItem(UPDATED_SEEN_KEY, version);
+    } catch {
+      // Blocked: the page remembers it until it reloads.
+      updatedSeen = version;
+    }
+  }
+  window.dispatchEvent(new Event(UPDATED_EVENT));
+}
+
+/** The version the app updated to since the copy before it, for the update line to say so: `appUpdated`, followed. */
+export function useAppUpdated(): string | null {
+  return useWindowValue(appUpdated, UPDATED_EVENT);
+}
+
+/**
  * The link that restarts the app into the newer build, for the page to open in the window (`location.href = …`).
  * `scheme` is the app's own link scheme, the one `Site::scheme` names. With no newer build installed the window
  * ignores it.
@@ -113,7 +172,7 @@ export function updateLink(scheme: string): string {
   return `${scheme}://${UPDATE_HOST}`;
 }
 
-export { UpdateLine, useUpdate, updateMessage, takeUpdate, restartsTheApp, type Update } from './lines';
+export { UpdateLine, useUpdate, updateMessage, takeUpdate, restartsTheApp, mayRestart, type Update } from './lines';
 
 /** A menu item the page carries out: Settings…, Sign Out, or Find… for a page with its own search. */
 export type WindowMenuItem = typeof MENU_SETTINGS | typeof MENU_SIGN_OUT | typeof MENU_FIND;
