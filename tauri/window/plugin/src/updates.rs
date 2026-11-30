@@ -240,7 +240,7 @@ pub(crate) enum Wait {
     AwayBriefly,
     /// Installing it by itself failed, or would need an administrator's password, within the last `ask_every`.
     Failed,
-    /// The page holds it, through holdNewBuild.
+    /// The page holds it, through holdNewBuild or an update line drawn with reloadsItself false.
     Held,
     /// The page holds something the person entered.
     Entered,
@@ -327,7 +327,7 @@ pub(crate) fn wait_line(wait: Wait, version: &str, installed: bool, timing: &Tim
         Wait::OnScreen => format!("{waits}: a window of the app is on screen"),
         Wait::AwayBriefly => format!("{waits} until no window has been on screen for {}", span(timing.away_for)),
         Wait::Failed => format!("{waits} for the next ask of the releases, or for Update, since installing it by itself did not go through"),
-        Wait::Held => format!("{waits}: the page holds it (holdNewBuild)"),
+        Wait::Held => format!("{waits}: the page holds it (holdNewBuild, or reloadsItself false)"),
         Wait::Entered => format!("{waits}: the page holds something the person entered"),
         Wait::NoAnswer => format!("{waits}: the page did not say it may, as a page on a kit before this never does, so it waits for Update"),
     }
@@ -1061,7 +1061,7 @@ mod tests {
         assert!(should_log(Some((Wait::Held, now)), Wait::Held, now + hour, hour));
         assert_eq!(wait_line(Wait::OnScreen, "0.2.0", false, &TIMING), "version 0.2.0 waits to install by itself: a window of the app is on screen");
         assert_eq!(wait_line(Wait::AwayBriefly, "0.2.0", false, &TIMING), "version 0.2.0 waits to install by itself until no window has been on screen for 5 minutes");
-        assert_eq!(wait_line(Wait::Held, "0.2.0", true, &TIMING), "version 0.2.0 is installed and waits to restart: the page holds it (holdNewBuild)");
+        assert_eq!(wait_line(Wait::Held, "0.2.0", true, &TIMING), "version 0.2.0 is installed and waits to restart: the page holds it (holdNewBuild, or reloadsItself false)");
         assert_eq!(span(Duration::from_secs(60)), "1 minute");
         assert_eq!(span(Duration::from_secs(90)), "90 seconds");
         assert_eq!(span(Duration::from_secs(1)), "1 second");

@@ -19,19 +19,21 @@ export type Update = 'installing' | 'restart' | 'failed' | 'available' | 'deploy
 
 /**
  * Whether the Mac app may restart now into an update it installed by itself, as the window asks the page before it
- * does: not while the app holds back the loads the kit starts by itself (`holdNewBuild`, "held"), nor while the page
- * holds something the person entered (`unsavedInput`, "entered"), the same rule the page's own reload while hidden
- * follows. `useUpdate` installs it where the window finds it.
+ * does: not while the app holds back the loads the kit starts by itself (`holdNewBuild`, or `reloadsItself` false for
+ * a view that keeps something only in memory, "held"), nor while the page holds something the person entered
+ * (`unsavedInput`, "entered"), the same rule the page's own reload while hidden follows. `useUpdate` installs it,
+ * with its own `reloadsItself`, where the window finds it.
  */
-export function mayRestart(): (typeof MAY_RESTART_ANSWERS)[number] {
-  if (newBuildHeld()) return 'held';
+export function mayRestart({ reloadsItself = true }: { reloadsItself?: boolean } = {}): (typeof MAY_RESTART_ANSWERS)[number] {
+  if (newBuildHeld() || !reloadsItself) return 'held';
   if (unsavedInput()) return 'entered';
   return 'yes';
 }
 
 /**
  * Which update the app has, or null when it has none. Outside the Mac window only a newer deploy is ever found.
- * `reloadsItself` is `useNewBuild`'s option of that name, which holds only while a deploy is the one update.
+ * `reloadsItself` is `useNewBuild`'s option of that name, which holds only while a deploy is the one update, and
+ * false also keeps the Mac app from restarting by itself into a release it installed (`mayRestart`).
  */
 export function useUpdate({ reloadsItself = true }: { reloadsItself?: boolean } = {}): Update | null {
   const release = useAppUpdate();
@@ -44,8 +46,8 @@ export function useUpdate({ reloadsItself = true }: { reloadsItself?: boolean } 
   // never restarted by itself.
   useEffect(() => {
     const page = window as unknown as Record<string, unknown>;
-    page[MAY_RESTART] = mayRestart;
-  }, []);
+    page[MAY_RESTART] = () => mayRestart({ reloadsItself });
+  }, [reloadsItself]);
   if (release === 'installing') return 'installing';
   if (restart) return 'restart';
   if (release) return release;

@@ -376,6 +376,13 @@ test('the page tells the Mac window a restart would lose nothing only with no ho
   expect(mayRestart()).toBe('yes');
 });
 
+test('a page whose update line does not reload by itself keeps something only in memory, so it holds the restart too', () => {
+  inTheApp();
+  renderHook(() => useUpdate({ reloadsItself: false }));
+  const mayRestart = page[MAY_RESTART] as () => string;
+  expect(mayRestart()).toBe('held');
+});
+
 test('the line has words for every update, the note that the app updated among them', () => {
   page[UPDATED_FLAG] = '0.1.20';
   expect(updateMessage('Atlas', 'updated', true)).toEqual({ message: 'Atlas updated to 0.1.20.', action: 'OK' });

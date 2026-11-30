@@ -368,7 +368,7 @@ mod mac {
             }
             println!("ok: once the window was closed, the release installed by itself into the app's bundle");
 
-            wait_for_line(&format!("version {AFTER} is installed and waits to restart: the page holds it (holdNewBuild)"));
+            wait_for_line(&format!("version {AFTER} is installed and waits to restart: the page holds it (holdNewBuild, or reloadsItself false)"));
             if record().exists() {
                 finish(1, "failed: the app restarted while the page held it");
             }
