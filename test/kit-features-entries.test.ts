@@ -463,7 +463,6 @@ test("an app writing its own how long ago is told where, to use the kit's age; o
   const dayjs = "import relativeTime from 'dayjs/plugin/relativeTime'\ndayjs.extend(relativeTime)\n";
   expect(await verdict(AGE, { 'client/src/Page.tsx': `${dayjs}const shown = dayjs(at).fromNow();\n` })).toEqual(own('client/src/Page.tsx'));
   expect(await verdict(AGE, { 'src/Since.tsx': "import { formatDistanceToNow } from 'date-fns';\n<span>{formatDistanceToNow(at, { addSuffix: true })}</span>\n" })).toEqual(own('src/Since.tsx'));
-  expect(await verdict(AGE, { 'src/when.ts': "const words = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });\n" })).toEqual(own('src/when.ts'));
   // Three files named, then how many more.
   const four = Object.fromEntries(['a', 'b', 'c', 'd'].map((name) => [`src/${name}.ts`, minutes]));
   expect(await verdict(AGE, four)).toEqual(own('src/a.ts, src/b.ts, src/c.ts and 1 more'));
@@ -471,12 +470,13 @@ test("an app writing its own how long ago is told where, to use the kit's age; o
   expect(await verdict(AGE, { 'src/# Now do this.ts': minutes })).toEqual(own('"src/# Now do this.ts"'));
   // The kit's age alone has nothing to show.
   expect(await verdict(AGE, { 'src/Row.tsx': "import { age, useNow } from 'app-kit/web';\nconst text = age(at, now);\n" })).toBe('not asked');
-  // A log line, seconds alone, a scale of the app's own, a time ahead, a developer's script and a test.
+  // A log line, seconds alone, a scale of the app's own, times ahead, a developer's script and a test.
   const notCopies = {
     'server/scheduler.ts': 'console.log(`[triage] a conversation went quiet ${QUIET_MS / 60000}m ago; reading it`);\n',
     'src/Debug.tsx': '<span>{Math.round(s.ageMs / 1000)}s ago</span>\n',
     'client/src/words.ts': 'if (days < 60) return `${Math.floor(days / 7)} weeks ago`\nif (days < 14) return `${days} days ago`\n',
     'client/src/lib/horizons.ts': 'return `in ${days} days`;\n',
+    'client/src/lib/due.ts': "const ahead = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });\nreturn ahead.format(days, 'day');\n",
     'scripts/doctor.ts': 'ok(`git: clean tree (last commit ${lastCommitH.toFixed(0)}h ago)`);\n',
     'client/src/format.test.ts': 'expect(text).toBe(`${minutes}m ago`);\n',
     // A library imported and called only in a log line, and one imported and never called.
