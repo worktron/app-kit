@@ -739,7 +739,7 @@ test.concurrent('the landing command without the switch asks no review or check 
   expect(log()).toMatch(new RegExp(`^check landed \\S+/by-itself ${main}$`, 'm'));
 });
 
-test.concurrent("metamax's steps: a review after main moved that writes no summary is a no though the try before wrote one, and a landed record the check refuses is a line, never a stop", async () => {
+test.concurrent("metamax's steps: a review after main moved that writes no summary is a no though the try before wrote one, and a landed record the check refuses, or cannot start for, is a line, never a stop", async () => {
   const { dir, work } = await scratch();
   const { home } = metamaxStandIn(dir);
   const shown: string[] = [];
@@ -753,6 +753,13 @@ test.concurrent("metamax's steps: a review after main moved that writes no summa
     expect(shown.join('')).toContain('land-alone: no: the stand-in says no at landed');
   } finally {
     alone.done();
+  }
+  // A check that cannot even start after main moved (here its folder is gone) is a line too.
+  const gone = metamaxAlone({ checkPath: join(home, 'scripts/land-alone-check.ts'), cwd: join(dir, 'gone'), env, write: (text) => shown.push(text) });
+  try {
+    expect(await gone.landed('a'.repeat(40))).toContain('landed by itself as aaaaaaa, but its landed-alone line is missing from the review ledger (');
+  } finally {
+    gone.done();
   }
 });
 
