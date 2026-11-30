@@ -14,10 +14,11 @@
 // then asked git its questions together (scripts/land.ts says how), taking one landing from 20 git processes started
 // one after another to 14, the file to 529 and the two-landings test to 77.
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { appendFileSync, chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { basename, join } from 'path';
 import packageJson from '../package.json';
 import { appsOf, CHANGES_HEADING, kindOf, land, nextVersion, TRAILER, urgencyOf, urgentLine, urgentReadFailure, withChanges, type LandOptions } from '../scripts/land.ts';
+import type { Alone, AloneAnswer } from '../scripts/land-alone.ts';
 
 // git found through PATH on a Mac is Apple's launcher, which looks up the developer tools on every call before it starts
 // the real git, about half again the time of each of the hundreds of git processes here; the folder `git --exec-path`
@@ -561,4 +562,169 @@ test.concurrent('an urgent landing names the apps on an older version and any ch
   expect(lines.filter((line) => line.includes('is urgent'))).toEqual([
     expect.stringMatching(/^v0\.5\.1 is urgent; apps on an older version: behind \(v0\.5\.0\); could not read: broken \(not a git checkout of its own: .+\)$/),
   ]);
+});
+
+// A landing metamax starts by itself (scripts/land-alone.ts): its review and check are stood in for by steps that record
+// what they were asked, in order, beside the gates, so each test sees what ran before the push and what reached the
+// stand-in GitHub.
+function aloneStub(work: string, answers: Partial<Record<'review' | 'check' | 'push', AloneAnswer>> = {}) {
+  const steps: string[] = [];
+  const alone: Alone = {
+    review: async (pin) => (steps.push(`review ${pin}`), answers.review ?? { ok: true }),
+    check: async (pin, start) => (steps.push(`check ${pin} ${start}`), answers.check ?? { ok: true }),
+    // Right before the push, main on GitHub is still the pin: nothing went out before the check's last word.
+    push: async (pin) => (steps.push(`push ${pin} ${(await mainOnGitHub(work)) === pin ? 'nothing pushed yet' : 'main already moved'}`), answers.push ?? { ok: true }),
+    landed: async (sha) => (steps.push(`landed ${sha}`), null),
+    done: () => {},
+  };
+  const runGates = async () => (steps.push('gates'), true);
+  return { alone, steps, runGates };
+}
+
+test.concurrent('by itself, a none change is reviewed and checked before the gates, checked again before the push, and recorded as landed by itself after it', async () => {
+  const { work } = await scratch();
+  await branch(work, 'change', release('A change apps never notice', 'none'));
+  const [pin, { sha: start }] = await Promise.all([mainOnGitHub(work), headOf(work)]);
+  const { alone, steps, runGates } = aloneStub(work);
+  const { outcome } = await landIn(work, { alone, runGates });
+  if (!outcome.landed) throw new Error(`should land: ${outcome.reason}`);
+  expect(steps).toEqual([`review ${pin}`, `check ${pin} ${start}`, 'gates', `push ${pin} nothing pushed yet`, `landed ${outcome.sha}`]);
+  expect(await mainOnGitHub(work)).toBe(outcome.sha);
+  expect(Object.keys(await tagsOnGitHub(work))).toEqual(['v0.5.0']);
+});
+
+test.concurrent("by itself, the check's no pushes nothing, puts the branch back, and stops as not landing by itself", async () => {
+  const { work, git } = await scratch();
+  await branch(work, 'change', release('A change apps never notice', 'none'));
+  await moveMain(work, 'elsewhere.txt', "Another thread's file\n");
+  const [main, { sha: before }] = await Promise.all([mainOnGitHub(work), headOf(work)]);
+  const { alone, steps, runGates } = aloneStub(work, { check: { ok: false, stop: 'not-alone', why: 'it has an open medium' } });
+  const { outcome } = await landIn(work, { alone, runGates });
+  expect(outcome).toEqual({ landed: false, stop: 'not-alone', reason: 'it has an open medium' });
+  expect(steps.map((step) => step.split(' ')[0])).toEqual(['review', 'check']);
+  expect(await mainOnGitHub(work)).toBe(main);
+  expect(await headOf(work)).toEqual({ branch: 'change', sha: before });
+  expect(await git('status', '--porcelain')).toBe('');
+});
+
+test.concurrent('by itself, a review that stops the landing pushes nothing and stops as a fault in the work, never as an ask to land', async () => {
+  const { work } = await scratch();
+  await branch(work, 'change', release('A change apps never notice', 'none'));
+  const main = await mainOnGitHub(work);
+  const { alone, steps, runGates } = aloneStub(work, { review: { ok: false, stop: 'review', why: 'the review stopped the landing (exit 3)' } });
+  const { outcome } = await landIn(work, { alone, runGates });
+  expect(outcome).toEqual({ landed: false, stop: 'review', reason: 'the review stopped the landing (exit 3)' });
+  expect(steps.map((step) => step.split(' ')[0])).toEqual(['review']);
+  expect(await mainOnGitHub(work)).toBe(main);
+});
+
+test.concurrent('by itself, the check before the push saying no after the gates passed pushes nothing and puts the branch back', async () => {
+  const { work } = await scratch();
+  await branch(work, 'change', release('A change apps never notice', 'none'));
+  const [main, { sha: before }] = await Promise.all([mainOnGitHub(work), headOf(work)]);
+  const { alone, steps, runGates } = aloneStub(work, { push: { ok: false, stop: 'not-alone', why: 'landing by itself was switched off while it waited' } });
+  const { outcome } = await landIn(work, { alone, runGates });
+  expect(outcome).toEqual({ landed: false, stop: 'not-alone', reason: 'landing by itself was switched off while it waited' });
+  expect(steps.map((step) => step.split(' ')[0])).toEqual(['review', 'check', 'gates', 'push']);
+  expect(await mainOnGitHub(work)).toBe(main);
+  expect(await headOf(work)).toEqual({ branch: 'change', sha: before });
+});
+
+test.concurrent('by itself, a patch or minor change, a branch of plans alone, and main untagged each stop before any review or push, as not landing by itself', async () => {
+  const { work, git } = await scratch();
+  const main = await mainOnGitHub(work);
+  const refused = async (reason: string) => {
+    const { alone, steps, runGates } = aloneStub(work);
+    const { outcome } = await landIn(work, { alone, runGates });
+    expect(outcome).toEqual({ landed: false, stop: 'not-alone', reason: expect.stringContaining(reason) });
+    expect(steps).toEqual([]);
+  };
+  await branch(work, 'patch', release('A fix', 'patch'));
+  await refused('it is a version release: a commit says Release: patch');
+  await branch(work, 'minor', release('A change', 'minor'));
+  await refused('it is a version release: a commit says Release: minor');
+  await branch(work, 'ticket-1', 'ticket-1: ticket', '.claude/plans/backlog.md');
+  await refused('only plan files change, so the gates would be skipped');
+  expect(await mainOnGitHub(work)).toBe(main);
+  await branch(work, 'change', release('A change apps never notice', 'none'));
+  await moveMain(work, 'package.json', packageAt('0.6.0'));
+  await refused("main's version 0.6.0 has no tag on GitHub");
+  expect(Object.keys(await tagsOnGitHub(work))).toEqual(['v0.5.0']);
+  expect(await git('status', '--porcelain')).toBe('');
+});
+
+/**
+ * Stand-ins for metamax's review (scripts/landing-skills/review.sh) and check (scripts/land-alone-check.ts) in a
+ * metamax folder of the test's own: each writes what it was asked to a log, the review prints a line and writes its
+ * summary, and the check says no at the step STAND_IN_NO names.
+ */
+function metamaxStandIn(dir: string) {
+  const home = join(dir, 'metamax');
+  const log = join(dir, 'metamax.log');
+  mkdirSync(join(home, 'scripts/landing-skills'), { recursive: true });
+  writeFileSync(join(home, 'scripts/landing-skills/review.sh'), `echo "review $1 $METAMAX_REVIEW \${METAMAX_REVIEW_BASE:-}" >> "${log}"\necho "review: the stand-in read it"\n[ "$1" != before ] || echo "highs=0" > "$2/summary"\n`);
+  writeFileSync(join(home, 'scripts/land-alone-check.ts'), `import { appendFileSync } from 'fs';\nconst [mode, ...args] = process.argv.slice(2);\nappendFileSync(${JSON.stringify(log)}, \`check \${mode} \${args.join(' ')}\\n\`);\nif (process.env.STAND_IN_NO === mode) { console.log(\`land-alone: no: the stand-in says no at \${mode}\`); process.exit(1); }\nconsole.log('land-alone: yes');\n`);
+  return { home, log: () => (existsSync(log) ? readFileSync(log, 'utf8') : '') };
+}
+
+/** scripts/land-main.sh run as /metamax:land runs it, in the checkout, with the environment given and nothing else of metamax's. */
+async function landMain(work: string, extra: Record<string, string>) {
+  const rest: Record<string, string | undefined> = { ...env };
+  delete rest.METAMAX_HOME;
+  delete rest.METAMAX_LAND_ALONE;
+  const child = Bun.spawn(['bash', join(import.meta.dir, '../scripts/land-main.sh')], { cwd: work, env: { ...rest, ...extra }, stdout: 'pipe', stderr: 'pipe' });
+  const [out, err, status] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+  return { out, err, status };
+}
+
+test.concurrent("the landing command started by itself asks metamax's review and check from metamax's folder before any push, says their lines, and exits 7 on a no", async () => {
+  const { dir, work } = await scratch();
+  const { home, log } = metamaxStandIn(dir);
+  await importCommit(work, 'refs/heads/change', `${release('A change apps never notice', 'none')}\n`, { 'change.txt': 'A change\n', 'scripts/gates.sh': 'exit 0\n' }, { from: 'refs/remotes/origin/main' });
+  await gitIn(work)('checkout', '-q', 'change');
+  const [main, { sha: start }] = await Promise.all([mainOnGitHub(work), headOf(work)]);
+
+  const refused = await landMain(work, { METAMAX_LAND_ALONE: '1', METAMAX_HOME: home, STAND_IN_NO: 'check' });
+  expect(refused.status).toBe(7);
+  expect(refused.out).toContain('review: the stand-in read it');
+  expect(refused.out).toContain('land-main: not-alone: the stand-in says no at check');
+  const [review, check] = log().trim().split('\n');
+  expect(review).toBe(`review before block ${main}`);
+  expect(check).toMatch(new RegExp(`^check check \\S+/summary \\S+ ${start} work ${main} \\S+/by-itself$`));
+  expect(await mainOnGitHub(work)).toBe(main);
+
+  // With the switch and no METAMAX_HOME, there is no check to ask, so nothing is pushed.
+  const unset = await landMain(work, { METAMAX_LAND_ALONE: '1' });
+  expect(unset.status).toBe(7);
+  expect(unset.out).toContain("land-main: not-alone: METAMAX_HOME is not set, so metamax's check for a landing by itself cannot run");
+  expect(await mainOnGitHub(work)).toBe(main);
+});
+
+test.concurrent('the landing command without the switch asks no review or check and lands as before; with it and every answer yes, it lands and is recorded as landed by itself', async () => {
+  const { dir, work } = await scratch();
+  const { home, log } = metamaxStandIn(dir);
+  await importCommit(work, 'refs/heads/change', `${release('A change apps never notice', 'none')}\n`, { 'change.txt': 'A change\n', 'scripts/gates.sh': 'exit 0\n' }, { from: 'refs/remotes/origin/main' });
+  await gitIn(work)('checkout', '-q', 'change');
+
+  const asked = await landMain(work, { METAMAX_HOME: home });
+  expect(asked.status).toBe(0);
+  expect(asked.out).toContain('land-main: no release, the change is none');
+  expect(asked.out).not.toContain('by itself');
+  expect(log()).toBe('');
+
+  await commit(work, release('Another change apps never notice', 'none'), 'again.txt');
+  const alone = await landMain(work, { METAMAX_LAND_ALONE: '1', METAMAX_HOME: home });
+  expect(alone.status).toBe(0);
+  const main = await mainOnGitHub(work);
+  expect(alone.out).toContain(`land-main: landed by itself as ${main.slice(0, 7)}`);
+  expect(log().trim().split('\n').map((line) => line.split(' ').slice(0, 2).join(' '))).toEqual(['review before', 'check check', 'check push', 'check landed', 'review after']);
+  expect(log()).toMatch(new RegExp(`^check push \\S+/by-itself ${(await gitIn(work)('rev-parse', `${main}~1`))}$`, 'm'));
+  expect(log()).toMatch(new RegExp(`^check landed \\S+/by-itself ${main}$`, 'm'));
+});
+
+test('REVIEW.md lists the landing and the gates as changes that land only with a go, read as metamax reads the list', () => {
+  const text = readFileSync(join(import.meta.dir, '../REVIEW.md'), 'utf8');
+  const section = text.split(/^#{1,6}\s+/m).find((part) => /land only with a go/i.test(part.split('\n')[0])) ?? '';
+  const listed = [...section.matchAll(/`([^`\n]+)`/g)].map((match) => match[1]);
+  expect(listed).toEqual(expect.arrayContaining(['scripts/land-main.sh', 'scripts/land.ts', 'scripts/land-alone.ts', 'scripts/gates.sh', 'REVIEW.md']));
 });

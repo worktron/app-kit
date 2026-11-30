@@ -23,17 +23,26 @@
 //      scripts/urgent-tickets.ts detached, which files one catch-up ticket in each of those apps' backlogs; it starts no
 //      thread and no upgrade
 //
+// A landing metamax starts by itself (--alone, scripts/land-alone.ts) never releases: a missing tag, a minor or patch
+// change, or a branch of plans alone, whose gates would be skipped, stops before anything is pushed, as not landing by
+// itself. Otherwise, after the rebase, metamax's review reads the branch in block mode and its check answers; a no puts
+// the branch back and pushes nothing. The check asks again right before the push, and the landing is recorded as landed
+// by itself after it. Without --alone none of this runs.
+//
 // Tags are made only on GitHub, never in the local repository: every worktree shares one set, so a tag made in one
 // and never pushed would hide a missing tag from the next landing.
 //
-// Exit codes: 0 landed; 1 stopped, the last line says why.
+// Exit codes: 0 landed; 1 stopped, the last line says why; 3 started by itself and the review stopped it, a fault in
+// the work; 7 started by itself and not landing by itself (a `land-main: not-alone: <why>` line), nothing pushed, so the
+// thread asks the owner to land as usual.
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { olderThan, type Unread } from './apps.ts'
+import { metamaxAlone, type Alone } from './land-alone.ts'
 
 export type Kind = 'minor' | 'patch' | 'none'
-export type Outcome = { landed: true; sha: string; version?: string; urgency?: Urgency; apps?: string[] } | { landed: false; reason: string }
+export type Outcome = { landed: true; sha: string; version?: string; urgency?: Urgency; apps?: string[] } | { landed: false; reason: string; stop?: 'not-alone' | 'review' }
 
 export interface LandOptions {
   /** The checkout of the branch to land. */
@@ -47,6 +56,8 @@ export interface LandOptions {
   env?: Record<string, string | undefined>
   /** The folder of checkouts read for apps on an older version when a release is urgent; none reads nothing. */
   appsFolder?: string
+  /** A landing metamax started by itself: its review and check, asked before anything is pushed (scripts/land-alone.ts). */
+  alone?: Alone
 }
 
 /** The exact trailer the version commit ends with. */
@@ -173,7 +184,7 @@ export function startUrgentTickets(outcome: Outcome, { metamax, kit, gitFolder, 
 
 const runGatesScript = async (cwd: string) => (await Bun.spawn(['bash', 'scripts/gates.sh'], { cwd, stdio: ['inherit', 'inherit', 'inherit'] }).exited) === 0
 
-export async function land({ cwd, runGates = runGatesScript, tries = 3, log = () => {}, env = process.env, appsFolder }: LandOptions): Promise<Outcome> {
+export async function land({ cwd, runGates = runGatesScript, tries = 3, log = () => {}, env = process.env, appsFolder, alone }: LandOptions): Promise<Outcome> {
   const run = async (command: string, ...args: string[]) => {
     const child = Bun.spawn([command, ...args], { cwd, env, stdout: 'pipe', stderr: 'pipe' })
     const [out, err, status] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
@@ -210,6 +221,7 @@ export async function land({ cwd, runGates = runGatesScript, tries = 3, log = ()
     log(`tagged v${version} on ${commit.slice(0, 7)}`)
   }
   const stop = (reason: string): Outcome => ({ landed: false, reason })
+  const notAlone = (reason: string): Outcome => ({ landed: false, reason, stop: 'not-alone' })
 
   // One rev-parse answers where a rebase would keep its folders, the branch's commit and the branch's name (HEAD when
   // detached); the status runs beside it. The checks still stop in this order.
@@ -245,6 +257,7 @@ export async function land({ cwd, runGates = runGatesScript, tries = 3, log = ()
     log(`main is at ${pin.slice(0, 7)}, version ${mainVersion}${attempt > 1 ? `, try ${attempt} of ${tries}` : ''}`)
 
     if (!(await tagOnGitHub(mainVersion))) {
+      if (alone) return notAlone(`main's version ${mainVersion} has no tag on GitHub, and pushing it publishes a version, which waits for the owner's go`)
       log(`main's version ${mainVersion} has no tag on GitHub (released by hand, or a push whose answer was lost); tagging main`)
       await pushTag(pin, mainVersion)
     }
@@ -269,6 +282,8 @@ export async function land({ cwd, runGates = runGatesScript, tries = 3, log = ()
     if ('refused' in decided) return stop(decided.refused.replace('<branch>', branch))
     const { kind, plansOnly } = decided
     log(`${branch}: ${decided.why}`)
+    if (alone && kind !== 'none') return notAlone(`it is a version release: a commit says Release: ${kind}, so landing it releases a new version every app installs`)
+    if (alone && plansOnly) return notAlone('only plan files change, so the gates would be skipped, and a landing by itself needs them passed')
     const forApps = appsOf(commits, kind)
     if ('refused' in forApps) return stop(forApps.refused)
     const soon = urgencyOf(commits, kind, forApps.lines)
@@ -280,6 +295,17 @@ export async function land({ cwd, runGates = runGatesScript, tries = 3, log = ()
       const conflicts = (await git('diff', '--name-only', '--diff-filter=U')).out.split('\n').filter(Boolean)
       await git('rebase', '--abort')
       return stop(`${branch} conflicts with main in ${conflicts.join(', ') || 'files git did not name'}; rebase onto origin/main, settle them, and land again`)
+    }
+    if (alone) {
+      // On the branch, not the detached head: the review keeps its record under the branch's name. Its sign-off line
+      // may amend the commit, never the files. A no puts the branch back where it started, as every stop does.
+      log('landing by itself, if its review and check say yes; else nothing is pushed and the owner is asked')
+      let said = await alone.review(pin)
+      if (said.ok) said = await alone.check(pin, original)
+      if (!said.ok) {
+        await must('checkout', '-q', '-f', '-B', branch, original)
+        return { landed: false, reason: said.why, stop: said.stop }
+      }
     }
 
     let landedAt: string | undefined
@@ -314,6 +340,10 @@ export async function land({ cwd, runGates = runGatesScript, tries = 3, log = ()
       // Main and the tag move in one push that GitHub takes whole or not at all, so a refused tag never leaves main
       // released without it.
       const head = await must('rev-parse', 'HEAD')
+      if (alone) {
+        const said = await alone.push(pin)
+        if (!said.ok) return { landed: false, reason: said.why, stop: said.stop }
+      }
       const pushed = await git('push', '-q', '--atomic', 'origin', 'HEAD:refs/heads/main', ...(version ? [`HEAD:refs/tags/v${version}`] : []))
       if (!pushed.ok) {
         const remoteMain = (await must('ls-remote', 'origin', 'refs/heads/main')).split(/\s/)[0]
@@ -328,6 +358,10 @@ export async function land({ cwd, runGates = runGatesScript, tries = 3, log = ()
       }
       landedAt = head
       log(`main moved to ${head.slice(0, 7)}${version ? `, tagged v${version}` : ''}`)
+      if (alone) {
+        const missing = await alone.landed(head)
+        log(missing ?? `landed by itself as ${head.slice(0, 7)}`)
+      }
       if (!(await git('push', '-q', '--force-with-lease', 'origin', `HEAD:refs/heads/${branch}`)).ok) log(`the branch ${branch} was not pushed to GitHub; main and the tag are`)
       return { landed: true, sha: head, version, urgency, apps: forApps.lines }
     }
@@ -364,9 +398,13 @@ if (import.meta.main) {
   // The apps are the checkouts beside the kit's main checkout, the folder the apps page reads.
   const common = Bun.spawnSync(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'], { stdout: 'pipe' }).stdout.toString().trim()
   const appsFolder = common ? dirname(dirname(common)) : undefined
-  const outcome = await land({ cwd: top || process.cwd(), log: (line) => console.log(`land-main: ${line}`), appsFolder }).catch(
-    (error): Outcome => ({ landed: false, reason: error instanceof Error ? error.message : String(error) }),
-  )
+  // --alone <metamax's check>, which land-main.sh passes only when metamax started this landing by itself; an empty path
+  // (METAMAX_HOME unset) is kept, and every step then says no.
+  const at = process.argv.indexOf('--alone')
+  const alone = at === -1 ? undefined : metamaxAlone({ checkPath: process.argv[at + 1] ?? '', cwd: top || process.cwd() })
+  const outcome = await land({ cwd: top || process.cwd(), log: (line) => console.log(`land-main: ${line}`), appsFolder, alone })
+    .catch((error): Outcome => ({ landed: false, reason: error instanceof Error ? error.message : String(error) }))
+    .finally(() => alone?.done())
   if (outcome.landed) {
     console.log(outcome.version ? `land-main: released v${outcome.version}` : 'land-main: no release, the change is none')
     console.log(`land-main: main is at ${outcome.sha.slice(0, 7)}`)
@@ -374,6 +412,13 @@ if (import.meta.main) {
     const start = (command: string[], log: string) => Bun.spawn(command, { cwd: kit, stdin: 'ignore', stdout: Bun.file(log), stderr: Bun.file(log), detached: true }).unref()
     const urgent = startUrgentTickets(outcome, { metamax: process.env.METAMAX_HOME, kit, gitFolder: common || join(kit, '.git'), start })
     if (urgent) console.log(`land-main: ${urgent}`)
+  } else if (outcome.stop === 'not-alone') {
+    console.log(`land-main: not-alone: ${outcome.reason}`)
+    console.error('land-main: not landing by itself; nothing pushed: ask the user to land')
+    process.exit(7)
+  } else if (outcome.stop === 'review') {
+    console.error(`land-main: ${outcome.reason}; nothing pushed`)
+    process.exit(3)
   } else {
     console.error(`land-main: stopped: ${outcome.reason}`)
     process.exit(1)
