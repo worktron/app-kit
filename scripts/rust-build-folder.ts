@@ -63,14 +63,31 @@ export function rustBuildFolder({ home, checkout, now = Date.now(), log = () => 
   const caches = join(home, KIT_CACHES);
   for (const name of readdirSync(caches)) {
     const old = join(caches, name);
-    if (!OLD_SHARED.test(name) || !lstatSync(old).isDirectory()) continue;
-    if (!changedSince(old, now - DAY)) remove(old, `the old shared Rust build folder ${name}: nothing in it changed for a day, and each checkout now has its own`, log);
+    if (OLD_SHARED.test(name) && quietForADay(old, now)) remove(old, `the old shared Rust build folder ${name}: nothing in it changed for a day, and each checkout now has its own`, log);
   }
   return folder;
 }
 
-/** Why a checkout's folder can go, or null while it is needed. */
-function whyGone(folder: string, now: number): string | null {
+/**
+ * Runs `read` over files another gates run's sweep may be deleting at the same moment; a file gone meanwhile answers
+ * `meanwhile`, since that run has taken it. Two landings reach the sweep together often enough that a throw here would
+ * stop one of them for nothing.
+ */
+function unlessDeletedMeanwhile<T>(read: () => T, meanwhile: T): T {
+  try {
+    return read();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return meanwhile;
+    throw error;
+  }
+}
+
+/** Why a checkout's folder can go, or null while it is needed or once another run has deleted it. */
+export function whyGone(folder: string, now: number): string | null {
+  return unlessDeletedMeanwhile(() => whyGoneNow(folder, now), null);
+}
+
+function whyGoneNow(folder: string, now: number): string | null {
   const record = join(folder, CHECKOUT_RECORD);
   if (!existsSync(record)) {
     // A folder another run has made but not yet marked is kept; one left unmarked for a day was never a run's.
@@ -80,6 +97,11 @@ function whyGone(folder: string, now: number): string | null {
   if (!existsSync(join(checkout, '.git'))) return `its checkout ${checkout} is gone`;
   if (statSync(record).mtimeMs < now - IDLE_DAYS * DAY) return `no gates run in ${checkout} has used it for ${IDLE_DAYS} days`;
   return null;
+}
+
+/** Whether `path` is a folder nothing in which changed for a day; false once another run has deleted any of it. */
+export function quietForADay(path: string, now: number): boolean {
+  return unlessDeletedMeanwhile(() => lstatSync(path).isDirectory() && !changedSince(path, now - DAY), false);
 }
 
 /** Whether anything under `path`, itself included, was changed after `since`; stops at the first. */

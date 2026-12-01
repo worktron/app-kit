@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CHECKOUT_RECORD, IDLE_DAYS, RUST_BUILDS, folderName, rustBuildFolder } from '../scripts/rust-build-folder.ts';
+import { CHECKOUT_RECORD, IDLE_DAYS, RUST_BUILDS, folderName, quietForADay, rustBuildFolder, whyGone } from '../scripts/rust-build-folder.ts';
 
 const DAY = 24 * 60 * 60 * 1000;
 const cargoBin = join(process.env.CARGO_HOME || join(process.env.HOME ?? '', '.cargo'), 'bin');
@@ -154,6 +154,19 @@ describe('the sweep', () => {
     expect(existsSync(join(caches, 'cargo-target-mac-back-forward'))).toBe(false);
     expect(existsSync(join(caches, 'cargo-target-busy/debug/deps/libtauri.rlib'))).toBe(true);
     expect(existsSync(join(caches, 'playwright-webkit/WebKit.app/Info.plist'))).toBe(true);
+  });
+
+  test('a folder another run deleted while this one swept is left to it, not a failure', () => {
+    // Two gates runs list the same folder, and the first deletes it before the second reads it.
+    const deleted = join(builds(), 'deleted-meanwhile');
+    expect(whyGone(deleted, Date.now())).toBeNull();
+    expect(quietForADay(join(home, 'Library/Caches/app-kit/cargo-target'), Date.now())).toBe(false);
+    const half = join(builds(), 'half-deleted');
+    mkdirSync(half, { recursive: true });
+    age(half, 2 * DAY);
+    expect(whyGone(half, Date.now())).toBe('it names no checkout');
+    rmSync(half, { recursive: true });
+    expect(whyGone(half, Date.now())).toBeNull();
   });
 
   test('run as the gates run it, it prints the folder alone while its sweep deletes', () => {
