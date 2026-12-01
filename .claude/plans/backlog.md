@@ -1178,21 +1178,6 @@ Goal: scripts/kit-features.ts NO_FRAME_BEFORE_THE_NAME (v0.76.0) applies to an a
 
 Done when: the line asks an app whose name before the code comes from its build, test/kit-features-entries.test.ts holds a made-up app that injects the name and keeps a body tag (lacks) and one without it (has), and Assay reads as has.
 
-## gate-cache-prune · The shared Rust build cache for app-kit's gates stays bounded
-
-Goal: `~/Library/Caches/app-kit/cargo-target`, the Cargo target folder app-kit's gates share
-across apps, was 16.5 GB on 2026-11-21 (measured with `du` by metamax's
-work-cleans-up-after-itself thread, while the data volume was at 6 GB free), and nothing
-prunes it. Sharing it is what makes a gate fast, so the fix is a bound, not deletion:
-for example, drop build artifacts no gate has used for N days, or cap the folder's size and
-evict the oldest. The release checkouts (testflight 13 GB, mac-release 5.8 GB) keep their
-Rust target on purpose and are out of scope.
-An idea, not a fault: nothing is wrong today, and 111 GB was free on 2026-11-23.
-Done when: the cache folder stays under a stated size or age bound across gate runs, a test proves the eviction, and a gate run after eviction still builds.
-Do not touch: the release checkouts' own build folders.
-Needs: none.
-Touches: app-kit's gate scripts where they set `CARGO_TARGET_DIR`.
-
 ## apps-playwright-run-folder · Apps' Playwright runs keep their temporary files in a folder of their own that the next run clears
 Written by: app-kit/browser-test-scratch
 
@@ -1416,18 +1401,6 @@ Goal: the Mac window's Edit > Find submenu has Find…, Find Next and Find Previ
 
 Done when: in an app on AppMenu, selecting a word on the page and choosing Use Selection for Find, then Find Next, moves to its next match with the count shown, Jump to Selection scrolls a selection back into view, both are held by a real web view test off screen like the find test, the release's menu check knows their lines, and the shared find pasteboard is written so ⌘G in another app finds the same words.
 
-## gates-own-rust-build-folder · Fault: the gates' Rust tests can run another checkout's test program
-Written by: app-kit/mac-back-forward
-
-Goal: The gates' Rust tests always run the code of the checkout being landed.
-Done when: each checkout's gates build into a Rust folder of their own (for example, one keyed by the checkout's path), or the gates otherwise can't run a test program another checkout built, and a test holds that.
-
-This is a fault. `scripts/gates.sh` exports one `CARGO_TARGET_DIR` (`$HOME/Library/Caches/app-kit/cargo-target`) for every checkout of app-kit on the machine. When two branches build the window plugin's tests at the same time, the second build replaces the first one's test binary, and one branch's gates can then run the other branch's code.
-
-Seen once, by mac-back-forward (2026-11-29): `tests/back_forward.rs` failed with "the menu bar has no History menu". `strings` on the test binary showed no `app-kit-history`, so the program came from a checkout without the change. The same test passed in a build folder only that branch used. How often this happens is unknown: one sighting, no count.
-
-To reproduce: build the window plugin's tests in two checkouts with different menu code at once, both on the shared folder, then run the first checkout's `cargo test --test menu` without rebuilding.
-
 ## health-route-own-check · The kit's health route takes the app's own check, so apps with a richer one can start from appServer
 Written by: app-kit/own-copies-report
 
@@ -1505,34 +1478,12 @@ Goal: the server-unreachable line ("You are offline. This page reconnects by its
 
 Done when: in the fixture with no ConnectionLine placed, cutting the server shows the connection line in view along the bottom of the window at any scroll, with the update line's room-below behaviour, held by a browser test scrolled down, and a CHANGES.md entry saying what an app removes.
 
-## gate-cargo-shared-build · A gate run can test another checkout's build of a plugin from the shared Rust build folder
-Written by: app-kit/window-forward-link
-
-A fault, not an idea. scripts/gates.sh sets CARGO_TARGET_DIR to `~/Library/Caches/app-kit/cargo-target` for every app-kit checkout. Cargo names a workspace member's build output without its folder path (the plugin is the root package of its own workspace, so the metadata hash is the same in every checkout), and its dep-info lists the member's sources by relative path, so a run judges another checkout's build fresh whenever its own sources are older than that build. It then tests the other checkout's plugin code, not its own: a false red, or a false green that lands Rust nobody's gates ran.
-
-Seen once, 2026-11-30, landing window-forward-link (the `<scheme>://open` link in tauri/window/plugin): `cargo test` failed tauri/window/plugin/tests/open_link.rs with "failed: a link with a path after open was never logged as ignored", because the library it linked was built from the flow-scroll-mode checkout, whose plugin source still logs the old wording ("not a sign-in with a ticket and nonce"). Proof it was the other checkout's build: in the same run, tests/find.rs wrote its pictures under `.../worktrees/app-kit/flow-scroll-mode/tauri/window/plugin/target/find-pictures/`, a path compiled in from CARGO_MANIFEST_DIR. The shared folder's libtauri_plugin_app_kit_window rlib was built at 15:32, after window-forward-link's last edit to src/lib.rs (15:15). The same tests passed 5 of 5 in the branch's own target folder and in an earlier gates run. Ruled out: the code (the unit test and real-window test pass in the branch's own folder) and load. Cargo's lock only makes builds take turns; it does not tell checkouts apart.
-
-How to reproduce: in two checkouts of app-kit whose tauri/window/plugin/src/lib.rs differ, run `CARGO_TARGET_DIR=~/Library/Caches/app-kit/cargo-target cargo test --lib` in tauri/window/plugin in checkout A, then in checkout B without touching B's sources: B runs A's library.
-
-The workaround used for that landing was touching the branch's plugin sources before landing, so its build was newer. A fix keeps the sharing that makes gates fast for dependencies: for example a target folder per checkout for the kit's own crates only (Cargo cannot split that today), a stamp in the shared folder naming the checkout and tree that last built each plugin with a rebuild when it differs, taken under a lock held across build and test, or Cargo's checksum freshness once it is stable.
-
-Done when: a gates run in one checkout never runs another checkout's build of a kit plugin, held by a test that builds two checkouts with different plugin sources against one shared folder and fails on the current gates.
-
 ## swift-mac-watch · The Mac release watcher releases Swift Mac apps after each landing, as it does Tauri ones
 Written by: app-kit/swift-updater
 
 Goal: `app-kit mac watch` (tauri/mac-release/watch.ts) releases a Tauri Mac app by itself after each landing on its main, finding the app by `"app-kit": { "mac-release": … }` in its package.json and asking its releases repository which commit was released last. A Swift Mac app on the kit since v0.97.0 releases only by hand, with `app-kit mac release` in its folder (swift/mac-release/release.ts), so a landed fix reaches people only when someone remembers to run it. Teach the watcher to find a Swift app by `"swift-release"` and run its own pinned kit's release there, reading the last released commit from the GitHub release notes, or for a folder target from the feed it published, which the watcher cannot reach through GitHub. Idea from the swift-updater thread, 2026-11-30.
 
 Done when: a made-up Swift app whose main moves is released once by a watcher pass and skipped on the next, held by a unit test beside the Tauri watcher's, and the README's "Updates for a Swift app" says the watcher releases it.
-
-## gate-cache-stale · Fault: the shared Rust build folder can hand one checkout another checkout's build of the same crate
-Written by: app-kit/mac-updates-itself
-
-Goal: this is a fault, not an idea. Every app-kit checkout builds its plugins into one Cargo target folder, `~/Library/Caches/app-kit/cargo-target` (scripts/gates.sh sets `CARGO_TARGET_DIR`). Cargo names a path crate's build by its package and its path inside the workspace, not by the checkout's absolute path, and judges it fresh when the built file is newer than the sources its dep-info lists, which it resolves inside the current checkout. So when checkout B builds `tauri-plugin-app-kit-window` after checkout A last edited its sources, A's next build reuses B's library. Seen on 2026-11-30 in the mac-updates-itself worktree: `cargo build --locked --tests` in tauri/window/plugin failed with "unresolved import `tauri_plugin_app_kit_window::UpdateTest`" and "no method named `update_test` found for struct `Site`", while the checkout's src/lib.rs defines both (lines 134 to 190) and `cargo clippy --all-targets` had passed on the same sources minutes earlier; touching the sources made cargo rebuild. Seen once so far, counted from that run. The danger is the quiet case: a gate run can compile, lint and test another branch's code for this crate and pass, so a landing's Rust gates do not prove its own code. Ruled out: a missing export (the item is `pub` at the crate root) and a cfg gate (both are `cfg(target_os = "macos")`, built on a Mac). To reproduce: in two worktrees of app-kit, edit tauri/window/plugin/src/lib.rs differently, build in the first, then in the second, then build the first again without touching it; it links the second's library.
-Done when: a build in one checkout always compiles that checkout's sources even after another checkout built the same crate into the shared folder (for example a target folder per checkout path under the shared cache, or `CARGO_TARGET_DIR` keyed by the checkout, keeping the dependencies shared through a separate folder), held by a test that builds two checkouts with different sources in turn and checks each links its own.
-Do not touch: the release checkouts' own build folders.
-Needs: none.
-Touches: scripts/gates.sh where it sets `CARGO_TARGET_DIR`, and any other script that sets it to the shared folder.
 
 ## toolbar-icon-fixed-mode-flake · The toolbar icon test lost Chrome's fixed mode across a Mac change once, during a landing's gates (a fault, cause unknown)
 Written by: app-kit/app-kit-land-alone
@@ -1544,6 +1495,6 @@ Done when: the cause is found from a failure's message or a forced reproduction,
 ## find-page-load-flake · The window plugin's Find test failed once in the gates with "the page never finished loading" (a fault, cause unknown)
 Written by: app-kit/updates-set-up
 
-A fault, not an idea. In a `scripts/gates.sh` run on 2026-11-30 for the updates-set-up branch, which changes no Rust or window code, `cargo test` for tauri/window/plugin failed tauri/window/plugin/tests/find.rs with `failed: the page never finished loading` (`error: test failed, to rerun pass --test find`), right after the downloads test passed (`ok: a Download link saves its file to the Downloads folder and asks Finder to select it`, with a `sandbox_extension_issue_file failed for : 2 (No such file or directory)` line between them). Every other Rust test in that run passed. It has failed once in what that thread saw. Run alone the way the gates run it (`cargo test --locked --quiet --test find` with `CARGO_TARGET_DIR` at the gates' shared `~/Library/Caches/app-kit/cargo-target`), on the Mac's ordinary load, it passed 3 of 3. Not ruled out: the shared build folder handing the test another checkout's build (gate-cache-stale saw tests/find.rs write its pictures under another worktree's path); the gates' log did not print the find pictures' path, so whether this run's build was the branch's own is unknown. Also during that gates run, metamax's branch review rebased the checkout onto main, which changed only backlog files. To reproduce, run the window plugin's tests back to back in the gates' shared build folder many times on ordinary load, never a load made on purpose on a Mac other sessions use.
+A fault, not an idea. In a `scripts/gates.sh` run on 2026-11-30 for the updates-set-up branch, which changes no Rust or window code, `cargo test` for tauri/window/plugin failed tauri/window/plugin/tests/find.rs with `failed: the page never finished loading` (`error: test failed, to rerun pass --test find`), right after the downloads test passed (`ok: a Download link saves its file to the Downloads folder and asks Finder to select it`, with a `sandbox_extension_issue_file failed for : 2 (No such file or directory)` line between them). Every other Rust test in that run passed. It has failed once in what that thread saw. Run alone the way the gates run it (`cargo test --locked --quiet --test find` with `CARGO_TARGET_DIR` at the gates' shared `~/Library/Caches/app-kit/cargo-target`), on the Mac's ordinary load, it passed 3 of 3. Not ruled out: the shared build folder handing the test another checkout's build (tests/find.rs was seen writing its pictures under another worktree's path); the gates' log did not print the find pictures' path, so whether this run's build was the branch's own is unknown. Since the gate-cache-stale branch, each checkout's gates build into a Rust folder of their own (scripts/rust-build-folder.ts), so a failure after it is the branch's own build, and two checkouts' window tests can no longer share one test program. Also during that gates run, metamax's branch review rebased the checkout onto main, which changed only backlog files. To reproduce, run the window plugin's tests back to back in the gates' shared build folder many times on ordinary load, never a load made on purpose on a Mac other sessions use.
 
 Done when: the cause is found from a failure's message or a forced reproduction and fixed where it lives, with a test that fails on the old code, and repeated runs of the plugin's tests pass; or, if it never fails again by the time someone picks this up, the ticket is closed saying so.

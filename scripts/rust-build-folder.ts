@@ -1,0 +1,109 @@
+// The Rust build folder the gates use for the checkout they run in, printed alone on standard output for gates.sh's
+// CARGO_TARGET_DIR, after a sweep of the folders no gates run needs any more. Each sweep's delete is one `gates:` line
+// on standard error, so the folder's path is the only thing the gates read.
+//
+// Each checkout has a folder of its own. Every plugin is the root package of its own workspace, so Cargo names its build
+// alike in every checkout, and judges that build fresh when it is newer than the sources its dep-info lists, which it
+// reads in the checkout running the build. With one folder for every checkout, a checkout whose sources were older than
+// another checkout's build compiled, linted and tested that other checkout's plugin code, and a second checkout could
+// replace a test program while the first was running it. A full build into an empty folder took 237 seconds and 11 GB on
+// the owner's Mac (2026-12-01), which is what a checkout's first gates run pays now; later runs build only what changed.
+//
+// The sweep keeps the disk bounded. A folder goes once its checkout is gone, meaning no git checkout is at the path it
+// recorded (a folder there is not enough: a stale test program once recreated one at a closed checkout's path), or once
+// no gates run has used it for IDLE_DAYS, since every run marks its own folder before the sweep. So the total is about
+// 11 GB for each checkout whose gates ran in the last IDLE_DAYS, and a run in progress never loses its folder. The one
+// shared folder the gates used before, and copies of it made by hand beside it, go once nothing in them has changed for
+// a day, so a landing still running on the old gates keeps its folder until it is done.
+
+import { createHash } from 'node:crypto';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
+
+/** Where each checkout's folder is, under the home folder. */
+export const RUST_BUILDS = 'Library/Caches/app-kit/rust-build';
+/** The folder that held the old shared folder and its copies, under the home folder. */
+const KIT_CACHES = 'Library/Caches/app-kit';
+/** The old shared folder, `cargo-target`, and copies of it made beside it, such as `cargo-target-mac-back-forward`. */
+const OLD_SHARED = /^cargo-target(-.+)?$/;
+/** The file in each checkout's folder that names its checkout, written at the start of every gates run. */
+export const CHECKOUT_RECORD = 'checkout';
+export const IDLE_DAYS = 3;
+const DAY = 24 * 60 * 60 * 1000;
+
+export type Options = {
+  /** The home folder; a test passes its own, so a sweep never reaches the real one. */
+  home: string;
+  /** The checkout the gates run in. */
+  checkout: string;
+  /** Milliseconds since 1970; a test passes its own. */
+  now?: number;
+  /** Where each delete is said. */
+  log?: (line: string) => void;
+};
+
+/** The name of a checkout's folder: the checkout folder's own name, then a hash of its full path, which tells apart two of the same name. */
+export function folderName(checkout: string): string {
+  return `${basename(checkout)}-${createHash('sha256').update(checkout).digest('hex').slice(0, 8)}`;
+}
+
+/** Makes and marks the checkout's folder, sweeps the rest, and returns the folder's path. */
+export function rustBuildFolder({ home, checkout, now = Date.now(), log = () => {} }: Options): string {
+  const real = realpathSync(checkout);
+  const root = join(home, RUST_BUILDS);
+  const own = folderName(real);
+  const folder = join(root, own);
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, CHECKOUT_RECORD), `${real}\n`);
+  for (const name of readdirSync(root)) {
+    if (name === own) continue;
+    const why = whyGone(join(root, name), now);
+    if (why) remove(join(root, name), `the Rust build folder ${name}: ${why}`, log);
+  }
+  const caches = join(home, KIT_CACHES);
+  for (const name of readdirSync(caches)) {
+    const old = join(caches, name);
+    if (!OLD_SHARED.test(name) || !lstatSync(old).isDirectory()) continue;
+    if (!changedSince(old, now - DAY)) remove(old, `the old shared Rust build folder ${name}: nothing in it changed for a day, and each checkout now has its own`, log);
+  }
+  return folder;
+}
+
+/** Why a checkout's folder can go, or null while it is needed. */
+function whyGone(folder: string, now: number): string | null {
+  const record = join(folder, CHECKOUT_RECORD);
+  if (!existsSync(record)) {
+    // A folder another run has made but not yet marked is kept; one left unmarked for a day was never a run's.
+    return statSync(folder).mtimeMs < now - DAY ? 'it names no checkout' : null;
+  }
+  const checkout = readFileSync(record, 'utf8').trim();
+  if (!existsSync(join(checkout, '.git'))) return `its checkout ${checkout} is gone`;
+  if (statSync(record).mtimeMs < now - IDLE_DAYS * DAY) return `no gates run in ${checkout} has used it for ${IDLE_DAYS} days`;
+  return null;
+}
+
+/** Whether anything under `path`, itself included, was changed after `since`; stops at the first. */
+function changedSince(path: string, since: number): boolean {
+  const stat = lstatSync(path);
+  if (stat.mtimeMs > since) return true;
+  if (!stat.isDirectory()) return false;
+  return readdirSync(path).some((name) => changedSince(join(path, name), since));
+}
+
+function remove(folder: string, what: string, log: (line: string) => void) {
+  try {
+    rmSync(folder, { recursive: true, force: true });
+    log(`gates: deleted ${what}`);
+  } catch (error) {
+    log(`gates: could not delete ${what}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+if (import.meta.main) {
+  const home = process.env.HOME;
+  if (!home) throw new Error('rust-build-folder: HOME is not set');
+  const top = Bun.spawnSync(['git', 'rev-parse', '--show-toplevel']);
+  if (top.exitCode !== 0) throw new Error(`rust-build-folder: not in a git checkout: ${top.stderr.toString().trim()}`);
+  const folder = rustBuildFolder({ home, checkout: top.stdout.toString().trim(), log: (line) => process.stderr.write(`${line}\n`) });
+  process.stdout.write(`${folder}\n`);
+}

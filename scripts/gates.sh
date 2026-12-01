@@ -70,14 +70,16 @@ swiftc -warnings-as-errors tauri/iphone-health/plugin/ios/Sources/HealthSync.swi
 rm -rf "$health_test"
 
 # The plugins' Rust and Swift. rustup puts cargo in ~/.cargo/bin, which a plain bash, as a landing runs this, has not
-# read into PATH. One build folder serves every app-kit checkout, so only the first landing builds all of Tauri; cargo
-# locks it, so two landings at once take turns.
+# read into PATH. Each checkout builds into a folder of its own, since with one folder for all of them Cargo took another
+# checkout's build of a plugin for this one's, and the sweep there deletes the folders no gates run needs any more
+# (scripts/rust-build-folder.ts). The assignment is apart from the export, so a failed script stops the gates.
 # The build for the simulator compiles the Swift too: the plugin's build script hands ios/ to swift-rs, which runs
 # Xcode's Swift build and fails the cargo build on a Swift error.
 export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
 command -v cargo >/dev/null || { echo "gates: cargo not found; install Rust from https://rustup.rs" >&2; exit 1; }
 rustup target list --installed | grep -qx aarch64-apple-ios-sim || { echo "gates: no iPhone simulator target; run: rustup target add aarch64-apple-ios-sim" >&2; exit 1; }
-export CARGO_TARGET_DIR="$HOME/Library/Caches/app-kit/cargo-target"
+CARGO_TARGET_DIR="$(bun scripts/rust-build-folder.ts)"
+export CARGO_TARGET_DIR
 for plugin in tauri/iphone-notifications/plugin tauri/iphone-sign-in/plugin; do
   (cd "$plugin" && cargo build --locked --quiet --target aarch64-apple-ios-sim && cargo check --locked --quiet)
 done
