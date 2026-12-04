@@ -87,6 +87,8 @@ type Behaviour = {
   iconNamed?: boolean;
   buildsApp?: boolean;
   testCode?: number;
+  /** Simulators `simctl delete` refuses, as when CoreSimulator is busy. */
+  undeletable?: string[];
 };
 
 type Call = { command: string[]; options: RunOptions };
@@ -131,6 +133,7 @@ function standInRunner(behaviour: Behaviour = {}) {
       options.output?.(TEST_LOG, 'stdout');
       return answer(TEST_LOG, behaviour.testCode ?? 0);
     }
+    if (command[1] === 'simctl' && command[2] === 'delete' && behaviour.undeletable?.includes(command[3]!)) return answer('Unable to delete devices: CoreSimulatorService is busy', 1);
     if (line.startsWith('xcrun assetutil')) return answer(CATALOG(behaviour.icons ?? ['App Icon', 'Top Shelf Image', 'Top Shelf Image Wide']));
     if (command[0] === '/usr/libexec/PlistBuddy') return answer('', behaviour.iconNamed === false ? 1 : 0);
     return answer();
@@ -283,6 +286,14 @@ describe('what fails a run', () => {
     const { code, failed } = await check({ standIn: 'stubborn' });
     expect(code).toBe(1);
     expect(failed).toContain('the stand-in was still running after it was asked to stop, so it was forced to');
+  });
+
+  test("a Simulator that could not be deleted fails a run whose tests passed, and an ended run's is never said to be deleted", async () => {
+    const { code, failed, printed } = await check({ undeletable: [UDID, DEAD_UDID] });
+    expect(code).toBe(1);
+    expect(failed).toContain(`could not delete the Simulator ${UDID}: Unable to delete devices: CoreSimulatorService is busy; xcrun simctl delete ${UDID} does`);
+    expect(failed.some((line) => line.startsWith(`could not delete the Simulator of an ended run`) && line.includes(DEAD_UDID))).toBe(true);
+    expect(printed.some((line) => line.includes(DEAD_UDID))).toBe(false);
   });
 
   test('failed tests, a missing top shelf image, an icon Info.plist does not name, or no app built each fail the run', async () => {

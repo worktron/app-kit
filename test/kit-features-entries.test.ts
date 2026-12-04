@@ -593,7 +593,10 @@ test("an Apple TV app running its own check or install script is told where; one
   expect(await verdict(APPLE_TV, { 'tv/project.yml': project, 'tv/package.json': '{"scripts":{"check":"app-kit apple-tv check"}}', 'tv/check/install.sh': install })).toEqual({ lacks: 'its own in tv/check/install.sh' });
   expect(await verdict(APPLE_TV, { 'tv/project.yml': project, 'tv/package.json': '{"scripts":{"check":"app-kit apple-tv check --stand-in check/stand-in.ts","install":"app-kit apple-tv install"}}' })).toBe('has');
   expect(await verdict(APPLE_TV, { 'tv/project.yml': project })).toBe('lacks');
+  // The kit's check with an install of another kind, or the commands only named in a plan, is not both.
+  expect(await verdict(APPLE_TV, { 'tv/project.yml': project, 'tv/package.json': '{"scripts":{"check":"app-kit apple-tv check","install":"bash deploy.sh"}}' })).toBe('lacks');
+  expect(await verdict(APPLE_TV, { 'tv/project.yml': project, '.claude/plans/tv.md': 'Move to app-kit apple-tv check and app-kit apple-tv install.\n' })).toBe('lacks');
   // An iPhone app's project, or the kit's copy in an app's packages, is not an Apple TV app's script.
   expect(await verdict(APPLE_TV, { 'ios/project.yml': project.replace('tvOS', 'iOS') })).toBe('not asked');
-  expect(await verdict(APPLE_TV, { 'tv/project.yml': project, 'tv/package.json': '{"scripts":{"check":"app-kit apple-tv check"}}', 'tv/node_modules/app-kit/swift/apple-tv/install.ts': install })).toBe('has');
+  expect(await verdict(APPLE_TV, { 'tv/project.yml': project, 'tv/package.json': '{"scripts":{"check":"app-kit apple-tv check","install":"app-kit apple-tv install"}}', 'tv/node_modules/app-kit/swift/apple-tv/install.ts': install })).toBe('has');
 });

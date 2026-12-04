@@ -724,6 +724,8 @@ const FLOW_SCROLLING: Feature = {
 // An Apple TV app (an XcodeGen project.yml for tvOS) that still checks or installs itself with a script of its own: one
 // that makes an Apple TV Simulator, or installs on the TV with devicectl, where `app-kit apple-tv check` and `apple-tv
 // install` do both, so a fix to one reaches every app. Named with where its copy is, for the app's thread to replace.
+// It has the feature once its scripts (package.json's, or a shell or TypeScript file) run both commands: a plan or a
+// README naming them is not a script that runs them.
 const TV_PROJECT = 'platform:[[:space:]]*tvOS'
 const OWN_TV_SCRIPT = 'SimDeviceType\\.Apple-TV|devicectl device install'
 const SCRIPTS = [':(glob)**/*.sh', ':(glob)**/*.ts', ':(exclude,glob)**/node_modules/**', ':(exclude,glob)**/.*/**']
@@ -736,7 +738,8 @@ const APPLE_TV: Feature = {
   present: async (app) => {
     const own = ownTvScripts(app)
     if (own.length) return { lacks: where(own) }
-    return has(app.grep('apple-tv check', [':(exclude,glob)**/node_modules/**']).length > 0)
+    const runs = (command: string) => app.grep(command, [...SCRIPTS, ':(glob)**/package.json']).length > 0
+    return has(runs('apple-tv check') && runs('apple-tv install'))
   },
 }
 

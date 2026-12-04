@@ -5,7 +5,7 @@
  * generate step (XcodeGen's preGenCommand) may redraw files the other run is building from; and the project's
  * preparation, the folder's own packages and then XcodeGen.
  */
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, rmSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { nativeProject, PROJECT_YML, type NativeProject } from '../../tauri/testflight/native.ts';
 import { lastLine } from '../../tauri/testflight/key.ts';
@@ -62,4 +62,10 @@ export async function prepareProject(folder: string, run: Run, env: Record<strin
   if (generated.code === 127) return 'no xcodegen on this Mac: brew install xcodegen';
   if (generated.code !== 0) return `xcodegen generate failed in ${folder}: ${generated.out.trim() || `exit ${generated.code}`}`;
   return null;
+}
+
+/** A file a program's whole output is written to as it comes, since the runner's result keeps only its end. */
+export function logFile(path: string) {
+  const fd = openSync(path, 'w');
+  return { write: (chunk: string) => void writeSync(fd, chunk), close: () => closeSync(fd) };
 }

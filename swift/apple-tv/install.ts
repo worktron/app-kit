@@ -17,13 +17,13 @@
  *
  * Exit codes: 0 installed; 1 anything else.
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { buildEnv, type Env } from '../../tauri/build-env.ts';
 import { lastLine } from '../../tauri/testflight/key.ts';
 import { runCommand, STOP_SIGNALS, stopRunning, type Run } from '../../command-line/run.ts';
-import { appleTvProject, holdFolder, prepareProject } from './project.ts';
+import { appleTvProject, holdFolder, logFile, prepareProject } from './project.ts';
 
 export type AppleTvInstallOptions = {
   /** The app's folder, holding project.yml. */
@@ -143,6 +143,16 @@ export async function installAppleTv(options: AppleTvInstallOptions): Promise<0 
     const app = join(out, 'Build/Products/Release-appletvos', `${project.productName}.app`);
     rmSync(app, { recursive: true, force: true });
     const log = join(folder, 'build', 'install.log');
+    // The build's and the install's whole output, written as it comes: the runner's result keeps only the end.
+    const logged = logFile(log);
+    try {
+      return await buildAndInstall(tv, commit, buildNumber, app, out, log, logged.write);
+    } finally {
+      logged.close();
+    }
+  }
+
+  async function buildAndInstall(tv: AppleTv, commit: string, buildNumber: string, app: string, out: string, log: string, write: (chunk: string) => void): Promise<0 | 1> {
     const built = await run(
       [
         'xcodebuild',
@@ -162,17 +172,16 @@ export async function installAppleTv(options: AppleTvInstallOptions): Promise<0 
         ...(options.commitSetting ? [`${options.commitSetting}=${commit}`] : []),
         ...(options.settings ?? []),
       ],
-      { cwd: folder, env },
+      { cwd: folder, env, output: write },
     );
-    writeFileSync(log, built.out);
     if (built.code !== 0) {
       for (const line of [...new Set(built.out.split('\n').filter((line) => line.includes('error:')))].sort()) say(line.trim());
       return fail(`the build failed: ${log}`);
     }
     if (!existsSync(app)) return fail(`the build made no app at ${app}`);
 
-    const installed = await run(['xcrun', 'devicectl', 'device', 'install', 'app', '--device', tv.udid, app], { env });
-    writeFileSync(log, `${built.out}\n${installed.out}`);
+    write('\n');
+    const installed = await run(['xcrun', 'devicectl', 'device', 'install', 'app', '--device', tv.udid, app], { env, output: write });
     if (installed.code !== 0) return fail(`could not install ${project.productName}.app on ${tv.name}: ${lastLine(installed.out)}. The whole log: ${log}`);
 
     // What the TV says it holds now, not what was sent.

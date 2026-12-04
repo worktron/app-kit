@@ -23,7 +23,7 @@
  *
  * Exit codes: 0 every test passed and the icon is there; 1 anything else.
  */
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { buildEnv, type Env } from '../../tauri/build-env.ts';
@@ -31,14 +31,18 @@ import { quietSimulator, type Outcome } from '../../tauri/iphone-simulator/index
 import { lastLine } from '../../tauri/testflight/key.ts';
 import { alive } from '../../tauri/state.ts';
 import { runCommand, STOP_SIGNALS, stopRunning, type Run, type RunResult } from '../../command-line/run.ts';
-import { appleTvProject, holdFolder, prepareProject } from './project.ts';
+import { appleTvProject, holdFolder, logFile, prepareProject } from './project.ts';
 
 /** The Apple TV a check's Simulator is: the one both apps' scripts made. */
 export const DEVICE_TYPE = 'com.apple.CoreSimulator.SimDeviceType.Apple-TV-4K-3rd-generation-1080p';
 /** The folder below the temporary folder that holds each run's own folder, named by its process id. */
 export const RUNS_FOLDER = 'app-kit-apple-tv-check';
-/** How long the stand-in has to say it is ready. */
-export const STAND_IN_READY_MS = 10_000;
+/**
+ * How long the stand-in has to say it is ready before the check gives up on it. It is a guard against a stand-in that
+ * hangs, not a guess at how long one takes: Lifeform's draws its pictures and speaks its audio first, 7 seconds on an
+ * idle Mac and past 10 with other builds running, so a tight limit failed checks of a stand-in that was working.
+ */
+export const STAND_IN_READY_MS = 120_000;
 /** The lines of xcodebuild's test log the check prints: errors, each test's verdict and the totals. */
 export const SUMMARY = /error:|Test Case .*(passed|failed)|XCTAssert|TEST (SUCCEEDED|FAILED)|Executed .* tests/;
 /** What the built app's asset catalog must hold for tvOS to draw its tile and top shelf. */
@@ -107,12 +111,6 @@ export function iconProblem(catalog: string | null, iconNamed: boolean): string 
   return null;
 }
 
-/** A file the runner's output is written to as it comes. */
-function logFile(path: string) {
-  const fd = openSync(path, 'w');
-  return { write: (chunk: string) => void writeSync(fd, chunk), close: () => closeSync(fd) };
-}
-
 /** Runs the check, as the module's comment says. */
 export async function checkAppleTv(options: AppleTvCheckOptions): Promise<0 | 1> {
   const run = options.run ?? runCommand;
@@ -175,6 +173,7 @@ export async function checkAppleTv(options: AppleTvCheckOptions): Promise<0 | 1>
   const longRunning: { standIn: Promise<RunResult> | null; log: Promise<RunResult> | null } = { standIn: null, log: null };
   let result: 0 | 1 = 1;
   let standInForced = false;
+  let simulatorLeft = false;
   try {
     result = await steps();
   } finally {
@@ -188,13 +187,16 @@ export async function checkAppleTv(options: AppleTvCheckOptions): Promise<0 | 1>
     if (held.udid) {
       await run(['xcrun', 'simctl', 'shutdown', held.udid], { env });
       const deleted = await run(['xcrun', 'simctl', 'delete', held.udid], { env });
-      if (deleted.code !== 0) say(`could not delete the Simulator ${held.udid}: ${lastLine(deleted.out)}; xcrun simctl delete ${held.udid} does`);
+      if (deleted.code !== 0) {
+        say(`could not delete the Simulator ${held.udid}: ${lastLine(deleted.out)}; xcrun simctl delete ${held.udid} does`);
+        simulatorLeft = true;
+      }
     }
     rmSync(runDir, { recursive: true, force: true });
     for (const signal of STOP_SIGNALS) process.off(signal, onSignal);
     release();
   }
-  return standInForced ? 1 : result;
+  return standInForced || simulatorLeft ? 1 : result;
 
   async function steps(): Promise<0 | 1> {
     // Folders and Simulators of runs that have ended go first, and only this app's Simulators.
@@ -208,8 +210,9 @@ export async function checkAppleTv(options: AppleTvCheckOptions): Promise<0 | 1>
     if (listed.code !== 0) return fail(`could not list the Simulators: ${lastLine(listed.out)}`);
     for (const old of checkSimulators(listed.stdout, project.name)) {
       if (old.pid === pid || isAlive(old.pid)) continue;
-      await run(['xcrun', 'simctl', 'delete', old.udid], { env });
-      print(`deleted the Simulator of an ended run, "${project.name} check ${old.pid}" (${old.udid})`);
+      const deleted = await run(['xcrun', 'simctl', 'delete', old.udid], { env });
+      if (deleted.code === 0) print(`deleted the Simulator of an ended run, "${project.name} check ${old.pid}" (${old.udid})`);
+      else say(`could not delete the Simulator of an ended run, "${project.name} check ${old.pid}" (${old.udid}): ${lastLine(deleted.out)}`);
     }
     mkdirSync(runDir, { recursive: true });
     mkdirSync(screenshots, { recursive: true });

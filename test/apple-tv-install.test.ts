@@ -57,7 +57,15 @@ async function install(behaviour: Behaviour = {}, more: Partial<AppleTvInstallOp
   const calls: { command: string[]; options: RunOptions }[] = [];
   const answer = (out = '', code = 0): RunResult => ({ code, out, stdout: out, stderr: '', timedOut: false });
   const real = (await import('../command-line/run.ts')).runCommand;
+  // Each answer's text also comes through `output`, as the runner sends it; the build's starts with a line the result,
+  // which keeps only the end of a long output, has lost.
   const run: Run = async (command, options = {}) => {
+    const result = await respond(command, options);
+    if (command[0] === 'xcodebuild') options.output?.('the start of a long build\n', 'stdout');
+    if (command[0] !== 'git') options.output?.(result.out, 'stdout');
+    return result;
+  };
+  const respond: Run = async (command, options = {}) => {
     calls.push({ command, options });
     const line = command.join(' ');
     if (command[0] === 'git') return real(command, options);
@@ -134,7 +142,9 @@ describe('the build and install', () => {
     expect(lines().find((line) => line.startsWith('xcrun devicectl device info apps'))).toContain(`--device ${DEN} --bundle-id com.example.sofa`);
     expect(printed.at(-1)).toBe(`the TV holds Sofa 0.1.0 (build 2), read at ${localTime(new Date(2026, 11, 4, 14, 5, 9))}`);
     expect(localTime(new Date(2026, 11, 4, 14, 5, 9))).toStartWith('2026-12-04 14:05:09');
-    expect(readFileSync(join(app, 'build/install.log'), 'utf8')).toContain('App installed');
+    const log = readFileSync(join(app, 'build/install.log'), 'utf8');
+    expect(log).toStartWith('the start of a long build\nBUILD SUCCEEDED\n');
+    expect(log).toContain('App installed');
   });
 
   test('a change git has not committed in the app folder marks the commit, and one outside it does not', async () => {
