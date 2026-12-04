@@ -1515,3 +1515,14 @@ Ruled out: the workers are online and up to date (`bun ~/Workspace/fleet/bin/sta
 To reproduce: start `bun run app-kit mac release` in an app's clean main checkout while metamax lands several projects through the workers; watch for `every worker Mac is busy; asking again in 30 s` until the 15-minute give-up.
 
 What would fix it: a place in line rather than a race, either a queue at the worker door that the release joins and waits in, or a priority that lets a release (rare, and waited on by a person) take the next free worker ahead of gate jobs. Raising the wait alone only moves the give-up later.
+
+## clerk-session-lifetime · Fault: Clerk sign-ins still end after 7 days in the Mac and iPhone windows, because Clerk's own session limit is 7 days, which the cookie renewal cannot extend
+Written by: matter/desktop-sign-in
+
+A fault, not an idea. The README's Clerk renewal section ("In WebKit ... Clerk's sign-ins would end a week after each sign-in") and practices' rules/web-apps.md say the renewal load keeps a WebKit sign-in past a week. It renews the cookie, but Clerk ends the session itself at its instance's `session_settings.maximum_lifetime`, which is 604800 seconds (7 days) on matter's production instance, Clerk's default. So the person is signed out 7 days after each sign-in anyway, in every browser, the renewal working as written.
+
+Seen in matter (app-kit v0.95.0, macOS 27.2) on 2026-12-04. The Mac app's session, read back through Clerk's backend: created 2026-11-25 22:37:49 UTC, `expire_at` 2026-12-02 22:37:49 UTC, status `replaced` after the owner signed in again on 2026-12-04 at 12:54 UTC. The renewal had run: the window's log records the renewal load, and the `__client` cookie it set runs to 2028. Ruled out: WebKit's 7-day cap (the cookie outlived it), a missed renewal (logged), an app update clearing the window's storage (the cookie survived three updates on 12-01 and 12-02), the inactivity timeout (off on the instance).
+
+Clerk's documentation (https://clerk.com/docs/guides/secure/session-options): the maximum lifetime is set per instance, defaults to 7 days, and a change reaches only sessions created after it; lowering it later does not shorten sessions already made, so undoing it means revoking them.
+
+Done when: the README's renewal section and its setup steps (and the setup skill's Clerk step, where it sets a production instance up) say that a sign-in lasts only as long as the instance's maximum session lifetime, name the setting and the trade-off of raising it, and the line in practices' rules/web-apps.md that says the renewal keeps a sign-in past a week says the same; or the kit's setup command checks and reports the lifetime of an app's production instance. Each app then picks its own limit with its owner; matter's is being decided in its desktop-sign-in thread.
