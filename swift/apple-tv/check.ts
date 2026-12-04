@@ -212,7 +212,11 @@ export async function checkAppleTv(options: AppleTvCheckOptions): Promise<0 | 1>
       if (old.pid === pid || isAlive(old.pid)) continue;
       const deleted = await run(['xcrun', 'simctl', 'delete', old.udid], { env });
       if (deleted.code === 0) print(`deleted the Simulator of an ended run, "${project.name} check ${old.pid}" (${old.udid})`);
-      else say(`could not delete the Simulator of an ended run, "${project.name} check ${old.pid}" (${old.udid}): ${lastLine(deleted.out)}`);
+      else {
+        // The run goes on, but fails at its end: a Simulator nobody runs is still on the Mac.
+        say(`could not delete the Simulator of an ended run, "${project.name} check ${old.pid}" (${old.udid}): ${lastLine(deleted.out)}; xcrun simctl delete ${old.udid} does`);
+        simulatorLeft = true;
+      }
     }
     mkdirSync(runDir, { recursive: true });
     mkdirSync(screenshots, { recursive: true });

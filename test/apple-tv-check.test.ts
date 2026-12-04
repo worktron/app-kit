@@ -288,7 +288,12 @@ describe('what fails a run', () => {
     expect(failed).toContain('the stand-in was still running after it was asked to stop, so it was forced to');
   });
 
-  test("a Simulator that could not be deleted fails a run whose tests passed, and an ended run's is never said to be deleted", async () => {
+  test("a Simulator that could not be deleted fails a run whose tests passed, an ended run's too, and is never said to be deleted", async () => {
+    const own = await check({ undeletable: [UDID] });
+    expect(own.code).toBe(1);
+    const ended = await check({ undeletable: [DEAD_UDID] });
+    expect(ended.code).toBe(1);
+    expect(ended.lines()).toContain('xcodebuild test -project ' + join(app, 'Couch.xcodeproj') + ' -scheme Sofa -destination id=' + UDID + ' -derivedDataPath ' + join(app, 'build'));
     const { code, failed, printed } = await check({ undeletable: [UDID, DEAD_UDID] });
     expect(code).toBe(1);
     expect(failed).toContain(`could not delete the Simulator ${UDID}: Unable to delete devices: CoreSimulatorService is busy; xcrun simctl delete ${UDID} does`);
