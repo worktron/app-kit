@@ -11,7 +11,8 @@
 // its drawings. The Android part builds a Tauri app and starts it on a headless
 // emulator, and the Play part uploads an Android build to Google Play's internal
 // testing. The google part sets a demo Google account's inbox and calendar
-// for an app's verification and demo videos.
+// for an app's verification and demo videos. The Apple TV part runs an Apple TV
+// app's tests on a silent Simulator and installs it on the paired Apple TV.
 
 import { mkdirSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -37,6 +38,23 @@ const USAGE = `app-kit <part> <command>
   android keep <serial> [<minutes>]
                               move the shut-down time of an emulator android run started
                               to <minutes> from now, 10 by default and 30 at most
+  apple-tv check [all|unit|<Class>/<test>] [--stand-in <file>] [--log-subsystem <name>] [--setting NAME=value]...
+                              from an Apple TV app's folder (its XcodeGen project.yml): run
+                              its tests, every one, the unit tests, or one screen test, on a
+                              tvOS Simulator of the run's own, made silent before it boots
+                              and deleted after, with no window; the screen tests reach the
+                              app's stand-in server, a TypeScript file run from the checkout's
+                              top folder with RUN_DIR set, that prints "[stand-in] ready at
+                              http://127.0.0.1:<port>"; keeps build/app.log under the log
+                              subsystem (the bundle id by default), build/test.log and
+                              build/screenshots, and fails a built app without its icon and
+                              top shelf images
+  apple-tv install [<TV name>] [--commit-setting NAME] [--setting NAME=value]...
+                              build the app signed for its team, install it on the paired
+                              Apple TV (the named one when several are paired) and print
+                              the version and build the TV then holds; the build number is
+                              the commit count, and the setting --commit-setting names gets
+                              the commit. Never pairs or unpairs a TV
   extension copy <folder>     write the kit's worker files directly into <folder>, the
                               folder the worker imports them from, as extension/kit,
                               with look.css, the plain look's stylesheet for its pages;
@@ -473,6 +491,38 @@ async function updates([command, ...args]: string[]): Promise<boolean> {
   return true
 }
 
+async function appleTv([command, ...args]: string[]): Promise<boolean> {
+  if (command !== 'check' && command !== 'install') return false;
+  const words: string[] = [];
+  const settings: string[] = [];
+  const flags: Record<string, string> = {};
+  const single = command === 'check' ? ['--stand-in', '--log-subsystem'] : ['--commit-setting'];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    const value = args[i + 1];
+    if (arg === '--setting' || single.includes(arg)) {
+      if (value === undefined || value.startsWith('-')) return false;
+      i++;
+      if (arg === '--setting') {
+        if (!/^[A-Za-z_][A-Za-z0-9_]*=/.test(value)) return false;
+        settings.push(value);
+      } else {
+        if (arg in flags) return false;
+        flags[arg] = value;
+      }
+    } else if (arg.startsWith('-')) return false;
+    else words.push(arg);
+  }
+  if (words.length > 1) return false;
+  if (flags['--commit-setting'] !== undefined && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(flags['--commit-setting'])) return false;
+  const code =
+    command === 'check'
+      ? await (await import('../swift/apple-tv/check.ts')).checkAppleTv({ folder: process.cwd(), only: words[0] ?? 'all', standIn: flags['--stand-in'], logSubsystem: flags['--log-subsystem'], settings })
+      : await (await import('../swift/apple-tv/install.ts')).installAppleTv({ folder: process.cwd(), name: words[0], commitSetting: flags['--commit-setting'], settings });
+  if (code !== 0) process.exit(code);
+  return true;
+}
+
 async function iphone([command, target, udid, ...extra]: string[]): Promise<boolean> {
   if (command !== 'run' || (target !== 'sim' && target !== 'phone') || udid?.startsWith('-') || extra.length) return false
   const code = await (await import('../tauri/iphone-run/index.ts')).runIphone({ target, udid, cwd: process.cwd() })
@@ -533,6 +583,7 @@ async function main(args: string[]) {
   if (answerHelpOrVersion(args, { usage: USAGE, version: () => versionLine(packageJson, join(import.meta.dir, '..')) })) return
   const [part, ...rest] = args
   if (part === 'android' && (await android(rest))) return
+  if (part === 'apple-tv' && (await appleTv(rest))) return
   if (part === 'extension' && (await extension(rest))) return
   if (part === 'google' && (await (await import('../server/google/demo-command.ts')).google(rest))) return
   if (part === 'icons' && (await icons(rest))) return

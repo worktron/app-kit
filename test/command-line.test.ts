@@ -345,6 +345,29 @@ test('a program in a stopped group that ignores the polite signal is forced to s
   expect(Bun.spawnSync(['pgrep', '-f', marker]).stdout.toString()).toBe('');
 }, 15_000);
 
+test('a program run until told stops with everything it started when its stop is aborted, and says when it had to be forced', async () => {
+  const marker = `stop-signal-${process.pid}-${Date.now()}`;
+  const stop = new AbortController();
+  const running = runCommand(['sh', '-c', `(while :; do sleep 1; : ${marker}; done) & echo ready; sleep 600`], {
+    stop: stop.signal,
+    // A moment after it says so, so the polite signal never lands while the shell is still starting its sleep.
+    output: (chunk) => void (chunk.includes('ready') && setTimeout(() => stop.abort(), 200)),
+  });
+  const stopped = await running;
+  expect(stopped).toMatchObject({ code: -1, timedOut: false, out: 'ready\n' });
+  expect(stopped.forced).toBeUndefined();
+  expect(Bun.spawnSync(['pgrep', '-f', marker]).stdout.toString()).toBe('');
+
+  // Stopped after it says it ignores the polite signal, so the signal never comes before its trap is set.
+  const stubborn = new AbortController();
+  const forced = await runCommand(['sh', '-c', `trap '' TERM; echo ignoring; while :; do sleep 1; : ${marker}-stubborn; done`], {
+    stop: stubborn.signal,
+    output: (chunk) => void (chunk.includes('ignoring') && setTimeout(() => stubborn.abort(), 200)),
+  });
+  expect(forced).toMatchObject({ timedOut: false, forced: true });
+  expect(Bun.spawnSync(['pgrep', '-f', `${marker}-stubborn`]).stdout.toString()).toBe('');
+}, 15_000);
+
 test('a time limit can be replaced as the output comes', async () => {
   const result = await runCommand(['sh', '-c', 'echo building; sleep 0.5; echo uploading; sleep 600'], {
     timeoutMs: 600_000,

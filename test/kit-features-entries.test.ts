@@ -581,3 +581,19 @@ test("a Mac shell's files carry its updater, identity and release line, and an i
   expect(await verdict(IPHONE, { ...two, ...root({ testflight: 'mobile' }) })).toEqual({ lacks: 'tv/: "app-kit": { "testflight": "tv" } in the root package.json, which has the watcher upload it after each landing' })
   expect(await verdict(IPHONE, { 'ios/project.yml': host })).toBe('not asked')
 })
+
+test("an Apple TV app running its own check or install script is told where; one calling the kit's apple-tv commands has it", async () => {
+  const APPLE_TV = "an Apple TV app checked and installed by the kit's apple-tv commands";
+  const project = 'name: Couch\ntargets:\n  Sofa:\n    type: application\n    platform: tvOS\n';
+  // Lifeform's check and metamax's install, in their shapes.
+  const check = 'DEVICE="$(xcrun simctl create "$DEVICE_NAME" com.apple.CoreSimulator.SimDeviceType.Apple-TV-4K-3rd-generation-1080p "$RUNTIME")"\n';
+  const install = 'xcrun devicectl device install app --device "$DEVICE" "$APP"\n';
+  expect(await verdict(APPLE_TV, { 'tvos/project.yml': project, 'tvos/check/run.sh': check })).toEqual({ lacks: 'its own in tvos/check/run.sh' });
+  // Moved onto the kit's check but keeping its own install.
+  expect(await verdict(APPLE_TV, { 'tv/project.yml': project, 'tv/package.json': '{"scripts":{"check":"app-kit apple-tv check"}}', 'tv/check/install.sh': install })).toEqual({ lacks: 'its own in tv/check/install.sh' });
+  expect(await verdict(APPLE_TV, { 'tv/project.yml': project, 'tv/package.json': '{"scripts":{"check":"app-kit apple-tv check --stand-in check/stand-in.ts","install":"app-kit apple-tv install"}}' })).toBe('has');
+  expect(await verdict(APPLE_TV, { 'tv/project.yml': project })).toBe('lacks');
+  // An iPhone app's project, or the kit's copy in an app's packages, is not an Apple TV app's script.
+  expect(await verdict(APPLE_TV, { 'ios/project.yml': project.replace('tvOS', 'iOS') })).toBe('not asked');
+  expect(await verdict(APPLE_TV, { 'tv/project.yml': project, 'tv/package.json': '{"scripts":{"check":"app-kit apple-tv check"}}', 'tv/node_modules/app-kit/swift/apple-tv/install.ts': install })).toBe('has');
+});

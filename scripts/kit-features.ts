@@ -721,6 +721,25 @@ const FLOW_SCROLLING: Feature = {
   present: async (app) => has(ships(app, importing('app-kit/web/flow-scrolling')) && ships(app, '<FlowScrollSwitch([^[:alnum:]_]|$)')),
 }
 
+// An Apple TV app (an XcodeGen project.yml for tvOS) that still checks or installs itself with a script of its own: one
+// that makes an Apple TV Simulator, or installs on the TV with devicectl, where `app-kit apple-tv check` and `apple-tv
+// install` do both, so a fix to one reaches every app. Named with where its copy is, for the app's thread to replace.
+const TV_PROJECT = 'platform:[[:space:]]*tvOS'
+const OWN_TV_SCRIPT = 'SimDeviceType\\.Apple-TV|devicectl device install'
+const SCRIPTS = [':(glob)**/*.sh', ':(glob)**/*.ts', ':(exclude,glob)**/node_modules/**', ':(exclude,glob)**/.*/**']
+const ownTvScripts = (app: Landed) => app.grep(OWN_TV_SCRIPT, SCRIPTS)
+const APPLE_TV: Feature = {
+  feature: "an Apple TV app checked and installed by the kit's apple-tv commands",
+  readme: 'Checking and installing an Apple TV app',
+  names: ['apple-tv', 'checkAppleTv', 'installAppleTv'],
+  appliesTo: (app) => app.grep(TV_PROJECT, [':(glob)**/project.yml', ':(exclude,glob)**/node_modules/**']).length > 0,
+  present: async (app) => {
+    const own = ownTvScripts(app)
+    if (own.length) return { lacks: where(own) }
+    return has(app.grep('apple-tv check', [':(exclude,glob)**/node_modules/**']).length > 0)
+  },
+}
+
 export const FEATURES: Feature[] = [
   ONE_TAP,
   HOSTED_SIGN_IN,
@@ -752,6 +771,7 @@ export const FEATURES: Feature[] = [
   AGE,
   GATE_LINE,
   FLOW_SCROLLING,
+  APPLE_TV,
 ]
 
 /**

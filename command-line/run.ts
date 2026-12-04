@@ -25,13 +25,27 @@ export type RunOptions = {
    * limit starts then.
    */
   output?: (chunk: string, stream: 'stdout' | 'stderr') => number | void;
+  /**
+   * Stops a program that runs until it is told to, such as a server or a log stream, when aborted: its process group
+   * gets the polite signal, then the forced one after the grace period, as at a time limit, and the promise resolves once
+   * the program has ended. A program started with a signal already aborted is stopped at once.
+   */
+  stop?: AbortSignal;
 };
 
 /**
  * How a program ended: its exit code (-1 when stopped), the end of its output and errors together as they came (`out`),
  * and the end of each apart, for a caller that parses the output and must not read a warning as part of it.
  */
-export type RunResult = { code: number; out: string; stdout: string; stderr: string; timedOut: boolean };
+export type RunResult = {
+  code: number;
+  out: string;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+  /** Present when the program was stopped (its time limit or `stop`) and was still running at the forced signal. */
+  forced?: true;
+};
 
 export type Run = (command: string[], options?: RunOptions) => Promise<RunResult>;
 
@@ -59,6 +73,8 @@ export const runCommand: Run = ([program = '', ...args], options = {}) =>
   new Promise((resolve) => {
     const kept = { out: '', stdout: '', stderr: '' };
     let timedOut = false;
+    let stopping = false;
+    let forced = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let grace: ReturnType<typeof setTimeout> | undefined;
     // Bun hands a child's standard input over as a socket, and some programs read input only from a pipe: 1Password's
@@ -76,8 +92,10 @@ export const runCommand: Run = ([program = '', ...args], options = {}) =>
     });
     if (inputFile !== undefined) closeSync(inputFile);
     running.add(child);
-    const stopGroup = () => {
-      timedOut = true;
+    const stopGroup = (why: 'time limit' | 'stop') => {
+      if (stopping) return;
+      stopping = true;
+      if (why === 'time limit') timedOut = true;
       const signal = (name: NodeJS.Signals) => {
         try {
           if (child.pid) process.kill(-child.pid, name);
@@ -86,26 +104,33 @@ export const runCommand: Run = ([program = '', ...args], options = {}) =>
         }
       };
       signal('SIGTERM');
-      grace = setTimeout(() => signal('SIGKILL'), GRACE_MS);
+      grace = setTimeout(() => {
+        forced = true;
+        signal('SIGKILL');
+      }, GRACE_MS);
     };
+    const onStop = () => stopGroup('stop');
     const limit = (ms: number | undefined) => {
       if (timer) clearTimeout(timer);
-      timer = ms === undefined ? undefined : setTimeout(stopGroup, ms);
+      timer = ms === undefined ? undefined : setTimeout(() => stopGroup('time limit'), ms);
     };
     limit(options.timeoutMs);
     const take = (stream: 'stdout' | 'stderr') => (chunk: string) => {
       kept.out = (kept.out + chunk).slice(-KEPT_OUTPUT);
       kept[stream] = (kept[stream] + chunk).slice(-KEPT_OUTPUT);
       const next = options.output?.(chunk, stream);
-      if (typeof next === 'number' && !timedOut) limit(next);
+      if (typeof next === 'number' && !stopping) limit(next);
     };
     // Decoded as a stream, so a character whose bytes two reads split comes through whole.
     child.stdout?.setEncoding('utf8').on('data', take('stdout'));
     child.stderr?.setEncoding('utf8').on('data', take('stderr'));
     if (options.input !== undefined) child.stdin?.end(options.input);
+    if (options.stop?.aborted) onStop();
+    else options.stop?.addEventListener('abort', onStop, { once: true });
     child.on('error', (error) => {
       running.delete(child);
       limit(undefined);
+      options.stop?.removeEventListener('abort', onStop);
       resolve({ code: 127, out: `${kept.out}${error.message}`, stdout: kept.stdout, stderr: `${kept.stderr}${error.message}`, timedOut });
     });
     // When the program ends, anything it left running in its group goes with it, so nothing outlives a step, and
@@ -114,7 +139,7 @@ export const runCommand: Run = ([program = '', ...args], options = {}) =>
     // the upload, is still putting things back.
     child.on('exit', () => {
       running.delete(child);
-      if (timedOut) return;
+      if (stopping) return;
       try {
         if (child.pid) process.kill(-child.pid, 'SIGKILL');
       } catch {
@@ -123,6 +148,7 @@ export const runCommand: Run = ([program = '', ...args], options = {}) =>
     });
     child.on('close', (code) => {
       limit(undefined);
+      options.stop?.removeEventListener('abort', onStop);
       // The forced signal stays due while anything in the stopped group is left, so a program that ignores the polite
       // one does not outlive the step; with the group gone, nothing waits for it.
       let left = false;
@@ -132,6 +158,6 @@ export const runCommand: Run = ([program = '', ...args], options = {}) =>
         // the group is gone
       }
       if (grace && !left) clearTimeout(grace);
-      resolve({ code: timedOut ? -1 : (code ?? -1), ...kept, timedOut });
+      resolve({ code: timedOut ? -1 : (code ?? -1), ...kept, timedOut, ...(forced ? { forced: true as const } : {}) });
     });
   });

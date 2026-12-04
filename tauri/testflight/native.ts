@@ -2,7 +2,8 @@
  * What `app-kit testflight upload` and `app-kit testflight watch` read from a native Xcode app, one whose folder holds an
  * XcodeGen `project.yml` and no Tauri project, such as an Apple TV app: its app target, platform and bundle id, its test
  * targets' folders, which the watcher leaves out of the app's files, the App Store icon's opacity, and the keychain the
- * build signs from.
+ * build signs from. `app-kit apple-tv check` and `apple-tv install` (swift/apple-tv) read the same project, with its
+ * test targets' names and the built app's name.
  *
  * - The app is the one target of type `application`; an app extension, or a platform other than tvOS and iOS, is
  *   refused, since only the app is signed. The bundle id is the target's PRODUCT_BUNDLE_IDENTIFIER, else XcodeGen's
@@ -58,6 +59,12 @@ export type NativeProject = {
   iconName: string;
   /** The folders, from the folder, of the test targets' sources, which are not part of the app. */
   testFolders: string[];
+  /** The names of the targets of type `bundle.unit-test`. */
+  unitTestTargets: string[];
+  /** The names of the targets of type `bundle.ui-testing`, the screen tests. */
+  screenTestTargets: string[];
+  /** The built app's name, without .app: the app target's PRODUCT_NAME, else the target's name, as Xcode makes it. */
+  productName: string;
 };
 
 /** Whether `folder` holds a native Xcode app the TestFlight upload builds: a project.yml and no Tauri project. */
@@ -134,8 +141,14 @@ export function nativeProject(folder: string): NativeProject | { error: string }
     infoPlist: typeof spec_.info?.path === 'string' ? spec_.info.path : null,
     iconName: setting(spec_.settings, 'ASSETCATALOG_COMPILER_APPICON_NAME') ?? (platform.name === 'tvOS' ? 'App Icon & Top Shelf Image' : 'AppIcon'),
     testFolders: [...new Set(testFolders)].sort(),
+    unitTestTargets: targets.filter(([, t]) => t.type === 'bundle.unit-test').map(([name]) => name),
+    screenTestTargets: targets.filter(([, t]) => t.type === 'bundle.ui-testing').map(([name]) => name),
+    productName: plain(setting(spec_.settings, 'PRODUCT_NAME')) ?? target,
   };
 }
+
+/** A setting's value when it names no other setting, as `$(TARGET_NAME)` does, or null. */
+const plain = (value: string | null) => (value && !value.includes('$') ? value : null);
 
 /** The value XcodeGen's info.properties must give CFBundleVersion so the build number reaches the app. */
 export const BUILD_NUMBER_SETTING = '$(CURRENT_PROJECT_VERSION)';

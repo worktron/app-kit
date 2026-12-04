@@ -164,6 +164,9 @@ describe('project.yml', () => {
       infoPlist: `${TV_TARGET}/Info.plist`,
       iconName: 'App Icon & Top Shelf Image',
       testFolders: [`${TV_TARGET}Tests`, `${TV_TARGET}UITests`],
+      unitTestTargets: [`${TV_TARGET}Tests`],
+      screenTestTargets: [`${TV_TARGET}UITests`],
+      productName: TV_TARGET,
     });
     expect(isNativeFolder(app)).toBe(true);
     // A Tauri project beside it is the Tauri path's.
@@ -181,6 +184,8 @@ describe('project.yml', () => {
     expect(read(base)).toMatchObject({ bundleId: 'com.example.Sofa', infoPlist: null, testFolders: [] });
     expect(read(`${base}    settings:\n      base:\n        PRODUCT_BUNDLE_IDENTIFIER: a.b\n      configs:\n        Release:\n          PRODUCT_BUNDLE_IDENTIFIER: a.c\n`)).toMatchObject({ bundleId: 'a.c' });
     expect(read(`${base}    settings:\n      PRODUCT_BUNDLE_IDENTIFIER: a.d\n`)).toMatchObject({ bundleId: 'a.d' });
+    expect(read(`${base}    settings:\n      PRODUCT_NAME: Settee\n`)).toMatchObject({ productName: 'Settee' });
+    expect(read(`${base}    settings:\n      PRODUCT_NAME: $(TARGET_NAME)\n`)).toMatchObject({ productName: 'Sofa' });
   });
 
   test("a test target's folder that the app's sources share, hold or sit in stays the app's", () => {
