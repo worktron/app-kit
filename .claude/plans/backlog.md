@@ -1526,3 +1526,16 @@ Seen in matter (app-kit v0.95.0, macOS 27.2) on 2026-12-04. The Mac app's sessio
 Clerk's documentation (https://clerk.com/docs/guides/secure/session-options): the maximum lifetime is set per instance, defaults to 7 days, and a change reaches only sessions created after it; lowering it later does not shorten sessions already made, so undoing it means revoking them.
 
 Done when: the README's renewal section and its setup steps (and the setup skill's Clerk step, where it sets a production instance up) say that a sign-in lasts only as long as the instance's maximum session lifetime, name the setting and the trade-off of raising it, and the line in practices' rules/web-apps.md that says the renewal keeps a sign-in past a week says the same; or the kit's setup command checks and reports the lifetime of an app's production instance. Each app then picks its own limit with its owner; matter's is being decided in its desktop-sign-in thread.
+
+## web-drive-press-pdf · `app-kit web drive` presses keys, reads a PDF the page opens, and screenshots a pane that scrolls
+Written by: matter/attorney-simulation
+
+Goal: a persona walk-through driven by `app-kit web drive` (v0.95.0) can do what a person at the screen does. Matter's attorney simulation (2026-12-04, three personas, about 90 runs) hit five limits, each of which left a finding unconfirmed or cost runs:
+
+1. **No key press.** A search box that runs on Return cannot be submitted, so three personas reported "search does nothing" and none of it could be judged. A `press` step (a key, optionally a target) is needed, as `signInByCode` already presses Enter in tests.
+2. **A PDF draws blank.** Headless Chromium has no PDF viewer: a document opened in a frame drew white, and going to the file's address stopped with "Download is starting". A `read` of a PDF (its text, and an image of its first page) would let a persona check a figure against its statement.
+3. **`read` saves the window, not the whole page.** The README says `read` saves "the whole page", but an app that scrolls inside its own pane (most app layouts) gets only the visible 1280 by 900; everything below came from the tree alone. Either a screenshot of the scrolled pane, or the README saying what it saves.
+4. **A click on text that is not there waits 30 seconds** and ends the run, which cost one persona 2 of 12 runs. It could fail at once with the closest matches.
+5. **The printed tree repeats.** Hover text repeated up to six times per element, and a graph screen printed hundreds of "Edge from 690:shared to 708:shared" lines. Collapsing repeats would keep the tree readable.
+
+Done when: a steps file with `press` submits a search box in a test; a `read` after opening a PDF prints its text; `read` on a page whose content scrolls in a pane saves what the pane holds, or the README says it saves the window; a click on missing text fails within a few seconds naming the nearest matches; and a repeated label prints once with its count.
