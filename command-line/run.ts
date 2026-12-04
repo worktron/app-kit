@@ -150,14 +150,31 @@ export const runCommand: Run = ([program = '', ...args], options = {}) =>
       limit(undefined);
       options.stop?.removeEventListener('abort', onStop);
       // The forced signal stays due while anything in the stopped group is left, so a program that ignores the polite
-      // one does not outlive the step; with the group gone, nothing waits for it.
-      let left = false;
-      try {
-        if (child.pid) left = process.kill(-child.pid, 0);
-      } catch {
-        // the group is gone
+      // one does not outlive the step; with the group gone, nothing waits for it. A stopped program's output can close
+      // while something it started is still in its group, having let go of the output, so a stopped run ends only once
+      // its group has: whoever awaits it can then trust that nothing it started is running.
+      const groupLeft = () => {
+        try {
+          return child.pid ? process.kill(-child.pid, 0) : false;
+        } catch {
+          return false;
+        }
+      };
+      const finish = () => resolve({ code: timedOut ? -1 : (code ?? -1), ...kept, timedOut, ...(forced ? { forced: true as const } : {}) });
+      if (!groupLeft()) {
+        if (grace) clearTimeout(grace);
+        finish();
+        return;
       }
-      if (grace && !left) clearTimeout(grace);
-      resolve({ code: timedOut ? -1 : (code ?? -1), ...kept, timedOut, ...(forced ? { forced: true as const } : {}) });
+      if (!stopping) {
+        finish();
+        return;
+      }
+      const gone = setInterval(() => {
+        if (groupLeft()) return;
+        clearInterval(gone);
+        if (grace) clearTimeout(grace);
+        finish();
+      }, 50);
     });
   });

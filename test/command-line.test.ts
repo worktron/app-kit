@@ -368,6 +368,19 @@ test('a program run until told stops with everything it started when its stop is
   expect(Bun.spawnSync(['pgrep', '-f', `${marker}-stubborn`]).stdout.toString()).toBe('');
 }, 15_000);
 
+test('a stopped program whose output closes while something it started is still running ends only once that has', async () => {
+  const marker = `stop-left-${process.pid}-${Date.now()}`;
+  const stop = new AbortController();
+  // The launcher ends on the polite signal; what it started ignores it and has let go of the output, so the output
+  // closes while that is still running, and only the forced signal ends it.
+  const stopped = await runCommand(['sh', '-c', `(trap '' TERM; echo ready; exec >/dev/null 2>&1; while :; do sleep 1; : ${marker}; done) & sleep 600`], {
+    stop: stop.signal,
+    output: (chunk) => void (chunk.includes('ready') && setTimeout(() => stop.abort(), 200)),
+  });
+  expect(stopped).toMatchObject({ code: -1, timedOut: false, forced: true });
+  expect(Bun.spawnSync(['pgrep', '-f', marker]).stdout.toString()).toBe('');
+}, 15_000);
+
 test('a time limit can be replaced as the output comes', async () => {
   const result = await runCommand(['sh', '-c', 'echo building; sleep 0.5; echo uploading; sleep 600'], {
     timeoutMs: 600_000,

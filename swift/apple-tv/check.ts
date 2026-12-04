@@ -199,7 +199,9 @@ export async function checkAppleTv(options: AppleTvCheckOptions): Promise<0 | 1>
   return standInForced || simulatorLeft ? 1 : result;
 
   async function steps(): Promise<0 | 1> {
-    // Folders and Simulators of runs that have ended go first, and only this app's Simulators.
+    // Folders and Simulators of runs that have ended go first. A Simulator is found by its name, "<project name> check
+    // <pid>", and deleted only when that process has ended, so a run that is going is never touched; an app elsewhere
+    // whose project has the same name has its ended runs' Simulators deleted too, which are of no use to anyone.
     if (existsSync(runs)) {
       for (const entry of readdirSync(runs)) {
         const owner = Number(entry);
