@@ -46,6 +46,8 @@ const EVERY_KIND = [
   "import { ReactFlow } from '@xyflow/react';",
   "import { FlowScrollSwitch, useFlowScrolling } from 'app-kit/web/flow-scrolling';",
   '<FlowScrollSwitch scrolling={scrolling} />',
+  'xcrun simctl create "TV check" com.apple.CoreSimulator.SimDeviceType.Apple-TV-4K-3rd-generation-1080p "$RUNTIME"',
+  'const scripts = { check: "app-kit apple-tv check", install: "app-kit apple-tv install" };',
 ].join('\n');
 
 const RUST = 'let menu = AppMenu::new(app)?;\nlet url = WebviewUrl::External(site);\napp.settings_window()?;\n';
@@ -63,6 +65,8 @@ const FILES: Record<string, { mode: string; text: string | Buffer } | { submodul
   'src-tauri/src/lib.rs': { mode: '100644', text: RUST },
   'src-tauri/tauri.conf.json': { mode: '100644', text: JSON.stringify({ identifier: 'com.example.app', build: { frontendDist: '../node_modules/app-kit/tauri/window/start' } }) },
   'src-tauri/gen/apple/project.yml': { mode: '100644', text: 'name: app\n' },
+  // An Apple TV app's XcodeGen project, which the Apple TV entry applies to.
+  'tv/project.yml': { mode: '100644', text: 'name: AppTV\ntargets:\n  AppTV:\n    type: application\n    platform: tvOS\n' },
   'src-tauri/gen/apple/app_iOS/app_iOS.entitlements': {
     mode: '100644',
     text: '<plist><dict><key>com.apple.developer.associated-domains</key><array><string>webcredentials:app.example.com</string></array></dict></plist>\n',
