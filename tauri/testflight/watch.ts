@@ -30,7 +30,7 @@
  *   <app>/record.json      the main commit last judged, the last failure (commit, step, time), and when to judge an
  *                          unmoved main again because the newest build nears its expiry
  */
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { AppStoreConnect, type AppStoreConnectOptions, type AppStorePlatform } from './app-store-connect.ts';
 import { lastLine, readKey } from './key.ts';
@@ -261,8 +261,8 @@ async function watchApp(url: string, state: string, options: WatchOptions): Prom
   const cleaned = await checkOutMain(git, head, address.folder);
   if (!cleaned.ok) return failed('checkout', `failed: checking out ${at}: ${lastLine(cleaned.out)}; ${retry}`);
   if (!existsSync(appFolder)) return failed('checkout', `held: ${at} has no folder ${address.folder}; held until main moves`, true);
-  // A shared folder main lacks, misspelt or renamed, would quietly count for nothing.
-  const missingShared = (address.shared ?? []).filter((sharedFolder) => !existsSync(join(checkout, sharedFolder)));
+  // A shared folder main lacks, misspelt or renamed, or a file of that name, would quietly count for nothing.
+  const missingShared = (address.shared ?? []).filter((sharedFolder) => !statSync(join(checkout, sharedFolder), { throwIfNoEntry: false })?.isDirectory());
   if (missingShared.length) return failed('checkout', `held: ${at} has no shared folder ${missingShared.join(', ')}; held until main moves`, true);
 
   const installed = await run(['bun', 'install', '--frozen-lockfile'], { cwd: appFolder, env: childEnv, timeoutMs: limits.install });

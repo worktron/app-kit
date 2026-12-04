@@ -11,6 +11,7 @@
 import { posix } from 'node:path';
 import { releasesRepository } from '../mac-release/app.ts';
 import { setting } from '../testflight/native.ts';
+import { appAddress, declaredEntries } from '../watch-main.ts';
 
 /** An app's files: every path it holds, from the repository's root, and one file's text, or '' when it is not there. */
 export type AppFiles = { tracked: string[]; show: (path: string) => string };
@@ -49,16 +50,13 @@ export function appKitSettings(files: AppFiles): Record<string, unknown> {
 }
 
 /**
- * The folders the root package.json declares under `"testflight"`: each item's folder without its `=<name>` and
- * `+<shared folder>`s, or an item written out's `"folder"`.
+ * The folders of the apps the root package.json declares under `"testflight"`, read as the TestFlight watcher reads
+ * them, so an item the watcher refuses (a misspelt key, a folder outside the repository) is never called set up.
  */
 export function testflightFolders(files: AppFiles): string[] {
-  const declared = appKitSettings(files)[TESTFLIGHT_KEY];
-  const items = Array.isArray(declared) ? declared : declared === undefined ? [] : [declared];
-  return items.flatMap((item) => {
-    if (typeof item === 'string') return [plainFolder(item.split(/[=+]/)[0]!)];
-    const folder = object(item).folder;
-    return typeof folder === 'string' ? [plainFolder(folder)] : [];
+  return declaredEntries(files.show('package.json'), TESTFLIGHT_KEY, 'app').flatMap((entry) => {
+    const address = appAddress(entry);
+    return typeof address === 'string' ? [] : [address.folder];
   });
 }
 

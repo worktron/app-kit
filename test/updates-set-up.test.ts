@@ -3,7 +3,7 @@
 // changes nothing and makes nothing, that a check changes nothing, and that what an app already has (a releases address,
 // a key, a declaration) is never replaced.
 import { afterEach, beforeEach, expect, setDefaultTimeout, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import type { RunResult } from '../command-line/run.ts';
@@ -256,6 +256,12 @@ test('apps declared written out, with shared folders, are already there, and set
   await setUp();
   expect(json('package.json')['app-kit']).toEqual({ testflight });
   expect(printed.filter((line) => line.startsWith('[updates] already there:') && line.includes('"testflight"'))).toHaveLength(2);
+
+  // An item the watcher refuses, here a misspelt "shared", is not called set up, though its folder is written.
+  const misspelt = [{ folder: 'mobile', shard: ['Shared'] }, testflight[1]];
+  writeFileSync(join(app, 'package.json'), `${JSON.stringify({ ...declared, 'app-kit': { testflight: misspelt } }, null, 2)}\n`);
+  await setUp({ check: true });
+  expect(printed.some((line) => line.startsWith('[updates] missing:') && line.includes('"testflight"') && line.includes('"mobile"'))).toBe(true);
 });
 
 test('an app with no tester group that reaches every build waits on a person', async () => {

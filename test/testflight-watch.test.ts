@@ -633,6 +633,12 @@ test("two apps built from the repository's shared folders both go up for a chang
   const misspelt = await pass(runner(), {}, [`file://${quests}#ipad+QuestKit+Season`]);
   expect(logLines().at(-1)).toBe(`${ipad(clock)} held: build 4 (${git(quests, 'rev-parse', '--short=7', 'HEAD')}) has no shared folder Season; held until main moves`);
   expect(misspelt.named('bun install')).toEqual([]);
+  // A file of the shared folder's name is no folder to count files under, and holds the app the same way.
+  clock += 5 * MINUTE;
+  commit(quests, { 'ipad/Quests/App.swift': 'import SwiftUI // again\n' });
+  const filed = await pass(runner(), {}, [`file://${quests}#ipad+QuestKit+Art/kit.json`]);
+  expect(logLines().at(-1)).toBe(`${ipad(clock)} held: build 5 (${git(quests, 'rev-parse', '--short=7', 'HEAD')}) has no shared folder Art/kit.json; held until main moves`);
+  expect(filed.named('bun install')).toEqual([]);
 });
 
 test('two entries under one name are refused, and an entry refused for how it is written claims no name', async () => {
