@@ -186,6 +186,10 @@ async function watchApp(url: string, state: string, options: WatchOptions, known
     line(`failed: ${url} gives a name after its folder, which only the TestFlight watcher takes; a repository releases one Mac app`);
     return true;
   }
+  if (typeof named !== 'string' && named.shared) {
+    line(`failed: ${url} names shared folders after +, which only the TestFlight watcher takes`);
+    return true;
+  }
   mkdirSync(folder, { recursive: true });
   const record = readRecord<MainRecord>(recordFile, { judgedHead: null, failure: null });
   const save = (next: MainRecord) => saveRecord(recordFile, next);

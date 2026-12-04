@@ -578,6 +578,63 @@ test('a second folder of one repository is watched under the name its entry give
   expect(tvOnly.named('testflight upload').map((upload) => upload.options.cwd)).toEqual([join(folder(), 'metamax-tv/checkout/tv')]);
 });
 
+test("two apps built from the repository's shared folders both go up for a change in one, and neither for its documentation", async () => {
+  // The quest app's layout: an iPad app and an Apple TV app, each an XcodeGen project of its own, both built from a
+  // Swift package, the quests' story files and the art at the repository's root.
+  await asc.stop();
+  asc = await appStoreConnect({ bundleId: 'app.quests', apps: [{ bundleId: 'app.quests.tv', appId: '1000000002' }] });
+  const project = (name: string, platform: string, bundleId: string) =>
+    `name: ${name}\ntargets:\n  ${name}:\n    type: application\n    platform: ${platform}\n    settings:\n      PRODUCT_BUNDLE_IDENTIFIER: ${bundleId}\n`;
+  const quests = repository(join(place.folder, 'quests'), {
+    'ipad/project.yml': project('Quests', 'iOS', 'app.quests'),
+    'ipad/Quests/App.swift': 'import SwiftUI\n',
+    'ipad/package.json': '{}\n',
+    'ipad/bun.lock': '{}\n',
+    'tv/project.yml': project('QuestsTV', 'tvOS', 'app.quests.tv'),
+    'tv/QuestsTV/App.swift': 'import SwiftUI\n',
+    'tv/package.json': '{}\n',
+    'tv/bun.lock': '{}\n',
+    'QuestKit/Sources/QuestKit/Quest.swift': 'public struct Quest {}\n',
+    'Seasons/s1/season.json': '{}\n',
+    'Art/kit.json': '{}\n',
+    'client/app.ts': 'export {};\n',
+  });
+  const urls = [`file://${quests}#ipad+QuestKit+Seasons+Art`, `file://${quests}#tv=quests-tv+QuestKit+Seasons+Art`];
+  const ipad = (ms: number) => `${new Date(ms).toISOString()} quests:`;
+  const tv = (ms: number) => `${new Date(ms).toISOString()} quests-tv:`;
+  asc.buildsOf('app.quests').push({ number: '1', states: ['VALID'] });
+  asc.buildsOf('app.quests.tv').push({ number: '1', states: ['VALID'], platform: 'TV_OS' });
+
+  // A new quest is only new story files and narration, outside both apps' folders: both go up.
+  const quest = commit(quests, { 'Seasons/s1/q7/quest.json': '{}\n', 'Seasons/s1/q7/narration.m4a': 'audio\n' });
+  const both = await pass(runner(), {}, urls);
+  expect(failures).toBe(0);
+  expect(logLines()).toEqual([
+    `${ipad(START)} uploading build 2 (${quest.slice(0, 7)}): app files changed since build 1 (Seasons/s1/q7/narration.m4a, Seasons/s1/q7/quest.json)`,
+    `${ipad(START)} uploaded build 2 (${quest.slice(0, 7)}), processed`,
+    `${tv(START)} uploading build 2 (${quest.slice(0, 7)}): app files changed since build 1 (Seasons/s1/q7/narration.m4a, Seasons/s1/q7/quest.json)`,
+    `${tv(START)} uploaded build 2 (${quest.slice(0, 7)}), processed`,
+  ]);
+  expect(both.named('testflight upload').map((upload) => upload.options.cwd)).toEqual([join(folder(), 'quests/checkout/ipad'), join(folder(), 'quests-tv/checkout/tv')]);
+
+  // Documentation and tests in the shared folders, and a file outside both apps and their shared folders, are not
+  // the apps: neither goes up.
+  asc.buildsOf('app.quests').push({ number: '2', states: ['VALID'] });
+  asc.buildsOf('app.quests.tv').push({ number: '2', states: ['VALID'], platform: 'TV_OS' });
+  clock += 5 * MINUTE;
+  commit(quests, { 'Seasons/README.md': 'how to add a quest\n', 'QuestKit/docs/x.txt': 'notes\n', 'Art/tests/kit.test.ts': 'test\n', 'client/app.ts': 'export const a = 1;\n' });
+  const neither = await pass(runner(), {}, urls);
+  expect(logLines().slice(4)).toEqual([`${ipad(clock)} skipped: no app files changed since build 2`, `${tv(clock)} skipped: no app files changed since build 2`]);
+  expect(neither.named('testflight upload')).toEqual([]);
+
+  // A shared folder main does not have, misspelt or renamed, holds the app with a line instead of counting for nothing.
+  clock += 5 * MINUTE;
+  commit(quests, { 'ipad/Quests/App.swift': 'import SwiftUI // now\n' });
+  const misspelt = await pass(runner(), {}, [`file://${quests}#ipad+QuestKit+Season`]);
+  expect(logLines().at(-1)).toBe(`${ipad(clock)} held: build 4 (${git(quests, 'rev-parse', '--short=7', 'HEAD')}) has no shared folder Season; held until main moves`);
+  expect(misspelt.named('bun install')).toEqual([]);
+});
+
 test('two entries under one name are refused, and an entry refused for how it is written claims no name', async () => {
   const timescale = repository(join(place.folder, 'timescale'), PAST_THE_BREAK);
   const line = (ms: number) => `${new Date(ms).toISOString()} timescale:`;
@@ -676,6 +733,17 @@ test('a folder that is missing, leaves the repository or holds pattern character
   expect(appAddress('git@github.com:worktron/metamax.git#tv=metamax-tv')).toEqual({ url: 'git@github.com:worktron/metamax.git', folder: 'tv', name: 'metamax-tv' });
   expect(appAddress('git@github.com:worktron/metamax.git#apps/tv/=tv2')).toEqual({ url: 'git@github.com:worktron/metamax.git', folder: 'apps/tv', name: 'tv2' });
   for (const entry of ['x.git#tv=', 'x.git#tv=Metamax', 'x.git#tv=metamax_tv', 'x.git#tv=-tv', 'x.git#tv=a/b', 'x.git#tv=a=b', 'x.git#=tv']) expect(typeof appAddress(entry)).toBe('string');
+  // Folders outside the app's own that it is built from follow a +, from the repository's root, held to the same
+  // plain characters; an app at the root writes its folder as . before them, and a . alone is still no folder.
+  expect(appAddress('x.git#ipad+QuestKit+Seasons/')).toEqual({ url: 'x.git', folder: 'ipad', shared: ['QuestKit', 'Seasons'] });
+  expect(appAddress('x.git#tv=quests-tv+QuestKit')).toEqual({ url: 'x.git', folder: 'tv', name: 'quests-tv', shared: ['QuestKit'] });
+  expect(appAddress('x.git#.+vendor/lib')).toEqual({ url: 'x.git', folder: '', shared: ['vendor/lib'] });
+  for (const entry of ['x.git#.', 'x.git#ipad+', 'x.git#ipad+../x', 'x.git#ipad+a b', 'x.git#ipad+*', 'x.git#ipad+/abs', 'x.git#+x', 'x.git#.=x+y', 'x.git#tv=quests_tv+x']) {
+    expect(typeof appAddress(entry)).toBe('string');
+  }
+  expect(appAddress('x.git#ipad+../x')).toBe('the shared folder "../x" after + is not a folder inside the repository, named in letters, digits, ., _, - and /');
+  expect(entryName('git@github.com:example/quests.git#tv=quests-tv+QuestKit')).toBe('quests-tv');
+  expect(entryName('git@github.com:example/quests.git#ipad+QuestKit')).toBe('quests');
 
   // The other apps' passes go on.
   const argon = repository(join(place.folder, 'argon-watcher'), PAST_THE_BREAK);
@@ -824,6 +892,21 @@ describe('what counts as the iPhone app', () => {
     }
   });
 
+  test("a file in a shared folder is the app's unless it is documentation, a plan or a test, whatever the app's kind", () => {
+    const shared = ['QuestKit', 'Seasons'];
+    for (const kind of ['packs-its-pages', 'loads-a-website'] as const) {
+      for (const path of ['QuestKit/Sources/QuestKit/Quest.swift', 'QuestKit/Package.swift', 'Seasons/s1/q7/quest.json', 'Seasons/s1/q7/narration.m4a']) {
+        expect(countsAsApp(path, kind, 'ipad', [], shared)).toBe(true);
+      }
+      for (const path of ['Seasons/README.md', 'QuestKit/docs/a.txt', 'QuestKit/tests/a.swift', 'Seasons/x.test.json', 'Art/kit.json', 'QuestKitten/a.swift', 'client/app.ts']) {
+        expect(countsAsApp(path, kind, 'ipad', [], shared)).toBe(false);
+      }
+    }
+    // The app's own test targets are its own folder's, never a shared folder's of the same name.
+    expect(countsAsApp('ipad/QuestKit/a.swift', 'packs-its-pages', 'ipad', ['QuestKit'], shared)).toBe(false);
+    expect(countsAsApp('QuestKit/a.swift', 'packs-its-pages', 'ipad', ['QuestKit'], shared)).toBe(true);
+  });
+
   test('a website-loading app whose landing changes only the website uploads nothing', () => {
     const head = { commit: 'b'.repeat(40), count: 12 };
     expect(decide({ newest: 10, newestCommit: 'a'.repeat(40), head, changed: ['src/App.tsx'], kind: 'loads-a-website' })).toEqual({
@@ -884,6 +967,23 @@ describe('apps that declare TestFlight in their own repository', () => {
     // The found root is watched once, as given; the second app runs under its own name, and here has no folder yet.
     expect(logLines().filter((line) => line.includes(' urge-surfer: ') && line.includes('uploading'))).toHaveLength(1);
     expect(logLines()).toContain(`${new Date(START).toISOString()} urge-surfer-tv: held: build ${countOf(head())} (${shortOf(head())}) has no folder tv; held until main moves`);
+  });
+
+  test('an app written out with shared folders is watched with them, and a change to them is one line, never a stop', async () => {
+    commit(origin, { 'package.json': declares([{ folder: '.', shared: ['vendor'] }]), 'vendor/lib.ts': 'export {};\n' });
+    await passOverAccount();
+    expect(logLines()[0]).toBe(`${at(START)} watching: main's package.json declares an app for TestFlight from the repository's root, counting shared folders vendor/`);
+    expect(JSON.parse(readFileSync(join(folder(), 'apps.json'), 'utf8')).apps).toEqual([`file://${origin}#.+vendor`]);
+    expect(failures).toBe(0);
+
+    // The same app, kept by its name, with its clone and record: what it watches now, never "no longer watching".
+    clock += 5 * MINUTE;
+    commit(origin, { 'package.json': declares('.') });
+    const before = logLines().length;
+    await passOverAccount();
+    expect(logLines().slice(before).filter((line) => line.includes('watching'))).toEqual([
+      `${at(clock)} now watching the repository's root, counting no shared folders: main's package.json changed how it declares an app for TestFlight`,
+    ]);
   });
 
   test('two entries a list declares under one name are refused with a line, the first still watched', async () => {

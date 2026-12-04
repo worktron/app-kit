@@ -48,11 +48,18 @@ export function appKitSettings(files: AppFiles): Record<string, unknown> {
   return object(parse(files.show('package.json'))?.['app-kit']);
 }
 
-/** The folders the root package.json declares under `"testflight"`, each item's folder without its `=<name>`. */
+/**
+ * The folders the root package.json declares under `"testflight"`: each item's folder without its `=<name>` and
+ * `+<shared folder>`s, or an item written out's `"folder"`.
+ */
 export function testflightFolders(files: AppFiles): string[] {
   const declared = appKitSettings(files)[TESTFLIGHT_KEY];
   const items = Array.isArray(declared) ? declared : declared === undefined ? [] : [declared];
-  return items.flatMap((item) => (typeof item === 'string' ? [plainFolder(item.split('=')[0]!)] : []));
+  return items.flatMap((item) => {
+    if (typeof item === 'string') return [plainFolder(item.split(/[=+]/)[0]!)];
+    const folder = object(item).folder;
+    return typeof folder === 'string' ? [plainFolder(folder)] : [];
+  });
 }
 
 /** Whether a path is the app's own, not a dependency's or a build's. */

@@ -300,6 +300,14 @@ test('an entry that gives a name after its folder, which only the TestFlight wat
   expect(failures).toBe(1);
 });
 
+test('an entry that names shared folders, which only the TestFlight watcher takes, fails with a line before anything is fetched', async () => {
+  commit(origin, { 'src/app.ts': 'export const changed = true;\n' });
+  const stand = await pass({ urls: [`file://${origin}#shell+shared`] });
+  expect(logLines()).toEqual([`${at(START)} failed: file://${origin}#shell+shared names shared folders after +, which only the TestFlight watcher takes`]);
+  expect(stand.named('git')).toEqual([]);
+  expect(failures).toBe(1);
+});
+
 test('gh with no token for the named account fails the app before anything is built', async () => {
   commit(origin, { 'src/app.ts': 'export const changed = true;\n' });
   const stand = await pass({ ghUser: 'another-owner' });
@@ -556,6 +564,19 @@ describe('apps that declare a Mac release in their own repository', () => {
     // A value that is no folder is passed on to be refused with a line, never dropped quietly.
     expect(declaredEntries('{ "app-kit": { "mac-release": true } }', 'mac-release', 'u')).toEqual(['u#true']);
     expect(declaredEntries('{ "app-kit": { "testflight": [".", 7] } }', 'testflight', 'u')).toEqual(['u', 'u#7']);
+    // An item written out, with the folders outside its own that it is built from, is the entry a watcher's list writes.
+    const writtenOut = [
+      { folder: 'ipad/', shared: ['QuestKit', 'Seasons/'] },
+      { folder: 'tv', name: 'quests-tv', shared: ['QuestKit'] },
+      { folder: '.', shared: ['vendor'] },
+      { folder: '.' },
+      { folder: 'mobile' },
+    ];
+    expect(declaredEntries(JSON.stringify({ 'app-kit': { testflight: writtenOut } }), 'testflight', 'u')).toEqual(['u#ipad+QuestKit+Seasons/', 'u#tv=quests-tv+QuestKit', 'u#.+vendor', 'u', 'u#mobile']);
+    // A misspelt key, or a value of the wrong kind, is passed on as written, to be refused with a line.
+    for (const item of [{ folder: 'ipad', shard: ['x'] }, { folder: 'ipad', shared: 'x' }, { folder: 7 }, { name: 'x' }]) {
+      expect(declaredEntries(JSON.stringify({ 'app-kit': { testflight: [item] } }), 'testflight', 'u')).toEqual([`u#${JSON.stringify(item)}`]);
+    }
   });
 });
 

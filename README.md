@@ -2349,6 +2349,17 @@ An app is one of them when its repository's root `package.json` on main declares
 "app-kit": { "testflight": ["mobile", "tv=metamax-tv"] }
 ```
 
+An app built from folders outside its own, as two apps of one repository build from one Swift package and the files they both ship, writes its item out and names those folders, from the repository's root, under `shared`:
+
+```json
+"app-kit": { "testflight": [
+  { "folder": "ipad", "shared": ["QuestKit", "Seasons", "Art"] },
+  { "folder": "tv", "name": "quests-tv", "shared": ["QuestKit", "Seasons", "Art"] }
+] }
+```
+
+A change in a shared folder then counts as the app's, judged as an app that packs its pages is (below): every file but `*.md`, `.claude/`, `docs/`, `*.test.*`, `test/`, `tests/` and `e2e/`, even for an app that loads a website, so a landing that only adds files to `Seasons/` puts both apps up. An app at the root gives `"folder": "."`. A shared folder takes the characters an app's folder takes, and one main does not have, misspelt or renamed, holds the app with a line naming it until main moves (`held: build 41 (1a2b3c4) has no shared folder Season; held until main moves`). A watcher on a kit release from before shared folders refuses an item written out, and so uploads neither app, so an app writes `shared` only once its own package.json installs a release that has them and the watcher's Mac runs one (CHANGES.md names it). A change to an app's shared folders is one line, `now watching ipad/, counting shared folders QuestKit/, Seasons/, Art/`, and the app keeps its clone and record. The Mac release watcher refuses an entry with shared folders, as it refuses a name.
+
 `app-kit updates set-up` writes it. GitHub is asked as the Mac release watcher asks it, once per account per pass; an app found for the first time, or no longer found, is a line, the apps found are kept in `apps.json` beside the log, and when GitHub cannot be asked the apps found last are watched as before and the pass exits 1. A found app is cloned over SSH. Git addresses after the accounts are watched whether or not they declare, and an app both given and found, by its name, is watched once:
 
 ```sh
@@ -2363,13 +2374,15 @@ bun bin/app-kit.ts testflight watch https://github.com/worktron/timescale.git#de
 
 A native Xcode app's folder is named the same way, as Lifeform names its Apple TV app's `tvos/`. Its bundle id is read from `project.yml`, and every file in the folder counts as the app's but its documentation, its `check/` folder and its test targets' source folders, unless the app's own sources share that folder. A kit without the native upload waits with a line (`waiting: main's app-kit cannot upload a native Xcode app`).
 
-The install, the build and the upload then run in that folder, its `src-tauri/target` is kept, its `src-tauri/tauri.conf.json` is the one read, and only files under it count as the app's. GitHub's repository names hold no `#`, and the folder may hold only letters, digits, `.`, `_`, `-` and `/`, since it reaches `git clean` as a pattern; any other entry, or a folder main does not have, is a failed pass for that app with a line naming it.
+The install, the build and the upload then run in that folder, its `src-tauri/target` is kept, its `src-tauri/tauri.conf.json` is the one read, and only files under it, and under its shared folders (above), count as the app's. GitHub's repository names hold no `#`, and the folder may hold only letters, digits, `.`, `_`, `-` and `/`, since it reaches `git clean` as a pattern; any other entry, or a folder main does not have, is a failed pass for that app with a line naming it.
 
 Each app is kept and logged under its repository's name, so a second app of one repository, in another folder, gives its own name after the folder with `=`, as metamax's Apple TV app beside its iPhone app:
 
 ```sh
 bun bin/app-kit.ts testflight watch git@github.com:worktron/metamax.git#mobile git@github.com:worktron/metamax.git#tv=metamax-tv
 ```
+
+On the command line, each shared folder follows a `+` after the folder and any name, as the item written out above becomes: `<git url>#ipad+QuestKit+Seasons+Art`, `<git url>#tv=quests-tv+QuestKit+Seasons+Art`, and `<git url>#.+Shared` for an app at the root.
 
 The named app has a clone and a record of its own under `<name>/`, its lines carry that name, and it is judged against its own App Store Connect record by its own bundle id; the app with no name keeps the repository's name and its folder. A name takes lower-case letters, digits and `-`, starting with a letter or digit, since this Mac's disk takes `Metamax` and `metamax` for one folder. Two entries under one name, such as a second folder with no name, are refused with a line, since both would share one clone and one record and the second would be skipped unseen; an entry refused for how it is written claims no name, so the app beside it still runs. The Mac release watcher takes no name: a repository releases one Mac app. A folder that is one of the root's bun workspaces is not handled: its packages land in the root's `node_modules`.
 

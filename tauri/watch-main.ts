@@ -35,20 +35,44 @@ export function appName(url: string): string {
  * A second app of one repository, in another folder, gives its own name after the folder, `#tv=metamax-tv`, which is
  * the folder its clone and record are kept in and the name its lines carry; every other entry is named by its
  * repository. A name is lower case, since this Mac's disk takes `Metamax` and `metamax` for one folder.
+ *
+ * An app that builds from folders outside its own, as two apps of one repository build from a package and the files
+ * they both ship, names each after a `+`, from the repository's root: `#ipad+QuestKit+Seasons`, and a change in one of
+ * them counts as the app's (countsAsApp). An app at the root writes its folder as `.` before them, `#.+Shared`, and
+ * takes no name, as no root app does; a `#.` alone is still refused. Only the TestFlight watcher takes them.
  */
-export function appAddress(entry: string): { url: string; folder: string; name?: string } | string {
+export function appAddress(entry: string): AppAddress | string {
   const at = entry.lastIndexOf('#');
   if (at < 0) return { url: entry, folder: '' };
-  const after = entry.slice(at + 1);
-  const equals = after.indexOf('=');
-  const written = equals < 0 ? after : after.slice(0, equals);
+  const url = entry.slice(0, at);
+  const [own = '', ...sharedWritten] = entry.slice(at + 1).split('+');
+  const equals = own.indexOf('=');
+  const written = equals < 0 ? own : own.slice(0, equals);
   const folder = written.replace(/\/+$/, '');
-  const plain = /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/.test(folder) && !folder.split('/').some((part) => part === '.' || part === '..');
-  if (!plain) return `the folder "${written}" after # is not a folder inside the repository, named in letters, digits, ., _, - and /`;
-  if (equals < 0) return { url: entry.slice(0, at), folder };
-  const name = after.slice(equals + 1);
-  if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) return `the name "${name}" after = is not a name, which takes lower-case letters, digits and -, starting with a letter or digit`;
-  return { url: entry.slice(0, at), folder, name };
+  const root = folder === '.' && equals < 0 && sharedWritten.length > 0;
+  if (!root && !plainFolder(folder)) return `the folder "${written}" after # is not a folder inside the repository, named in letters, digits, ., _, - and /`;
+  const shared: string[] = [];
+  for (const sharedFolder of sharedWritten) {
+    const trimmed = sharedFolder.replace(/\/+$/, '');
+    if (!plainFolder(trimmed)) return `the shared folder "${sharedFolder}" after + is not a folder inside the repository, named in letters, digits, ., _, - and /`;
+    shared.push(trimmed);
+  }
+  const address: AppAddress = { url, folder: root ? '' : folder };
+  if (equals >= 0) {
+    const name = own.slice(equals + 1);
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) return `the name "${name}" after = is not a name, which takes lower-case letters, digits and -, starting with a letter or digit`;
+    address.name = name;
+  }
+  if (shared.length) address.shared = shared;
+  return address;
+}
+
+/** An entry read by appAddress: `shared` only when it names shared folders. */
+export type AppAddress = { url: string; folder: string; name?: string; shared?: string[] };
+
+/** Whether a folder, from the repository's root, is plain: path characters only, and never `.` or `..`. */
+function plainFolder(folder: string): boolean {
+  return /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/.test(folder) && !folder.split('/').some((part) => part === '.' || part === '..');
 }
 
 /** The name an entry's app is kept and logged under: the one written after its folder, else its repository's. */
@@ -87,14 +111,22 @@ export function appKind(tauriConfig: string): AppKind {
 /**
  * Whether a changed file, named from the repository's root, is part of the app whose Tauri project, or native Xcode
  * project, is in `folder`; `excluded` are folders of it that are not the app, such as a native app's test targets.
+ * A file in one of the app's `shared` folders counts unless it is documentation, a plan or a test, whatever the app's
+ * kind, since the entry names the folder because the app is built from it.
  */
-export function countsAsApp(path: string, kind: AppKind, folder = '', excluded: string[] = []): boolean {
+export function countsAsApp(path: string, kind: AppKind, folder = '', excluded: string[] = [], shared: string[] = []): boolean {
+  if (shared.some((sharedFolder) => path.startsWith(`${sharedFolder}/`) && shipped(path.slice(sharedFolder.length + 1)))) return true;
   if (folder) {
     if (!path.startsWith(`${folder}/`)) return false;
     path = path.slice(folder.length + 1);
   }
   if (kind === 'loads-a-website') return path.startsWith('src-tauri/') || path === 'package.json' || path === 'bun.lock';
   if (excluded.some((excludedFolder) => path.startsWith(`${excludedFolder}/`))) return false;
+  return shipped(path);
+}
+
+/** Whether a file, named from the folder it is judged in, is not documentation, a plan or a test. */
+function shipped(path: string): boolean {
   const parts = path.split('/');
   const name = parts[parts.length - 1];
   if (name.endsWith('.md') || name.includes('.test.')) return false;
@@ -294,8 +326,10 @@ export type DeclaredApp = { entry: string; head: string | null };
  * The entries a root package.json declares for `key` under "app-kit", such as `"app-kit": { "mac-release": "shell" }`:
  * `cloneUrl` alone for the repository's root (`"."`), `cloneUrl#<folder>` otherwise, and one entry per item of a list,
  * which is how a repository with two apps declares them (`"testflight": ["mobile", "tv=metamax-tv"]`, each item as a
- * watcher's list writes what follows the `#`); none when it declares nothing. Nothing is judged here: a watcher's entry
- * rule (appAddress) refuses an entry that is not plain, with a line, and its pass refuses two under one name.
+ * watcher's list writes what follows the `#`); none when it declares nothing. An item may also be written out,
+ * `{ "folder": "ipad", "name": "quests-ipad", "shared": ["QuestKit", "Seasons"] }`, which is the entry
+ * `cloneUrl#ipad=quests-ipad+QuestKit+Seasons`. Nothing is judged here: a watcher's entry rule (appAddress) refuses an
+ * entry that is not plain, with a line, and its pass refuses two under one name.
  */
 export function declaredEntries(packageJson: string, key: string, cloneUrl: string): string[] {
   let declared: unknown;
@@ -306,10 +340,24 @@ export function declaredEntries(packageJson: string, key: string, cloneUrl: stri
   }
   if (declared === undefined || declared === null) return [];
   const entry = (item: unknown) => {
-    const folder = typeof item === 'string' ? item.replace(/\/+$/, '').replace(/\/+=/, '=') : JSON.stringify(item);
+    const folder = typeof item === 'string' ? item.replace(/\/+$/, '').replace(/\/+=/, '=') : (writtenOut(item) ?? JSON.stringify(item));
     return folder === '.' || folder === '' ? cloneUrl : `${cloneUrl}#${folder}`;
   };
   return Array.isArray(declared) ? declared.map(entry) : [entry(declared)];
+}
+
+/**
+ * An item written out as `{ folder, name?, shared? }`, as a watcher's list writes what follows the `#`; null for any
+ * other value, an unknown key included, so a misspelt `shared` is refused with a line instead of dropped.
+ */
+function writtenOut(item: unknown): string | null {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+  const { folder, name, shared, ...rest } = item as Record<string, unknown>;
+  if (Object.keys(rest).length || typeof folder !== 'string') return null;
+  if (name !== undefined && typeof name !== 'string') return null;
+  if (shared !== undefined && !(Array.isArray(shared) && shared.every((each) => typeof each === 'string'))) return null;
+  const own = folder.replace(/\/+$/, '') || '.';
+  return `${own}${name === undefined ? '' : `=${name}`}${((shared as string[] | undefined) ?? []).map((each) => `+${each}`).join('')}`;
 }
 
 /** The address a found app is cloned from: SSH, since fetching over https would go through gh's active account. */
@@ -475,12 +523,21 @@ export async function findDeclaredApps(input: GhAccount & {
   }
   if (last.githubFailingSince) line('github', `${asking} works again (failing since ${last.githubFailingSince})`);
   const entries = found.map((app) => app.entry);
-  for (const entry of entries.filter((entry) => !last.apps.includes(entry))) {
+  const added = entries.filter((entry) => !last.apps.includes(entry));
+  const gone = last.apps.filter((entry) => !entries.includes(entry));
+  // An app whose entry changed under the same name, its folder or shared folders, keeps its clone and record by that
+  // name: one line says what it watches now, never a "no longer watching" for an app still watched.
+  const sameName = (a: string, b: string) => entryName(a).toLowerCase() === entryName(b).toLowerCase();
+  for (const entry of added) {
     const address = appAddress(entry);
     const from = typeof address === 'string' || !address.folder ? "the repository's root" : `${address.folder}/`;
-    line(entryName(entry), `watching: main's package.json declares ${input.what} from ${from}`);
+    const shared = typeof address === 'string' || !address.shared ? [] : address.shared;
+    const counting = shared.length ? `, counting shared folders ${shared.map((folder) => `${folder}/`).join(', ')}` : '';
+    if (gone.some((old) => sameName(old, entry))) {
+      line(entryName(entry), `now watching ${from}${counting || ', counting no shared folders'}: main's package.json changed how it declares ${input.what}`);
+    } else line(entryName(entry), `watching: main's package.json declares ${input.what} from ${from}${counting}`);
   }
-  for (const entry of last.apps.filter((entry) => !entries.includes(entry))) {
+  for (const entry of gone.filter((old) => !added.some((entry) => sameName(old, entry)))) {
     line(entryName(entry), `no longer watching: main's package.json declares no ${input.what.replace(/^an? /, '')}, or the repository is archived or gone`);
   }
   save({ apps: entries, githubFailingSince: null });

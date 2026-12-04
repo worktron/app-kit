@@ -1,18 +1,20 @@
 /*
- * `app-kit testflight watch [--gh-user <login>] [--owner <account>]... [<git url>[#<folder>[=<name>]]]...`: one pass over each iPhone app's main, which a background job runs
+ * `app-kit testflight watch [--gh-user <login>] [--owner <account>]... [<git url>[#<folder>[=<name>][+<shared folder>]...]]...`: one pass over each iPhone app's main, which a background job runs
  * every five minutes. When an app's main has moved and the change touches its iPhone app, or the newest TestFlight build
  * is near the day Apple expires it, it builds main's exact commit in a clone of its own and runs the app's own
  * `bun run app-kit testflight upload --token-only` there, so the app's pinned kit decides how it is built. An app whose
  * Tauri project is in a subfolder of its repository names it after a `#`, and everything runs in that folder. A native
  * Xcode app's folder, one holding an XcodeGen project.yml and no Tauri project (native.ts), is named the same way; its
  * bundle id is read from project.yml, and its files are the folder's but its documentation, a check/ folder and its test
- * targets' folders. A second app of one repository, in another folder, gives its own name after the folder, as
+ * targets' folders. An app built from folders outside its own, from the repository's root, names each after a `+`
+ * (`#ipad+QuestKit+Seasons`), and a change in one counts as the app's but its documentation and tests. A second app of one repository, in another folder, gives its own name after the folder, as
  * `metamax.git#tv=metamax-tv`, and is kept and logged under it; every other app under its repository's name. Every
  * decision is one line in testflight.log, with its reason.
  *
  * Which apps: those named on the command line, and with `--owner`, each app in that account's own repositories whose
  * root package.json on main declares `"app-kit": { "testflight": "<folder>" }` ("." for the root), or a list of them,
- * `["mobile", "tv=metamax-tv"]`, written as the command line writes what follows the `#`; the Mac release watcher's
+ * `["mobile", "tv=metamax-tv"]`, written as the command line writes what follows the `#`, or written out as
+ * `{ "folder": "ipad", "name": "quests-ipad", "shared": ["QuestKit", "Seasons"] }`; the Mac release watcher's
  * one GitHub question per account finds them (watch-main.ts), so an app starts uploading by a change in its own
  * repository and nothing on the Mac is kept by hand. When GitHub cannot be asked, the apps found last are watched.
  *
@@ -91,6 +93,8 @@ export function decide(input: {
   folder?: string;
   /** Folders of the app's folder that are not the app, such as a native app's test targets. */
   excluded?: string[];
+  /** Folders outside the app's own, from the repository's root, that it is built from. */
+  shared?: string[];
   newestExpires?: string | null;
   now?: number;
 }): Decision {
@@ -113,7 +117,7 @@ export function decide(input: {
   if (!newestCommit) {
     return { upload: true, reason: `uploading ${at}: App Store Connect's newest build ${newest} names no commit on main` };
   }
-  const changed = input.changed.filter((path) => countsAsApp(path, kind, input.folder, input.excluded));
+  const changed = input.changed.filter((path) => countsAsApp(path, kind, input.folder, input.excluded, input.shared));
   if (!changed.length) {
     if (expiring) return { upload: true, reason: `uploading ${at}: build ${newest} ${expiring}` };
     return { upload: false, reason: `skipped: no app files changed since build ${newest}` };
@@ -257,6 +261,9 @@ async function watchApp(url: string, state: string, options: WatchOptions): Prom
   const cleaned = await checkOutMain(git, head, address.folder);
   if (!cleaned.ok) return failed('checkout', `failed: checking out ${at}: ${lastLine(cleaned.out)}; ${retry}`);
   if (!existsSync(appFolder)) return failed('checkout', `held: ${at} has no folder ${address.folder}; held until main moves`, true);
+  // A shared folder main lacks, misspelt or renamed, would quietly count for nothing.
+  const missingShared = (address.shared ?? []).filter((sharedFolder) => !existsSync(join(checkout, sharedFolder)));
+  if (missingShared.length) return failed('checkout', `held: ${at} has no shared folder ${missingShared.join(', ')}; held until main moves`, true);
 
   const installed = await run(['bun', 'install', '--frozen-lockfile'], { cwd: appFolder, env: childEnv, timeoutMs: limits.install });
   if (installed.code !== 0) {
@@ -322,7 +329,7 @@ async function watchApp(url: string, state: string, options: WatchOptions): Prom
       ? await commitForNumber(newest, mainLine, async (commit) => Number((await git(['rev-list', '--count', commit])).out))
       : null;
   const changed = newestCommit && newestCommit !== head ? (await git(['diff', '--name-only', '--no-renames', newestCommit, head])).out.split('\n').filter(Boolean) : [];
-  const decision = decide({ newest, newestCommit, head: { commit: head, count }, changed, kind, folder: address.folder, excluded, newestExpires, now: now() });
+  const decision = decide({ newest, newestCommit, head: { commit: head, count }, changed, kind, folder: address.folder, excluded, shared: address.shared, newestExpires, now: now() });
   line(decision.reason);
   if (!decision.upload) return judged();
   startBuildLog(installed.out);

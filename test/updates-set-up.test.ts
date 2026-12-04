@@ -241,6 +241,23 @@ test('a second iPhone or Apple TV app of one repository is declared under a name
   expect(printed.some((line) => line.startsWith('[updates] a person must:') && /icon/i.test(line))).toBe(true);
 });
 
+test('apps declared written out, with shared folders, are already there, and set-up adds no second entry for them', async () => {
+  const { 'src-tauri/src/lib.rs': _menu, ...iphone } = DEMO;
+  const mobile = Object.fromEntries(Object.entries(iphone).filter(([path]) => path !== 'package.json').map(([path, text]) => [`mobile/${path}`, text]));
+  const tv = 'name: Demo TV\ntargets:\n  DemoTV:\n    type: application\n    platform: tvOS\n    settings:\n      base:\n        PRODUCT_BUNDLE_IDENTIFIER: com.example.demo.tv\n';
+  const testflight = [
+    { folder: 'mobile', shared: ['Shared'] },
+    { folder: 'tv', name: 'demo-tv', shared: ['Shared'] },
+  ];
+  const declared = { ...JSON.parse(DEMO['package.json']), 'app-kit': { testflight } };
+  makeApp({ 'package.json': `${JSON.stringify(declared, null, 2)}\n`, ...mobile, 'mobile/src-tauri/src/lib.rs': 'pub fn run() {}\n', 'tv/project.yml': tv, 'Shared/a.txt': 'shared\n' });
+  await asc.stop();
+  asc = await appStoreConnect({ bundleId: 'com.example.demo', apps: [{ bundleId: 'com.example.demo.tv', appId: '1000000002' }] });
+  await setUp();
+  expect(json('package.json')['app-kit']).toEqual({ testflight });
+  expect(printed.filter((line) => line.startsWith('[updates] already there:') && line.includes('"testflight"'))).toHaveLength(2);
+});
+
 test('an app with no tester group that reaches every build waits on a person', async () => {
   const { 'src-tauri/src/lib.rs': _menu, ...iphoneOnly } = DEMO;
   makeApp({ ...iphoneOnly, 'src-tauri/src/lib.rs': 'pub fn run() {}\n' });

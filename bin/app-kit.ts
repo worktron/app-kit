@@ -182,7 +182,7 @@ const USAGE = `app-kit <part> <command>
                               and wait until App Store Connect has processed it.
                               --token-only reads the key only through the keychain's
                               1Password token, never the signed-in op
-  testflight watch [--gh-user <login>] [--owner <login>]... [<git url>[#<folder>[=<name>]]...]
+  testflight watch [--gh-user <login>] [--owner <login>]... [<git url>[#<folder>[=<name>][+<shared>]...]...]
                               one pass: for each app whose main moved and changed its
                               iPhone app, or whose newest build expires within 15 days,
                               build main's commit in a clone of its own and upload it;
@@ -192,7 +192,9 @@ const USAGE = `app-kit <part> <command>
                               list of them; gh asks as <login>; #<folder> names a
                               Tauri project, or an XcodeGen project.yml, in a
                               subfolder; =<name> names a second app of one
-                              repository, kept and logged under it; one line per
+                              repository, kept and logged under it; +<shared> names
+                              a folder outside the app's own it is built from, whose
+                              changes count as the app's; one line per
                               decision in
                               ~/.local/state/app-kit/testflight/testflight.log;
                               exits 1 when a step failed for any app
