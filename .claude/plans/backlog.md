@@ -1539,3 +1539,8 @@ Goal: a persona walk-through driven by `app-kit web drive` (v0.95.0) can do what
 5. **The printed tree repeats.** Hover text repeated up to six times per element, and a graph screen printed hundreds of "Edge from 690:shared to 708:shared" lines. Collapsing repeats would keep the tree readable.
 
 Done when: a steps file with `press` submits a search box in a test; a `read` after opening a PDF prints its text; `read` on a page whose content scrolls in a pane saves what the pane holds, or the README says it saves the window; a click on missing text fails within a few seconds naming the nearest matches; and a repeated label prints once with its count.
+
+## phone-reach-shared · The phone's own check of its internet and Tailscale, once in the kit
+Written by: fleet/fleet-ios-app
+
+Goal: two iPhone apps on the kit each wrote the same check of why the phone cannot reach a Mac: metamax's mobile/src-tauri/src/reach.rs and fleet's apps/phone/src-tauri/src/reach.rs (landed 2026-12-08 in https://github.com/worktron/fleet/pull/358, written after metamax's). Each looks for a Tailscale address on a utun interface and asks whether the internet answers, then the page says which failed. Move it into the kit's Tauri plugin as one command with its tests (only a tunnel's Tailscale address counts; the log line says what was seen), so both apps call it and a fix reaches both. Done when both apps call the kit's command and neither keeps its own reach.rs.
