@@ -1554,3 +1554,12 @@ Goal: `app-kit updates check` (v0.101.0) in fleet's apps/phone, 2026-12-08, said
 Written by: fleet/fleet-ios-app
 
 Goal: on 2026-12-08 between 9:15pm and 9:36pm, App Store Connect answered 401 "Authentication credentials are missing or invalid" to calls the same key had just made: the TestFlight watcher's pass for fleet at 9:15pm (/v1/apps; its passes at 9:10pm and 9:30pm reached App Store Connect), `updates check` twice in a row at 9:34pm (/v1/apps), and `testflight upload --token-only` at 9:35pm (/v1/profiles), while scripts calling the kit's own `AppStoreConnect` with the same key between those runs all got answers. Eight calls a minute later, four each way, all passed, and the upload at 9:36pm went through (fleet build 1007). Ruled out: the clock (this Mac and Apple's Date header agreed to the second), the kit's version (both 0.101.0), the key (the same 1Password item through the keychain token). The cost is a failed upload or check, and the watcher waits an hour. A 401 on a token made seconds before is most likely Apple's, not the key's: ask once more with a freshly signed token before failing, and log that the first ask was refused. Reproduce: repeat `updates check` in an app with a record; about one call in four failed in that window.
+
+## clerk-hono-1x-range · Fault: app-kit's stated range for Clerk's Hono middleware stops at 0.1, so apps on 1.x install outside it and the stand-in is never tested on 1.x
+Written by: worktron/app-kit-catch-up
+
+The fault: app-kit's package.json lists `"@clerk/hono": "^0.1.93"` under peerDependencies and installs `^0.1.108` for its own tests, while Clerk released @clerk/hono 1.0.0 on 2026-12-03 (its notes: "now stable. This release has no breaking changes") and 1.0.3 is now latest. worktron's share service moved to 1.0.3 on 2026-12-09 (worktron/worktron pull request 43), so every `bun install` there sits outside app-kit's stated range, and app-kit's own Clerk tests (test/clerk-server.test.ts, test/clerk-testing.test.ts) never run the stand-in (fakeClerkApi) or authentication/clerk/server.ts against 1.x. share's sign-in tests pass on 1.0.3 with app-kit v0.101.0, so nothing fails today; a later stand-in change could break apps on 1.x with no app-kit test seeing it.
+
+To reproduce: `git show v0.101.0:package.json | grep clerk/hono` in app-kit; `npm view @clerk/hono version` gives 1.0.3.
+
+Done when: app-kit's peer range for @clerk/hono accepts 1.x (`^0.1.93 || ^1.0.0`), its devDependency installs 1.x, and its Clerk tests pass on it.
