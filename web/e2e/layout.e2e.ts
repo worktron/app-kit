@@ -62,6 +62,25 @@ test('a rule passed to fail fails the test, naming what it found', async ({ page
   await expect(reportLayout(page, { fail: ['edge'] })).rejects.toThrow(/Indented line text/);
   // Measured within a part of the page that holds no fault, a failing rule passes.
   expect(await reportLayout(page, { within: '#billing', fail: ['box', 'edge'] })).toEqual([]);
+  // The part measured is a box itself.
+  expect(await reportLayout(page, { within: '[data-layout-allows="box"]' })).toEqual([]);
+  expect((await reportLayout(page, { within: 'section > div' })).map((finding) => finding.rule + ' ' + finding.text)).toEqual(['box Bordered card text']);
+});
+
+test('the report measures the page at rest: no hover fill under the pointer, and a selected row is never an edge', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 600 });
+  await page.setContent(`<!doctype html>
+<html><body style="margin: 0; font: 14px/1.4 system-ui, sans-serif; background: #fff">
+  <style>.row:hover { background: #eee }</style>
+  <section>
+    <h2 class="row" style="margin: 0; padding: 0">Inbox</h2>
+    <div class="row">Corner row under the pointer</div>
+    <div aria-selected="true" style="padding-left: 16px; background: #ddd">Selected row with its own inset</div>
+  </section>
+</body></html>`);
+  await page.mouse.move(5, 5);
+  await page.mouse.move(5, 30);
+  expect(await reportLayout(page)).toEqual([]);
 });
 
 for (const width of [390, 1440]) {

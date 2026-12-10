@@ -343,8 +343,8 @@ export async function expectQuietSignIn(page, start, { timeout = 10_000 } = {}) 
 
 /** @type {typeof import('./playwright').reportLayout} */
 export async function reportLayout(page, { fail = [], within, name = 'page' } = {}) {
-  // A pointer left over a row paints its hover fill, which would read as a box.
-  await page.mouse.move(0, 0);
+  // A pointer left over a row paints its hover fill, which would read as a box, so it leaves the page first.
+  await page.mouse.move(-1, -1);
   const found = await page.evaluate(measureLayout, within ?? null);
   const findings = found.map(({ rule, text, detail }) => ({ rule, text, detail }));
   for (const finding of findings) console.log(`[app-kit layout] ${finding.rule} "${finding.text}": ${finding.detail}`);
@@ -442,7 +442,7 @@ function measureLayout(within) {
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const element = node.parentElement;
     if (!element || !hasLetters(node.textContent ?? '')) continue;
-    if (element.closest(NEVER) || pinned(element) || !shown(element)) continue;
+    if (element.closest(NEVER) || element.closest(SELECTED) || pinned(element) || !shown(element)) continue;
     const range = document.createRange();
     range.selectNodeContents(node);
     const rects = [...range.getClientRects()].filter((rect) => rect.width > 0 && rect.height > 0);
@@ -556,7 +556,8 @@ function measureLayout(within) {
   // page behind it. Controls, menus, dialogs, a selected row and anything in a fixed or sticky bar are never boxes.
   /** @type {Element[]} */
   const boxes = [];
-  for (const element of root.querySelectorAll('*')) {
+  // The part of the page measured is a candidate itself; the whole page is not, since its own background is the page's.
+  for (const element of within ? [root, ...root.querySelectorAll('*')] : root.querySelectorAll('*')) {
     if (element.closest(NEVER) || element.closest(SELECTED) || element.closest(BUTTON) || element.closest(FIELD) || element.closest('label') || element.closest('[data-layout-allows~=box]')) continue;
     if (boxes.some((box) => box.contains(element)) || pinned(element) || !shown(element)) continue;
     const box = element.getBoundingClientRect();
