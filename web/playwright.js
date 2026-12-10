@@ -1,11 +1,11 @@
 // Steps for an app's Playwright tests that every app wrote for itself before the kit had them: counting page loads,
 // frames that never go empty, a finger that swipes, no window opened onto the person's screen, and the phone's largest
-// Text Size with a check that the screen still fits. Plain JavaScript, typed by playwright.d.ts, since Playwright's test
+// Text Size with a check that the screen still fits, and a report of a screen's layout faults. Plain JavaScript, typed by playwright.d.ts, since Playwright's test
 // runner loads nothing written in TypeScript from inside node_modules, where an app has the kit.
 // Every init script here is sent to the page as its source, so it uses nothing from this file, and no class fields,
 // which Playwright's compiler turns into helpers that exist only in the test's own file.
 
-import { expect } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 
 /** @type {typeof import('./playwright').countLoads} */
 export function countLoads(page) {
@@ -337,4 +337,262 @@ export async function expectQuietSignIn(page, start, { timeout = 10_000 } = {}) 
       `expectQuietSignIn: between the start and the app's screen, every screen should be the wordmark with at most one line, but the gate showed:\n${steps.join('\n')}`,
     );
   }
+}
+
+/** @typedef {import('./playwright').LayoutFinding} LayoutFinding */
+
+/** @type {typeof import('./playwright').reportLayout} */
+export async function reportLayout(page, { fail = [], within, name = 'page' } = {}) {
+  // A pointer left over a row paints its hover fill, which would read as a box.
+  await page.mouse.move(0, 0);
+  const found = await page.evaluate(measureLayout, within ?? null);
+  const findings = found.map(({ rule, text, detail }) => ({ rule, text, detail }));
+  for (const finding of findings) console.log(`[app-kit layout] ${finding.rule} "${finding.text}": ${finding.detail}`);
+  if (findings.length) {
+    let info = null;
+    try {
+      info = test.info();
+    } catch {
+      // Called outside a test: the findings are returned and printed, with no picture to attach.
+    }
+    if (info) {
+      await page.evaluate(markLayout, found);
+      const picture = await page.screenshot({ fullPage: true, animations: 'disabled' });
+      await page.evaluate(() => document.querySelectorAll('[data-layout-mark]').forEach((mark) => mark.remove()));
+      await info.attach(`layout-${name}.png`, { body: picture, contentType: 'image/png' });
+      findings.forEach((finding, index) => info.annotations.push({ type: 'layout', description: `${index + 1}. ${finding.rule} "${finding.text}": ${finding.detail}` }));
+    }
+  }
+  for (const rule of fail) {
+    expect(findings.filter((finding) => finding.rule === rule).map((finding) => `${finding.text}: ${finding.detail}`), `layout: ${rule === 'box' ? 'boxes' : 'ragged edges'} on the page`).toEqual([]);
+  }
+  return findings;
+}
+
+/**
+ * Runs in the page: every box and ragged edge, with where it is drawn. Sent to the page as its source, so it uses
+ * nothing outside itself.
+ * @param {string | null} within
+ */
+function measureLayout(within) {
+  // Animations that end are finished, so a row clicked a moment ago is measured where it comes to rest; one that repeats
+  // forever, such as a spinner, is left running, since waiting for it would never end.
+  for (const animation of document.getAnimations()) {
+    const end = animation.effect?.getComputedTiming().endTime;
+    if (typeof end === 'number' && Number.isFinite(end)) animation.finish();
+  }
+  const root = within ? document.querySelector(within) : document.body;
+  if (!root) throw new Error(`reportLayout: nothing on the page matches ${within}`);
+
+  const NEVER = '[role=menu],[role=listbox],[role=option],[role=dialog],[role=tooltip],[role=tab],[role=tablist],img,svg,video,canvas,pre,code,kbd,[aria-hidden=true],[data-layout-mark]';
+  const SELECTED = '[aria-selected=true],.Mui-selected,[aria-current]:not([aria-current=false])';
+  const BUTTON = 'button,[role=button],[role=combobox],[role=switch],select,.MuiButton-root';
+  const FIELD = '.MuiFormControl-root,.MuiInputBase-root';
+  const TOGGLE = 'input[type=checkbox],input[type=radio],[role=switch],[role=checkbox],[role=radio]';
+  const ZERO_WIDTH_SPACE = 0x200b;
+  /** @param {string} text */
+  const hasLetters = (text) => [...text].some((character) => character.trim() && character.charCodeAt(0) !== ZERO_WIDTH_SPACE);
+  /** @param {Element} element */
+  const shown = (element) => {
+    for (let at = /** @type {Element | null} */ (element); at; at = at.parentElement) {
+      const style = getComputedStyle(at);
+      if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) return false;
+    }
+    return true;
+  };
+  /** @param {Element} element */
+  const pinned = (element) => {
+    for (let at = /** @type {Element | null} */ (element); at; at = at.parentElement) {
+      const position = getComputedStyle(at).position;
+      if (position === 'fixed' || position === 'sticky') return true;
+    }
+    return false;
+  };
+  /** @param {Element} element */
+  const leftOf = (element) => element.getBoundingClientRect().left;
+  /** @param {string} color */
+  const alpha = (color) => {
+    const parts = color.match(/rgba?\(([^)]+)\)/)?.[1]?.split(/[\s,/]+/).filter(Boolean).map(Number);
+    return !parts ? 0 : parts.length > 3 ? /** @type {number} */ (parts[3]) : 1;
+  };
+  /** @param {Element} element */
+  const behind = (element) => {
+    for (let up = element.parentElement; up; up = up.parentElement) {
+      const color = getComputedStyle(up).backgroundColor;
+      if (alpha(color) > 0) return color;
+    }
+    return 'rgb(255, 255, 255)';
+  };
+  /** @param {Element} element */
+  const bordered = (element) => {
+    const style = getComputedStyle(element);
+    return ['top', 'right', 'bottom', 'left'].filter((side) => parseFloat(style.getPropertyValue(`border-${side}-width`)) > 0 && style.getPropertyValue(`border-${side}-style`) !== 'none' && alpha(style.getPropertyValue(`border-${side}-color`)) > 0).length;
+  };
+  /** @param {Element} element */
+  const drawsEdge = (element) => {
+    const style = getComputedStyle(element);
+    return bordered(element) >= 3 || style.boxShadow !== 'none' || (alpha(style.backgroundColor) > 0 && style.backgroundColor !== behind(element));
+  };
+
+  // Each piece of drawn text, and where its line starts: its first letter; a button's or field's own edge; a labeled
+  // checkbox's, radio's or switch's drawn mark.
+  /** @type {{ element: Element, left: number, top: number, bottom: number, right: number, text: string, inControl: boolean }[]} */
+  const pieces = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const element = node.parentElement;
+    if (!element || !hasLetters(node.textContent ?? '')) continue;
+    if (element.closest(NEVER) || pinned(element) || !shown(element)) continue;
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const rects = [...range.getClientRects()].filter((rect) => rect.width > 0 && rect.height > 0);
+    if (!rects.length) continue;
+    let left = rects[0].left;
+    let inControl = false;
+    const label = element.closest('label');
+    const toggle = label?.querySelector(TOGGLE);
+    if (label && toggle) {
+      // The mark as drawn: a checkbox's or radio's shape inside its icon, which leaves room around it, a switch's track.
+      const marks = [...label.querySelectorAll('svg path, svg circle, svg rect, [class*="track"], input[type=checkbox], input[type=radio]')].filter((mark) => shown(mark) && mark.getBoundingClientRect().width > 0);
+      if (marks.length) left = Math.min(left, ...marks.map(leftOf));
+      inControl = true;
+    } else {
+      // A field starts at its own edge. A button starts at its edge when it draws one (a border, a fill, a shadow), and
+      // otherwise at its first letter, as a clickable row with padding inside it is read.
+      const field = element.closest(FIELD);
+      const button = element.closest(BUTTON);
+      if (field) left = leftOf(field);
+      else if (button && drawsEdge(button)) left = leftOf(button);
+      inControl = Boolean(field || button);
+    }
+    pieces.push({ element, left, top: Math.min(...rects.map((rect) => rect.top)), bottom: Math.max(...rects.map((rect) => rect.bottom)), right: Math.max(...rects.map((rect) => rect.right)), text: (node.textContent ?? '').trim().slice(0, 40), inControl });
+  }
+  // A field with nothing typed and no label is drawn too.
+  for (const field of root.querySelectorAll('input:not([type=checkbox]):not([type=radio]):not([type=hidden]),textarea,select')) {
+    if (field.closest(NEVER) || pinned(field) || !shown(field)) continue;
+    const control = field.closest(FIELD) ?? field;
+    if (pieces.some((piece) => control.contains(piece.element))) continue;
+    const box = control.getBoundingClientRect();
+    if (!box.width) continue;
+    pieces.push({ element: field, left: box.left, top: box.top, bottom: box.bottom, right: box.right, text: field.getAttribute('placeholder') ?? field.getAttribute('aria-label') ?? field.tagName.toLowerCase(), inControl: true });
+  }
+
+  /** @type {{ rule: 'box' | 'edge', text: string, detail: string, x: number, y: number, width: number, height: number }[]} */
+  const found = [];
+  const at = (/** @type {{ left: number, top: number, width: number, height: number }} */ box) => ({ x: box.left + scrollX, y: box.top + scrollY, width: box.width, height: box.height });
+
+  // Ragged edges. A section is a <section>, or an element whose first child is a heading; its lines are pieces whose
+  // heights overlap, and each line starts where its first piece does.
+  /** @param {Element} element */
+  const isHeading = (element) => /^H[1-6]$/.test(element.tagName) || element.getAttribute('role') === 'heading';
+  const sections = [root, ...root.querySelectorAll('*')].filter((element) => (element.tagName === 'SECTION' || (element.firstElementChild && isHeading(element.firstElementChild))) && !element.closest(NEVER) && !pinned(element) && shown(element));
+  /** @param {Element} section */
+  const headingOf = (section) => (section.firstElementChild && isHeading(section.firstElementChild) ? section.firstElementChild : section.querySelector('h1,h2,h3,h4,h5,h6,[role=heading]'));
+  /** @param {Element | null} element */
+  const sectionOf = (element) => {
+    for (let up = element; up; up = up.parentElement) if (sections.includes(up)) return up;
+    return null;
+  };
+  /** @type {Map<Element, number>} */
+  const edges = new Map();
+  for (const section of sections) {
+    const heading = headingOf(section);
+    const first = heading && pieces.find((piece) => heading.contains(piece.element));
+    if (first) edges.set(section, first.left);
+  }
+  const skipEdge = '[data-layout-allows~=margin],[data-layout-allows~=indent],blockquote';
+  for (const [section, edge] of edges) {
+    const heading = /** @type {Element} */ (headingOf(section));
+    const area = section.getBoundingClientRect();
+    const mine = pieces.filter((piece) => sectionOf(piece.element) === section && !piece.element.closest(skipEdge)).sort((a, b) => a.top - b.top);
+    /** @type {{ top: number, bottom: number, items: typeof pieces }[]} */
+    const lines = [];
+    for (const piece of mine) {
+      const line = lines.find((one) => piece.top < one.bottom && piece.bottom > one.top);
+      if (line) {
+        line.items.push(piece);
+        line.top = Math.min(line.top, piece.top);
+        line.bottom = Math.max(line.bottom, piece.bottom);
+      } else lines.push({ top: piece.top, bottom: piece.bottom, items: [piece] });
+    }
+    for (const line of lines) {
+      const first = line.items.reduce((a, b) => (a.left <= b.left ? a : b));
+      const right = Math.max(...line.items.map((piece) => piece.right));
+      // Centered: even room either side.
+      const roomLeft = first.left - area.left;
+      if (roomLeft > 4 && Math.abs(roomLeft - (area.right - right)) <= 2) continue;
+      // Text set centered; a button's own label is centered inside it, which says nothing about where the button sits.
+      if (!first.inControl && getComputedStyle(first.element).textAlign === 'center') continue;
+      const off = Math.round(first.left - edge);
+      if (Math.abs(off) <= 1) continue;
+      found.push({ rule: 'edge', text: first.text, detail: `starts ${off > 0 ? `${off}px in from` : `${-off}px left of`} the heading "${(heading.textContent ?? '').trim().slice(0, 30)}"`, ...at({ left: Math.min(first.left, edge), top: line.top, width: Math.abs(off) + 40, height: line.bottom - line.top }) });
+    }
+  }
+  // Sections stacked in one column, inside the same section or none, start on one edge.
+  /** @type {Map<Element | null, Element[]>} */
+  const byOuter = new Map();
+  for (const section of edges.keys()) {
+    const outer = sectionOf(section.parentElement);
+    byOuter.set(outer, [...(byOuter.get(outer) ?? []), section]);
+  }
+  for (const group of byOuter.values()) {
+    for (let index = 1; index < group.length; index++) {
+      const section = /** @type {Element} */ (group[index]);
+      const box = section.getBoundingClientRect();
+      const above = group.slice(0, index).filter((other) => {
+        const otherBox = other.getBoundingClientRect();
+        return otherBox.left < box.right && otherBox.right > box.left && otherBox.bottom <= box.top + 1;
+      });
+      if (!above.length || section.closest(skipEdge)) continue;
+      const first = /** @type {Element} */ (above[0]);
+      const off = Math.round(/** @type {number} */ (edges.get(section)) - /** @type {number} */ (edges.get(first)));
+      if (Math.abs(off) <= 1) continue;
+      const heading = /** @type {Element} */ (headingOf(section));
+      found.push({ rule: 'edge', text: (heading.textContent ?? '').trim().slice(0, 40), detail: `this section's heading starts ${off > 0 ? `${off}px right` : `${-off}px left`} of the one above it, "${(headingOf(first)?.textContent ?? '').trim().slice(0, 30)}"`, ...at(heading.getBoundingClientRect()) });
+    }
+  }
+
+  // Boxes: an element holding text with a border on three or more sides, a shadow, a drawn fill, or a fill unlike the
+  // page behind it. Controls, menus, dialogs, a selected row and anything in a fixed or sticky bar are never boxes.
+  /** @type {Element[]} */
+  const boxes = [];
+  for (const element of root.querySelectorAll('*')) {
+    if (element.closest(NEVER) || element.closest(SELECTED) || element.closest(BUTTON) || element.closest(FIELD) || element.closest('label') || element.closest('[data-layout-allows~=box]')) continue;
+    if (boxes.some((box) => box.contains(element)) || pinned(element) || !shown(element)) continue;
+    const box = element.getBoundingClientRect();
+    if (box.width < 16 || box.height < 12) continue;
+    // The page's own background, drawn by a wrapper that fills the window.
+    if (box.width >= innerWidth - 2 && box.height >= innerHeight - 2) continue;
+    const words = pieces.filter((piece) => !piece.inControl && element.contains(piece.element));
+    if (!words.length) continue;
+    const style = getComputedStyle(element);
+    const sides = bordered(element);
+    const filled = alpha(style.backgroundColor) > 0 && style.backgroundColor !== behind(element);
+    const drawn = style.backgroundImage !== 'none' && !/url\(/.test(style.backgroundImage);
+    const why = sides >= 3 ? `a border on ${sides} sides` : style.boxShadow !== 'none' ? 'a shadow' : drawn ? 'a drawn fill' : filled ? 'a fill unlike the page behind it' : null;
+    if (!why) continue;
+    boxes.push(element);
+    const text = words.map((piece) => piece.text).join(' ').slice(0, 40);
+    const chip = element.classList.contains('MuiChip-root') || (box.height <= 32 && words.length === 1 && text.length <= 24 && parseFloat(style.borderTopLeftRadius) >= box.height / 2 - 1);
+    found.push({ rule: 'box', text, detail: chip ? `a chip (${why}): write it as a word` : why, ...at(box) });
+  }
+  return found;
+}
+
+/**
+ * Runs in the page: numbered outlines over each finding, red for a box and orange for an edge, for the picture.
+ * @param {{ rule: string, x: number, y: number, width: number, height: number }[]} found
+ */
+function markLayout(found) {
+  found.forEach((finding, index) => {
+    const color = finding.rule === 'box' ? '#e5484d' : '#f5a524';
+    const mark = document.createElement('div');
+    mark.setAttribute('data-layout-mark', '');
+    Object.assign(mark.style, { position: 'absolute', left: `${finding.x}px`, top: `${finding.y}px`, width: `${finding.width}px`, height: `${finding.height}px`, outline: `2px solid ${color}`, zIndex: '2147483647', pointerEvents: 'none' });
+    const number = document.createElement('div');
+    number.textContent = String(index + 1);
+    Object.assign(number.style, { position: 'absolute', left: '-2px', top: '-18px', background: color, color: '#fff', font: '600 11px/16px system-ui, sans-serif', padding: '0 4px' });
+    mark.appendChild(number);
+    document.body.appendChild(mark);
+  });
 }

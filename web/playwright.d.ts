@@ -97,3 +97,23 @@ export function expectFits(page: Page): Promise<void>;
  * shows the app; the failure lists what it showed, address by address.
  */
 export function expectQuietSignIn(page: Page, start: () => Promise<unknown>, options?: { timeout?: number }): Promise<void>;
+
+/** A layout fault `reportLayout` found: which rule, the first words of what it found, and what is wrong. */
+export interface LayoutFinding {
+  rule: 'box' | 'edge';
+  text: string;
+  detail: string;
+}
+
+/**
+ * Reports the screen's layout faults as the shared interface rules' layout guideline names them: a box (an element
+ * holding text with a border on three or more sides, a shadow, or a fill unlike the page behind it) and a ragged edge (a
+ * line in a section starting off its heading's first letter, or a section stacked under another whose heading starts
+ * elsewhere). A line starts at its first letter, a button's or field's own edge, or a labeled checkbox's, radio's or
+ * switch's drawn mark. Controls, menus, dialogs, a selected row, quotes, centered lines and anything in a fixed or sticky
+ * bar are skipped, and so is an element marked `data-layout-allows="box"`, `"margin"` or `"indent"`. It prints one
+ * line per finding and, inside a test, attaches a picture with each one outlined (`layout-<name>.png`) and an
+ * annotation per finding. It fails only for the rules named in `fail`. `within` measures one part of the page.
+ * Animations that end are run to their end first; ones that repeat forever are left running.
+ */
+export function reportLayout(page: Page, options?: { fail?: ('box' | 'edge')[]; within?: string; name?: string }): Promise<LayoutFinding[]>;
