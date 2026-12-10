@@ -1563,3 +1563,13 @@ The fault: app-kit's package.json lists `"@clerk/hono": "^0.1.93"` under peerDep
 To reproduce: `git show v0.101.0:package.json | grep clerk/hono` in app-kit; `npm view @clerk/hono version` gives 1.0.3.
 
 Done when: app-kit's peer range for @clerk/hono accepts 1.x (`^0.1.93 || ^1.0.0`), its devDependency installs 1.x, and its Clerk tests pass on it.
+
+## page-hover-travel · Hover paints only once the pointer travels, on every page, from app-kit
+
+Written by: mythic/hover-at-rest
+
+Done when: An app on app-kit gets the rule by one call and one selector, and app-kit's own browser test rests the pointer, moves the page under it (a click that inserts content, a wheel scroll, a row inserted above), and finds nothing lit, in Chromium and WebKit.
+
+**What it would build.** A page-wide version of the 16px travel rule in app-kit/web: a function an app calls once at start that keeps an attribute on the page's root while the pointer has travelled 16px (`TRAVEL_PX`) from where it rested, and takes it off at a key, when the window loses the keyboard, when the pointer leaves the window, and when what is under the still pointer changes (checked in the frame after the page changes and at each scroll, since WebKit reports nothing when the page moves under a still pointer, and after a scroll sends a move of its own that gives the window's point as the screen's). Also a selector constant that apps write their `:hover` under, and MUI theme overrides that hold Button and MenuItem at their resting paint while the pointer rests.
+
+**Why.** The owner's interface rule says the pointer does nothing until it moves 16px from where it rested. Headless UI, Radix, React Aria, cmdk, Downshift and MUI all react to any real move, and app-kit's `HoverIntent` covers only its own menus. Icarus Labs' demo built this page-wide in `demo/src/pointer-travel.ts` and `demo/src/theme.ts` (landed 10 December 2026 through worktron/mythic pull request 566), with a browser test in Chromium and WebKit (`demo/e2e/hover-at-rest.e2e.ts`). Every other app on app-kit still lights a button that the page slides under a still pointer.
