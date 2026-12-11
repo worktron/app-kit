@@ -602,7 +602,10 @@ function measureLayout({ within, typed }) {
       for (const part of [copy, ...copy.querySelectorAll('*')]) part.classList.remove('Mui-focused', 'Mui-focusVisible');
       copy.setAttribute('style', `${copy.getAttribute('style') ?? ''};position:absolute;visibility:hidden;pointer-events:none`);
       control.after(copy);
-      read = [copy, copy.matches(typed) ? copy : (copy.querySelector(typed) ?? copy)];
+      const copyField = copy.matches(typed) ? copy : copy.querySelector(typed);
+      // What was typed, so a look drawn from :placeholder-shown or :invalid reads as it does on the field.
+      if ((copyField instanceof HTMLInputElement || copyField instanceof HTMLTextAreaElement) && (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement)) copyField.value = field.value;
+      read = [copy, copyField ?? copy];
     }
     const shaded = read.some((element) => {
       const color = getComputedStyle(element).backgroundColor;
