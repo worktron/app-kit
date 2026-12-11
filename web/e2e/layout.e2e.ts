@@ -85,6 +85,7 @@ test('a field is measured at rest: one shaded only while typed in passes, one sh
     <div id="state-part"><label for="state" style="display: block">Shaded while MUI says focused</label><div class="MuiInputBase-root"><input id="state"></div></div>
     <div id="typed-part"><label for="typed" style="display: block">Shaded while empty, typed in</label><div class="MuiInputBase-root"><input placeholder="A first field"><input id="typed" placeholder="99214"></div></div>
     <div id="second-part"><label for="second" style="display: block">Second in its control</label><div class="MuiInputBase-root"><input placeholder="A first field"><input id="second" style="background: #f5f5f5"></div></div>
+    <div id="locked-part"><label for="locked" style="display: block">Nobody types here</label><input id="locked" disabled style="background: #f5f5f5"><input readonly aria-label="Read only" style="background: #f5f5f5"></div>
     <div id="always-part"><label for="always" style="display: block">Shaded always</label><input id="always" style="background: #f5f5f5"></div>
   </section>
   <script>
@@ -98,6 +99,8 @@ test('a field is measured at rest: one shaded only while typed in passes, one sh
 </body></html>`);
   // Typed in, so its shade while empty is off; its copy keeps what was typed, beside the first field in its control.
   await page.locator('#typed').fill('99');
+  // Disabled and read-only fields are no fields to type in, whatever their fill.
+  expect(await reportLayout(page, { within: '#locked-part' })).toEqual([]);
   for (const [id, expected] of [['while', []], ['state', []], ['typed', []], ['second', ['box Second in its control']], ['always', ['box Shaded always']]] as const) {
     await page.locator(`#${id}`).focus();
     await page.evaluate(() => ((window as unknown as { heard: string[] }).heard = []));

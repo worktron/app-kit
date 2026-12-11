@@ -588,7 +588,8 @@ function measureLayout({ within, typed }) {
   // or MUI's state is off on the copy; one an app draws from state of its own, or from :focus-within on a part around the
   // field, is still on it and is reported.
   for (const field of root.querySelectorAll(typed)) {
-    if (field.closest(NEVER) || field.closest(SELECTED) || field.closest('[data-layout-allows~=box]') || pinned(field) || !shown(field)) continue;
+    // A field nobody can type in, disabled or read-only, is drawn as the app marks such a field, never as one to type in.
+    if (field.matches(':disabled,[readonly]') || field.closest(NEVER) || field.closest(SELECTED) || field.closest('[data-layout-allows~=box]') || pinned(field) || !shown(field)) continue;
     const control = field.closest('.MuiInputBase-root') ?? field;
     if (boxes.some((box) => box.contains(control))) continue;
     const box = control.getBoundingClientRect();
