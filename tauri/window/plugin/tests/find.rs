@@ -28,7 +28,7 @@ mod mac {
     use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject, Sel};
     use objc2::{msg_send, sel, MainThreadMarker};
-    use objc2_app_kit::{NSApplication, NSScreen, NSView, NSWindowStyleMask};
+    use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSEventType, NSScreen, NSView, NSWindowStyleMask};
     use objc2_foundation::{NSPoint, NSRect, NSString};
     use tauri::webview::PageLoadEvent;
     use tauri::{ActivationPolicy, AppHandle, Manager, Url, WebviewUrl, Wry};
@@ -288,6 +288,43 @@ mod mac {
         });
     }
 
+    /// Sends the field Enter's command while the app's current event, the last one macOS handed it, is one of the
+    /// app's own carrying Shift, as an event of any kind carries the keyboard's modifiers of its moment: Shift held for
+    /// a key in another app. The command goes in the same turn of the main thread that finds that event current, so no
+    /// other event can come between them.
+    fn press_enter_with_shift_on_the_last_event() {
+        let started = Instant::now();
+        while started.elapsed() < GIVE_UP_AFTER {
+            on_main(|mtm| {
+                let class = AnyClass::get(c"NSEvent").expect("NSEvent");
+                let location = NSPoint::new(0.0, 0.0);
+                let null = std::ptr::null::<AnyObject>();
+                let event: Option<Retained<AnyObject>> = unsafe {
+                    msg_send![class, otherEventWithType: NSEventType::ApplicationDefined, location: location, modifierFlags: NSEventModifierFlags::Shift, timestamp: 0.0f64, windowNumber: 0isize, context: null, subtype: 0i16, data1: 0isize, data2: 0isize]
+                };
+                let event = event.unwrap_or_else(|| finish(1, "failed: could not make an event carrying Shift"));
+                let _: () = unsafe { msg_send![&*NSApplication::sharedApplication(mtm), postEvent: &*event, atStart: true] };
+            });
+            let sent = on_main(|mtm| {
+                let carries_shift = NSApplication::sharedApplication(mtm)
+                    .currentEvent()
+                    .is_some_and(|event| event.r#type() == NSEventType::ApplicationDefined && event.modifierFlags().contains(NSEventModifierFlags::Shift));
+                if carries_shift {
+                    let field = bar_view(mtm, FIND_FIELD).expect("the find field");
+                    let editor: Option<Retained<AnyObject>> = unsafe { msg_send![&*field, currentEditor] };
+                    let editor = editor.unwrap_or_else(|| finish(1, "failed: the find field has no field editor"));
+                    let _: () = unsafe { msg_send![&*editor, doCommandBySelector: sel!(insertNewline:)] };
+                }
+                carries_shift
+            });
+            if sent {
+                return;
+            }
+            std::thread::sleep(LOOK_EVERY);
+        }
+        finish(1, "failed: the app never took the event carrying Shift");
+    }
+
     /// Where this run leaves its two pictures for a person to look at: a folder of its own, so runs at the same time
     /// never write over each other's.
     fn pictures_folder() -> PathBuf {
@@ -432,8 +469,8 @@ mod mac {
             wait_for_count("Find Previous from the first wraps to the last", "12 of 12");
             choose(&["Edit", "Find", "Find Next"]);
             wait_for_count("Find Next from the last wraps to the first", "1 of 12");
-            press(sel!(insertNewline:));
-            wait_for_count("Enter in the field steps to the next", "2 of 12");
+            press_enter_with_shift_on_the_last_event();
+            wait_for_count("Enter in the field steps to the next, whatever modifiers the app's last other event carried", "2 of 12");
 
             picture_of_bar();
             picture_of_page(&handle);

@@ -20,7 +20,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, Sel};
 use objc2::{define_class, msg_send, sel, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSApplication, NSAutoresizingMaskOptions, NSBox, NSBoxType, NSButton, NSColor, NSControl, NSEventModifierFlags, NSFont,
+    NSApplication, NSAutoresizingMaskOptions, NSBox, NSBoxType, NSButton, NSColor, NSControl, NSEventModifierFlags, NSEventType, NSFont,
     NSImage, NSSearchField, NSSegmentSwitchTracking, NSSegmentedControl, NSShadow, NSTextAlignment, NSTextField, NSTitlePosition,
     NSView,
 };
@@ -222,9 +222,11 @@ impl FindDelegate {
 
 fn shift_held() -> bool {
     let Some(mtm) = MainThreadMarker::new() else { return false };
+    // Only the key press itself says so. Any other event macOS last handed the app, a mouse move or one of the app's
+    // own, carries the keyboard's modifiers as they were then, which may be Shift held for a key in another app.
     NSApplication::sharedApplication(mtm)
         .currentEvent()
-        .is_some_and(|event| event.modifierFlags().contains(NSEventModifierFlags::Shift))
+        .is_some_and(|event| event.r#type() == NSEventType::KeyDown && event.modifierFlags().contains(NSEventModifierFlags::Shift))
 }
 
 /// Carries out Find…, Find Next or Find Previous, chosen from the menu. Find… brings the window forward first, since
