@@ -346,18 +346,41 @@ export async function reportLayout(page, { fail = [], within, name = 'page' } = 
   // A pointer left over a row paints its hover fill, which would read as a box, so it leaves the page first.
   await page.mouse.move(-1, -1);
   // A field may be shaded while someone types in it, never at rest, and a press often leaves the cursor in the field it
-  // opened, so the cursor leaves a typed field while the page is measured and comes back once the picture is taken.
+  // opened, so the cursor leaves a typed field while the page is measured and comes back once the picture is taken. The
+  // page hears neither move: its blur and focus events stop at the window, before any handler of the app's could close,
+  // save or replace the field. So a look drawn from :focus comes off, and one an app draws from its own state, such as
+  // MUI's Mui-focused class, stays.
   const typing = await page.evaluateHandle((typed) => {
     const at = document.activeElement;
     if (!(at instanceof HTMLElement) || !at.matches(typed)) return null;
-    at.blur();
+    const quiet = (/** @type {Event} */ event) => event.stopImmediatePropagation();
+    const kinds = ['blur', 'focusout', 'focus', 'focusin'];
+    for (const kind of kinds) window.addEventListener(kind, quiet, true);
+    try {
+      at.blur();
+    } finally {
+      for (const kind of kinds) window.removeEventListener(kind, quiet, true);
+    }
     return at;
   }, TYPED);
   try {
     return await measureAndReport(page, { fail, within, name });
   } finally {
-    await typing.evaluate((at) => at?.focus({ preventScroll: true }));
-    await typing.dispose();
+    // Quietly, as it left; a page that navigated while measuring keeps the error that says so.
+    await typing
+      .evaluate((at) => {
+        if (!at) return;
+        const quiet = (/** @type {Event} */ event) => event.stopImmediatePropagation();
+        const kinds = ['blur', 'focusout', 'focus', 'focusin'];
+        for (const kind of kinds) window.addEventListener(kind, quiet, true);
+        try {
+          at.focus({ preventScroll: true });
+        } finally {
+          for (const kind of kinds) window.removeEventListener(kind, quiet, true);
+        }
+      })
+      .catch(() => {});
+    await typing.dispose().catch(() => {});
   }
 }
 
