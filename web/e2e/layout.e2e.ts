@@ -19,6 +19,10 @@ const FAULTS = `<!doctype html>
     <div style="padding-left: 32px; margin-top: 8px"><button>Third action</button></div>
     <p data-layout-allows="indent" style="margin-left: 24px">Indented on purpose</p>
     <div data-layout-allows="box" style="border: 1px solid #ccc">Boxed on purpose</div>
+    <div style="border-left: 2px solid #e3e3e3; padding-left: 14px; margin-top: 8px">
+      <label for="code" style="display: block">A code's number or words</label>
+      <input id="code" placeholder="99214, new patient" style="font: inherit; background: #f5f5f5; border: 1px solid #e3e3e3; border-radius: 6px; padding: 0 10px; min-height: 44px">
+    </div>
   </section>
   <section id="billing">
     <h2>Billing</h2>
@@ -45,6 +49,10 @@ for (const width of [390, 1440]) {
       /^edge Icon pushes this text: starts 24px in from the heading "Account"$/,
       /^edge Third action: starts 32px in from the heading "Account"$/,
       /^edge Devices: this section's heading starts 20px right of the one above it, "Account"$/,
+      // Drawn as the demo's Another code opened, the field pushed in behind a rule and shaded before anyone types.
+      /^box A code's number or words: shaded at rest; draw it with a rule under it and shade it only while typing$/,
+      /^edge A code's number or words: starts 16px in from the heading "Account"$/,
+      /^edge 99214, new patient: starts 16px in from the heading "Account"$/,
     ];
     for (const line of expected) expect(said, String(line)).toContainEqual(expect.stringMatching(line));
     // Marked on purpose, and the other sections' own lines, are never reported.
@@ -65,6 +73,26 @@ test('a rule passed to fail fails the test, naming what it found', async ({ page
   // The part measured is a box itself.
   expect(await reportLayout(page, { within: '[data-layout-allows="box"]' })).toEqual([]);
   expect((await reportLayout(page, { within: 'section > div' })).map((finding) => finding.rule + ' ' + finding.text)).toEqual(['box Bordered card text']);
+});
+
+test('a field is measured at rest: one shaded only while typed in passes, one shaded always is a box, and the cursor comes back', async ({ page }) => {
+  await page.setContent(`<!doctype html>
+<html><body style="margin: 0; padding: 24px; font: 14px/1.4 system-ui, sans-serif; background: #fff">
+  <style>input { font: inherit; border: 0; border-bottom: 1px solid #ccc; background: transparent } #while:focus { background: #f5f5f5 }</style>
+  <section>
+    <h2>Search</h2>
+    <div id="while-part"><label for="while" style="display: block">Shaded while typing</label><input id="while"></div>
+    <div id="always-part"><label for="always" style="display: block">Shaded always</label><input id="always" style="background: #f5f5f5"></div>
+  </section>
+</body></html>`);
+  for (const [id, expected] of [['while', []], ['always', ['box Shaded always']]] as const) {
+    await page.locator(`#${id}`).focus();
+    await page.keyboard.type('99');
+    expect((await reportLayout(page, { within: `#${id}-part` })).map((finding) => `${finding.rule} ${finding.text}`)).toEqual(expected);
+    // The cursor is back where it was, with what was typed.
+    expect(await page.evaluate(() => document.activeElement?.id)).toBe(id);
+    await expect(page.locator(`#${id}`)).toHaveValue('99');
+  }
 });
 
 test('the report measures the page at rest: no hover fill under the pointer, and a selected row is never an edge', async ({ page }) => {
@@ -95,10 +123,14 @@ for (const width of [390, 1440]) {
   });
 }
 
-test("MUI's labeled switch and a clickable row with its gutters are reported as ragged edges in the plain look", async ({ page }) => {
+test("MUI's labeled switch and a clickable row with its gutters are reported as ragged edges, and its filled field as a box, in the plain look", async ({ page }) => {
   await page.setViewportSize({ width: 460, height: 900 });
   await page.goto('/layout.html?faults=mui');
   await expect(page.getByText('Labeled switch')).toBeVisible();
   const said = (await reportLayout(page, { within: '[data-faults="mui"]', name: 'mui' })).map((finding) => `${finding.rule} ${finding.text}: ${finding.detail}`);
-  expect(said).toEqual([expect.stringMatching(/^edge Labeled switch: starts \d+px left of the heading "MUI as it comes"$/), expect.stringMatching(/^edge Row with gutters: starts 16px in from the heading "MUI as it comes"$/)]);
+  expect(said).toEqual([
+    expect.stringMatching(/^edge Labeled switch: starts \d+px left of the heading "MUI as it comes"$/),
+    expect.stringMatching(/^edge Row with gutters: starts 16px in from the heading "MUI as it comes"$/),
+    expect.stringMatching(/^box Filled field: shaded at rest; draw it with a rule under it and shade it only while typing$/),
+  ]);
 });

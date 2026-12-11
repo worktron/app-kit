@@ -8,8 +8,9 @@ import { lookTheme } from '../..';
 // test (web/e2e/layout.e2e.ts): headings with a hairline or space, everything in a section on its heading's edge, rows
 // with a smaller word at their right end, MUI's clickable rows with their gutters off, a labeled checkbox and radios, a
 // switch at a row's end, an outlined field with its label and hint, a list whose bullets hang in the margin, a quote, a
-// centered empty state, a selected row, a snackbar, and a spinner that never stops. ?faults=mui adds the two MUI pieces
-// that break the edge in the plain look today: a switch with its label beside it, and a clickable row with its gutters.
+// centered empty state, a selected row, a snackbar, and a spinner that never stops. ?faults=mui adds the MUI pieces that
+// break the layout in the plain look today: a switch with its label beside it and a clickable row with its gutters,
+// which break the edge, and a filled field, shaded at rest.
 
 const faults = new URLSearchParams(location.search).get('faults') === 'mui';
 
@@ -82,6 +83,7 @@ function Page() {
               <ListItemText primary="Row with gutters" />
             </ListItemButton>
           </List>
+          <TextField variant="filled" label="Filled field" fullWidth margin="dense" />
         </section>
       )}
       <Snackbar open message="Saved" />
