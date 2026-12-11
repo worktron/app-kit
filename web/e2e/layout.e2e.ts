@@ -75,13 +75,14 @@ test('a rule passed to fail fails the test, naming what it found', async ({ page
   expect((await reportLayout(page, { within: 'section > div' })).map((finding) => finding.rule + ' ' + finding.text)).toEqual(['box Bordered card text']);
 });
 
-test('a field is measured at rest: one shaded only while typed in passes, one shaded always is a box, and the cursor comes back with the page hearing nothing', async ({ page }) => {
+test('a field is measured at rest: one shaded only while typed in passes, one shaded always is a box, and the cursor never leaves it', async ({ page }) => {
   await page.setContent(`<!doctype html>
 <html><body style="margin: 0; padding: 24px; font: 14px/1.4 system-ui, sans-serif; background: #fff">
-  <style>input { font: inherit; border: 0; border-bottom: 1px solid #ccc; background: transparent } #while:focus { background: #f5f5f5 }</style>
+  <style>input { font: inherit; border: 0; border-bottom: 1px solid #ccc; background: transparent } #while:focus, .MuiInputBase-root.Mui-focused { background: #f5f5f5 }</style>
   <section>
     <h2>Search</h2>
     <div id="while-part"><label for="while" style="display: block">Shaded while typing</label><input id="while"></div>
+    <div id="state-part"><label for="state" style="display: block">Shaded while MUI says focused</label><div class="MuiInputBase-root"><input id="state"></div></div>
     <div id="always-part"><label for="always" style="display: block">Shaded always</label><input id="always" style="background: #f5f5f5"></div>
   </section>
   <script>
@@ -89,13 +90,15 @@ test('a field is measured at rest: one shaded only while typed in passes, one sh
     window.heard = [];
     for (const kind of ['blur', 'focusout', 'focus', 'focusin']) document.addEventListener(kind, (event) => window.heard.push(kind + ' ' + event.target.id), true);
     document.addEventListener('focusout', (event) => { if (!event.target.value) event.target.closest('div').remove(); });
+    // As MUI marks its field while the cursor is in it.
+    document.addEventListener('focusin', (event) => event.target.closest('.MuiInputBase-root')?.classList.add('Mui-focused'));
   </script>
 </body></html>`);
-  for (const [id, expected] of [['while', []], ['always', ['box Shaded always']]] as const) {
+  for (const [id, expected] of [['while', []], ['state', []], ['always', ['box Shaded always']]] as const) {
     await page.locator(`#${id}`).focus();
     await page.evaluate(() => ((window as unknown as { heard: string[] }).heard = []));
     expect((await reportLayout(page, { within: `#${id}-part` })).map((finding) => `${finding.rule} ${finding.text}`)).toEqual(expected);
-    // The cursor is back in the field, which the page's handlers never heard leave, so the empty field is still open.
+    // The cursor never left the field, so the page's handlers heard nothing and the empty field is still open.
     expect(await page.evaluate(() => document.activeElement?.id)).toBe(id);
     expect(await page.evaluate(() => (window as unknown as { heard: string[] }).heard)).toEqual([]);
   }

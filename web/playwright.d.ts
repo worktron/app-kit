@@ -115,8 +115,8 @@ export interface LayoutFinding {
  * bar are skipped, and so is an element marked `data-layout-allows="box"`, `"margin"` or `"indent"`. It prints one
  * line per finding and, inside a test, attaches a picture with each one outlined (`layout-<name>.png`) and an
  * annotation per finding. It fails only for the rules named in `fail`. `within` measures one part of the page.
- * Animations that end are run to their end first; ones that repeat forever are left running. A field holding the cursor
- * loses it while the page is measured and gets it back after, with the page's own blur and focus handlers never told,
- * so a field shaded only while typing (from `:focus`) is not reported.
+ * Animations that end are run to their end first; ones that repeat forever are left running. The field holding the
+ * cursor is read from an unseen copy beside it, without the cursor or MUI's focused classes, so a field shaded only while
+ * typing (from `:focus` or MUI's state) is not reported and the cursor never moves.
  */
 export function reportLayout(page: Page, options?: { fail?: ('box' | 'edge')[]; within?: string; name?: string }): Promise<LayoutFinding[]>;

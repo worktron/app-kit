@@ -345,53 +345,6 @@ export async function expectQuietSignIn(page, start, { timeout = 10_000 } = {}) 
 export async function reportLayout(page, { fail = [], within, name = 'page' } = {}) {
   // A pointer left over a row paints its hover fill, which would read as a box, so it leaves the page first.
   await page.mouse.move(-1, -1);
-  // A field may be shaded while someone types in it, never at rest, and a press often leaves the cursor in the field it
-  // opened, so the cursor leaves a typed field while the page is measured and comes back once the picture is taken. The
-  // page hears neither move: its blur and focus events stop at the window, before any handler of the app's could close,
-  // save or replace the field. So a look drawn from :focus comes off, and one an app draws from its own state, such as
-  // MUI's Mui-focused class, stays.
-  const typing = await page.evaluateHandle((typed) => {
-    const at = document.activeElement;
-    if (!(at instanceof HTMLElement) || !at.matches(typed)) return null;
-    const quiet = (/** @type {Event} */ event) => event.stopImmediatePropagation();
-    const kinds = ['blur', 'focusout', 'focus', 'focusin'];
-    for (const kind of kinds) window.addEventListener(kind, quiet, true);
-    try {
-      at.blur();
-    } finally {
-      for (const kind of kinds) window.removeEventListener(kind, quiet, true);
-    }
-    return at;
-  }, TYPED);
-  try {
-    return await measureAndReport(page, { fail, within, name });
-  } finally {
-    // Quietly, as it left; a page that navigated while measuring keeps the error that says so.
-    await typing
-      .evaluate((at) => {
-        if (!at) return;
-        const quiet = (/** @type {Event} */ event) => event.stopImmediatePropagation();
-        const kinds = ['blur', 'focusout', 'focus', 'focusin'];
-        for (const kind of kinds) window.addEventListener(kind, quiet, true);
-        try {
-          at.focus({ preventScroll: true });
-        } finally {
-          for (const kind of kinds) window.removeEventListener(kind, quiet, true);
-        }
-      })
-      .catch(() => {});
-    await typing.dispose().catch(() => {});
-  }
-}
-
-/** A field to type in: a text-like input or a textarea. */
-const TYPED = 'input:not([type=checkbox]):not([type=radio]):not([type=hidden]):not([type=button]):not([type=submit]):not([type=reset]):not([type=range]):not([type=color]):not([type=file]):not([type=image]),textarea';
-
-/**
- * @param {import('@playwright/test').Page} page
- * @param {{ fail: ('box' | 'edge')[], within: string | undefined, name: string }} options
- */
-async function measureAndReport(page, { fail, within, name }) {
   const found = await page.evaluate(measureLayout, { within: within ?? null, typed: TYPED });
   const findings = found.map(({ rule, text, detail }) => ({ rule, text, detail }));
   for (const finding of findings) console.log(`[app-kit layout] ${finding.rule} "${finding.text}": ${finding.detail}`);
@@ -415,6 +368,9 @@ async function measureAndReport(page, { fail, within, name }) {
   }
   return findings;
 }
+
+/** A field to type in: a text-like input or a textarea. */
+const TYPED = 'input:not([type=checkbox]):not([type=radio]):not([type=hidden]):not([type=button]):not([type=submit]):not([type=reset]):not([type=range]):not([type=color]):not([type=file]):not([type=image]),textarea';
 
 /**
  * Runs in the page: every box and ragged edge, with where it is drawn. Sent to the page as its source, so it uses
@@ -625,8 +581,12 @@ function measureLayout({ within, typed }) {
     found.push({ rule: 'box', text, detail: chip ? `a chip (${why}): write it as a word` : why, ...at(box) });
   }
 
-  // A field to type in, shaded at rest: a fill on the field or its drawn control unlike the page behind it. The cursor
-  // has left it (reportLayout), so a shade drawn only while typing is not measured.
+  // A field to type in, shaded at rest: a fill on the field or its drawn control unlike the page behind it. A field may
+  // be shaded while someone types in it, and a press often leaves the cursor in the field it opened, so the field holding
+  // the cursor is read from a copy of its control laid beside it for the moment of reading, unseen and without the
+  // cursor or MUI's focused classes. The cursor never moves, so no handler of the page's runs. A look drawn from :focus
+  // or MUI's state is off on the copy; one an app draws from state of its own, or from :focus-within on a part around the
+  // field, is still on it and is reported.
   for (const field of root.querySelectorAll(typed)) {
     if (field.closest(NEVER) || field.closest(SELECTED) || field.closest('[data-layout-allows~=box]') || pinned(field) || !shown(field)) continue;
     const control = field.closest('.MuiInputBase-root') ?? field;
@@ -634,7 +594,22 @@ function measureLayout({ within, typed }) {
     const box = control.getBoundingClientRect();
     if (!box.width) continue;
     const page = behind(control);
-    if (![control, field].some((element) => { const color = getComputedStyle(element).backgroundColor; return alpha(color) > 0 && color !== page; })) continue;
+    let read = [control, field];
+    /** @type {Element | null} */
+    let copy = null;
+    if (control.contains(document.activeElement)) {
+      copy = /** @type {Element} */ (control.cloneNode(true));
+      for (const part of [copy, ...copy.querySelectorAll('*')]) part.classList.remove('Mui-focused', 'Mui-focusVisible');
+      copy.setAttribute('style', `${copy.getAttribute('style') ?? ''};position:absolute;visibility:hidden;pointer-events:none`);
+      control.after(copy);
+      read = [copy, copy.matches(typed) ? copy : (copy.querySelector(typed) ?? copy)];
+    }
+    const shaded = read.some((element) => {
+      const color = getComputedStyle(element).backgroundColor;
+      return alpha(color) > 0 && color !== page;
+    });
+    copy?.remove();
+    if (!shaded) continue;
     const label = field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement ? field.labels?.[0]?.textContent : null;
     const text = (label || field.getAttribute('aria-label') || field.getAttribute('placeholder') || field.tagName.toLowerCase()).trim().slice(0, 40);
     found.push({ rule: 'box', text, detail: 'shaded at rest; draw it with a rule under it and shade it only while typing', ...at(box) });
