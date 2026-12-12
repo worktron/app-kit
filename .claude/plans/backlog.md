@@ -1603,3 +1603,16 @@ Seen: web/lines.tsx's ConnectionLine ("You are offline. This page reconnects by 
 Fix: draw ConnectionLine through PinnedLine too (or its own pinned box), with room below the page's last row the way useRoomBelow gives it, and keep that room after the line goes, since removing it shortens a list scrolled to its end and the browser scrolls it down under the finger. Then apps drop their own wrappers: grammer's client/src/OfflineLine.tsx (pinned along the bottom, --offline-line variable, its test e2e/offline.e2e.ts) is the shape to fold in. Watch that the update line and the offline line do not draw over each other when both show.
 
 Done when: an app that places ConnectionLine moves nothing on the page as it appears and goes, held by a kit browser test that measures the page before and after.
+
+## offline-move-load · Fault: loadWaitingBuild reloads into the browser's error page while the page is offline
+Written by: grammer/app-kit-catch-up
+
+Goal: a move to another screen never swaps a working page for the browser's "no internet" page.
+
+Seen: web/new-build.ts loadWaitingBuild (origin/main at 6ef004a, v0.101.2, lines 86-96) checks only that a newer build was found and that no holdNewBuild hold is in place, then calls window.location.reload(). waiting.found never resets. So on a page that found a newer deploy while online, then lost its connection (a laptop on a train), the next move to another screen reloads with no network, and an app with no service worker shows the browser's error page instead of the next screen, until the person reconnects and reloads. Found by reading the code while planning grammer's catch-up, confirmed by Codex and a Claude reviewer; grammer works around it with its own hold while the server cannot be reached or navigator.onLine is false (app/client/src/OfflineLine.tsx useNoLoadWhileOffline), and its browser test app/e2e/offline.e2e.ts "a move while a change is on its way, or while offline, is drawn in place, and the newer deploy waits" fails with that hold switched off (the move reloads). Every other app calling loadWaitingBuild (checkpoint, friends-and-family, getter, mythic) has the gap.
+
+Fix: in loadWaitingBuild, also return false (and log "[app-kit] a newer build waits, offline: moving to <path> in place") while navigator.onLine is false or the kit's own serverReachable() is false; the reload while hidden or idle likely wants the same check. Then grammer's useNoLoadWhileOffline can go.
+
+Reproduce: in any app with loadWaitingBuild in its navigate, find a newer deploy (the page comes back in front a minute after it loaded, with the index page naming another entry), go offline (Playwright context.setOffline(true)), and click a link to another screen: the page navigates to the browser's error page.
+
+Done when: a move while offline with a newer build found is drawn in place and logs why, with a browser test in web/e2e; a CHANGES entry tells apps with their own offline hold they can drop it.
