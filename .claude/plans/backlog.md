@@ -1616,3 +1616,15 @@ Fix: in loadWaitingBuild, also return false (and log "[app-kit] a newer build wa
 Reproduce: in any app with loadWaitingBuild in its navigate, find a newer deploy (the page comes back in front a minute after it loaded, with the index page naming another entry), go offline (Playwright context.setOffline(true)), and click a link to another screen: the page navigates to the browser's error page.
 
 Done when: a move while offline with a newer build found is drawn in place and logs why, with a browser test in web/e2e; a CHANGES entry tells apps with their own offline hold they can drop it.
+
+## ask-model-side-step-model · Fault: askModel's sign-in answer and log name Claude Code's side-step model (Haiku) instead of the model asked
+Written by: mythic/ask-model-from-kit
+
+Goal: an app's [ask-model] log line and answer.model name the model a sign-in call asked for and answered with.
+Done when: a sign-in answer from a recorded envelope whose modelUsage lists Haiku first names the asked model, in a test.
+
+On the sign-in way, `signInAnswerOf` in `server/ask-model/sign-in.ts` (line 112 on main at 8b137d8) sets the answer's `model` to `Object.keys(envelope.modelUsage)[0]`. Claude Code lists in `modelUsage` the small model it uses for a side step of its own before the model the call asked for, so the first key is Haiku whatever `--model` said. The `[ask-model]` log line and `answer.model` then name the wrong model.
+
+Seen in mythic on 12 December 2026, every time (2 of 2 calls), on app-kit v0.92.0 and claude 2.1.346 on the owner's Mac: a scribe draft asked of the balanced model (claude-sonnet-5-5) logged `[ask-model] draft a psychiatry note: sign-in (~/.claude), claude-haiku-5-5 (the owner's Mac, not hosted), 3323 in, 1126 out, 8.3s`. The dollars come from `total_cost_usd` and are unaffected; only the name is wrong. mythic's highlights script records `MODELS.best.id` itself for this reason.
+
+Fix: take `request.model` when it is a key of `modelUsage`, else the key with the most output tokens, with a test built from a recorded Claude Code envelope that lists two models. Reproduce: `claude -p --model claude-sonnet-5-5 --output-format json 'Say hi.'` and read `modelUsage`'s key order.
