@@ -1628,3 +1628,15 @@ On the sign-in way, `signInAnswerOf` in `server/ask-model/sign-in.ts` (line 112 
 Seen in mythic on 12 December 2026, every time (2 of 2 calls), on app-kit v0.92.0 and claude 2.1.346 on the owner's Mac: a scribe draft asked of the balanced model (claude-sonnet-5-5) logged `[ask-model] draft a psychiatry note: sign-in (~/.claude), claude-haiku-5-5 (the owner's Mac, not hosted), 3323 in, 1126 out, 8.3s`. The dollars come from `total_cost_usd` and are unaffected; only the name is wrong. mythic's highlights script records `MODELS.best.id` itself for this reason.
 
 Fix: take `request.model` when it is a key of `modelUsage`, else the key with the most output tokens, with a test built from a recorded Claude Code envelope that lists two models. Reproduce: `claude -p --model claude-sonnet-5-5 --output-format json 'Say hi.'` and read `modelUsage`'s key order.
+
+## kit-features-name-built · Fault: the check for the name before the code reads only index.html as committed, so Timescale reads as lacking a name it draws
+
+Written by: timescale/app-kit-catch-up
+
+Goal: `scripts/kit-features.ts`'s "the name drawn before the code, never a blank page" (NAME_BEFORE_THE_CODE, about line 274 at v0.101.2) looks for a `#root:empty::before` rule with a content in the index.html files the app tracks. Timescale writes that rule at build time instead: `client/vite.config.ts` adds `firstFrameStyle` from `client/src/theme/firstFrame.ts` beside the kit's `firstPaint`, so its committed `client/index.html` has no such rule while its built `client/dist/index.html` has `#root:empty::before { content: 'timescale'; …`, and Timescale's own `e2e/first-frame.e2e.ts` holds the picture. So every `bun scripts/owed.ts <timescale checkout>` lists it under "lacks", on 2026-12-14 at v0.101.2, every run, and the apps report would send a thread after a gap Timescale does not have. Ruled out: the "whileReturning null" branch (Timescale passes `<BarWordmark />`).
+
+To reproduce: from app-kit's checkout, `bun scripts/owed.ts <a timescale checkout on main>` prints "lacks (listed, never holds): the name drawn before the code, never a blank page".
+
+Done when: the check counts a name drawn by a rule the app's Vite config adds to the page at build (read from the config and the files it imports, or from the built page when one is there), test/kit-features-entries.test.ts has a made-up app that writes it that way and reads as having it, and Timescale reads as having it.
+
+Touches: scripts/kit-features.ts, test/kit-features-entries.test.ts.
