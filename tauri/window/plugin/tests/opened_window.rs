@@ -5,7 +5,10 @@
 // window.opener's page and an answer from the app through the grant. A second window.open with the same name must load
 // in the same window and bring it forward, a window.open with no size and the opened page's link to another site must
 // go out (to a stand-in for the default browser, so none opens), and once the opened window is closed the main page
-// must still reach the app and a new popup must open a window again.
+// must still reach the app and a new popup must open a window again. An app's window-state plugin holds a size saved for
+// the opened window's label in an earlier run, which must not replace the size the page asked for, and the popup moving
+// on by itself must not bring it forward. On Windows the test ends by closing the main window with a popup open, which
+// must close the popup too, so the app quits.
 //
 // On the Mac the process is barred from the Dock and the menu bar and never activates, and every window is borderless,
 // far off every screen, fully transparent and deaf to the mouse: the opened window is made so while still hidden, before
@@ -24,7 +27,9 @@ mod real {
     use std::time::{Duration, Instant};
 
     use tauri::webview::PageLoadEvent;
-    use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindow, Wry};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, Wry};
+    use tauri_plugin_window_state::StateFlags;
     use tauri_plugin_app_kit_window::{Site, MAIN, OPENED_PREFIX};
 
     /// How long the test waits for a page to load or a window to open before it calls the step failed. Each takes well
@@ -34,6 +39,13 @@ mod real {
     const LOOK_EVERY: Duration = Duration::from_millis(50);
     /// The opened page's report once the app has answered it: the address it was opened on, then what it found.
     const ANSWERED: &str = "&storage=from-main&opener=%2F&app=answered";
+
+    /// The size the page asks for, and the one an earlier run's window-state saved for opened-1, in pixels.
+    const ASKED: (f64, f64) = (640.0, 480.0);
+    const SAVED: (u32, u32) = (1100, 800);
+
+    /// Set once the test closes the main window on Windows, when the app quitting is the step passing.
+    static CLOSING_MAIN: AtomicBool = AtomicBool::new(false);
 
     /// The plugin's log lines, as the app's log file would hold them.
     static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -135,6 +147,20 @@ mod real {
         }
     }
 
+    /// A window-state file as an earlier run left it, with opened-1 at another size and far off every screen, in a
+    /// folder of this run's own.
+    fn saved_state() -> String {
+        let folder = std::env::temp_dir().join(format!("app-kit-opened-window-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("window-state.json");
+        let saved = serde_json::json!({ "opened-1": {
+            "width": SAVED.0, "height": SAVED.1, "x": -40000, "y": -40000, "prev_x": -40000, "prev_y": -40000,
+            "maximized": false, "visible": false, "decorated": true, "fullscreen": false,
+        }});
+        std::fs::write(&file, saved.to_string()).unwrap();
+        file.to_string_lossy().into_owned()
+    }
+
     pub fn main() {
         log::set_logger(&Lines).unwrap();
         log::set_max_level(log::LevelFilter::Info);
@@ -162,7 +188,11 @@ mod real {
         let builder = tauri_plugin_app_kit_window::single_instance(builder);
         #[cfg(target_os = "macos")]
         let builder = builder.activate_ignoring_other_apps(false);
+        // As the README's shell registers it, with the file in this run's folder: window-state joins its name to the
+        // app's folder, which an absolute path replaces.
+        let window_state = tauri_plugin_window_state::Builder::new().with_state_flags(StateFlags::all() - StateFlags::VISIBLE).with_filename(saved_state()).build();
         let app = builder
+            .plugin(window_state)
             .plugin(tauri_plugin_opener::init())
             .plugin(site.plugin())
             .plugin(watcher)
@@ -195,8 +225,13 @@ mod real {
                 finish(1, "failed: the opened window was never logged");
             }
             println!("ok: the popup opened {}, which shares the main page's storage, has it as window.opener and is answered by the app", first.label());
+            let size = first.inner_size().unwrap().to_logical::<f64>(first.scale_factor().unwrap());
+            if (size.width - ASKED.0).abs() > 1.0 || (size.height - ASKED.1).abs() > 1.0 {
+                finish(1, &format!("failed: the popup opened at {}x{}, not the {}x{} the page asked for", size.width, size.height, ASKED.0, ASKED.1));
+            }
+            println!("ok: the popup opened at the size its page asked for, over the size window-state saved for its label");
 
-            let forward = format!("brought {} forward for a page of http://127.0.0.1", first.label());
+            let forward = format!("brought {} forward for a window.open of its name", first.label());
             let before = logged_times(&forward);
             main.eval(popup("/films?image=2")).unwrap();
             let again = opened_on(&handle, "/films?image=2");
@@ -205,6 +240,16 @@ mod real {
             }
             wait_until("the window found again by its name was never brought forward", || logged_times(&forward) > before);
             println!("ok: a second window.open with the same name loads in {} and brings it forward", first.label());
+
+            // The popup moving on by itself: once its next page has reported, which comes after any load's start, no
+            // window was brought forward for it.
+            let after_open = logged_times(&forward);
+            first.eval("location.href = '/films?image=5'").unwrap();
+            opened_on(&handle, "/films?image=5");
+            if logged_times(&forward) != after_open {
+                finish(1, "failed: the popup moving on by itself was brought forward");
+            }
+            println!("ok: the popup moving on to another page by itself stays where it is");
 
             main.eval("window.open('/films?image=3', 'tab')").unwrap();
             wait_until("a window.open with no size was never sent out", || was_sent_out("http://127.0.0.1"));
@@ -215,7 +260,7 @@ mod real {
 
             first.eval("location.href = 'https://elsewhere.example.com/'").unwrap();
             wait_until("the opened page's link to another site was never sent out", || was_sent_out("https://elsewhere.example.com/"));
-            if reported(&first) != format!("/films?image=2{ANSWERED}") {
+            if reported(&first) != format!("/films?image=5{ANSWERED}") {
                 finish(1, &format!("failed: the opened window left its page for {}", reported(&first)));
             }
             println!("ok: a link to another site from the opened window goes to the default browser and the window stays");
@@ -231,9 +276,25 @@ mod real {
             }
             #[cfg(target_os = "macos")]
             mac::hold_off_screen("once the second popup opened");
-            finish(0, "ok: once the opened window closes the main page still reaches the app, and a popup opens a new window");
+            println!("ok: once the opened window closes the main page still reaches the app, and a popup opens a new window");
+            #[cfg(target_os = "macos")]
+            finish(0, "ok: the Mac's main window hides when closed, so the popup stays");
+            #[cfg(target_os = "windows")]
+            {
+                CLOSING_MAIN.store(true, Ordering::SeqCst);
+                main.close().unwrap();
+                wait_until("closing the main window left the app running", || false);
+            }
         });
-        app.run(|_, _| {});
+        app.run(|_, event| {
+            // Tauri quits only once no window is left, so the app quitting after the main window closed is the popup
+            // having closed with it.
+            if let RunEvent::Exit = event {
+                if CLOSING_MAIN.load(Ordering::SeqCst) && logged_times("the main window was closed, so the window its pages opened closes with it") == 1 {
+                    finish(0, "ok: closing the main window closed the popup with it, and the app quit");
+                }
+            }
+        });
         finish(1, "failed: the app ended before the test did");
     }
 

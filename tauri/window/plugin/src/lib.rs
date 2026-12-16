@@ -260,7 +260,8 @@ impl Site {
     /// target=_blank out, and on the iPhone this plugin's script send window.open out. It names the windows a page opens
     /// as well as the main one, so a page in either has what the app grants. On the Mac an opened window's calls into
     /// the app arrive as the main window's anyway: wry builds it on the main window's web view setup, whose handler they
-    /// reach.
+    /// reach. It grants the plugin's command that brings an opened window forward when a page's window.open finds it
+    /// by its name (`OPEN_BY_NAME_SCRIPT`).
     pub fn capability(&self) -> CapabilityBuilder {
         let origin = self.address.origin().ascii_serialization();
         CapabilityBuilder::new("app-kit-window-page")
@@ -270,6 +271,7 @@ impl Site {
             .window(OPENED_WINDOWS)
             .permission("opener:allow-open-url")
             .permission("opener:allow-default-urls")
+            .permission(BRING_FORWARD_PERMISSION)
     }
 
     /// The window, opening on `start`: the site itself, or a page the app bundles that goes on to it. The app adds
@@ -288,6 +290,8 @@ impl Site {
 
     /// What every window onto the site has on its web view, the main one and the ones its pages open.
     fn site_webview<'a, R: Runtime, M: Manager<R>>(&self, builder: WebviewWindowBuilder<'a, R, M>) -> WebviewWindowBuilder<'a, R, M> {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let builder = builder.initialization_script(OPEN_BY_NAME_SCRIPT);
         // WebKit suspends a hidden page after about five minutes, which would stop a page's polls and alerts while the
         // window is closed, when they matter most.
         #[cfg(target_os = "macos")]
@@ -318,7 +322,7 @@ impl Site {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     fn opened_window<R: Runtime>(&self, app: &AppHandle<R>, url: &Url, features: NewWindowFeatures) -> tauri::Result<WebviewWindow<R>> {
         let label = format!("{OPENED_PREFIX}{}", OPENED_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1);
-        let centered = features.position().is_none();
+        let (size, position) = (features.size(), features.position());
         let (opener_app, site) = (app.clone(), self.clone());
         // WebKit and WebView2 load the popup's address into the web view once it is handed back, so it starts blank.
         let blank = WebviewUrl::External("about:blank".parse().expect("about:blank is an address"));
@@ -329,9 +333,24 @@ impl Site {
             .on_document_title_changed(|window, title| {
                 let _ = window.set_title(&title);
             })
-            .on_new_window(move |url, features| new_window(&opener_app, &site, url, features));
-        let builder = if centered { builder.center() } else { builder };
+            .on_new_window(move |url, features| new_window(&opener_app, &site, url, features))
+            .initialization_script(opened_label_script(&label));
         let window = self.site_webview(builder).build()?;
+        // An app's window-state plugin puts back, as the window is built, what it saved for this label in an earlier
+        // run, since the labels count from 1 in every run, so the page's size and place go back over it.
+        if window.is_fullscreen().unwrap_or(false) {
+            let _ = window.set_fullscreen(false);
+        }
+        if window.is_maximized().unwrap_or(false) {
+            let _ = window.unmaximize();
+        }
+        if let Some(size) = size {
+            let _ = window.set_size(size);
+        }
+        let _ = match position {
+            Some(position) => window.set_position(position),
+            None => window.center(),
+        };
         #[cfg(target_os = "macos")]
         if let (Some(opened), Ok(ns_window)) = (self.opened_test, window.ns_window()) {
             opened(ns_window);
@@ -394,13 +413,17 @@ impl Site {
             #[cfg(not(any(target_os = "ios", target_os = "android")))]
             let _ = webview;
         });
-        // The Settings window's switch, which only that window is granted (settings.rs).
+        // The Settings window's switch, which only that window is granted (settings.rs), and bringing an opened window
+        // forward, which the site's windows are (`capability`).
         #[cfg(target_os = "macos")]
         let builder = builder.invoke_handler(tauri::generate_handler![
             settings::open_at_login_status,
             settings::open_at_login_set,
-            settings::open_login_items
+            settings::open_login_items,
+            bring_forward
         ]);
+        #[cfg(target_os = "windows")]
+        let builder = builder.invoke_handler(tauri::generate_handler![bring_forward]);
         builder
             .setup(move |app, _api| {
                 if app.try_state::<tauri_plugin_opener::Opener<R>>().is_none() {
@@ -440,10 +463,6 @@ impl Site {
             })
             .on_navigation(move |webview, url| navigation(webview, url, &for_navigation))
             .on_page_load(move |webview, payload| {
-                #[cfg(any(target_os = "macos", target_os = "windows"))]
-                if is_opened(webview.label()) && payload.event() == PageLoadEvent::Started && for_load.on_site(payload.url()) {
-                    bring_opened_forward(webview, payload.url());
-                }
                 if on_main(webview.label()) && payload.event() == PageLoadEvent::Finished {
                     log::info!("{}", loaded_line(payload.url()));
                     #[cfg(target_os = "macos")]
@@ -505,15 +524,47 @@ fn new_window<R: Runtime>(app: &AppHandle<R>, site: &Site, url: Url, features: N
     NewWindowResponse::Deny
 }
 
-/// Brings an opened window forward as its page moves to a new page of the site, as when a later window.open with its
-/// name loads the next picture in it: WebKit ignores a page's focus() in an app, and WebView2 does not say it honors it.
+/// The permission for `bring_forward`, which Tauri names from the command in build.rs.
+const BRING_FORWARD_PERMISSION: &str = "app-kit-window:allow-bring-forward";
+/// Where an opened window's pages hold its label, which `OPEN_BY_NAME_SCRIPT` reads from the window window.open
+/// returns.
+const OPENED_LABEL_NAME: &str = "__APP_KIT_OPENED_WINDOW__";
+
+/// Every page in a window onto the site, on the Mac and Windows: a window.open that returns one of the app's opened
+/// windows, found again by its name, asks the app to bring it forward, since WebKit ignores a page's focus() in an app
+/// and WebView2 does not say it honors it. The returned window is still on its last page as window.open returns, which
+/// holds its label. Only a page's own window.open does this, so a popup that reloads or moves on by itself stays behind.
+const OPEN_BY_NAME_SCRIPT: &str = r#"(() => {
+  const open = window.open;
+  window.open = function (...args) {
+    const opened = open.apply(this, args);
+    let label;
+    try {
+      label = opened && opened.__APP_KIT_OPENED_WINDOW__;
+    } catch (_) {}
+    const internals = window.__TAURI_INTERNALS__;
+    if (typeof label === 'string' && internals) internals.invoke('plugin:app-kit-window|bring_forward', { label }).catch(() => {});
+    return opened;
+  };
+})();"#;
+
+/// The script that puts an opened window's label on each of its pages, for `OPEN_BY_NAME_SCRIPT` in its opener.
+fn opened_label_script(label: &str) -> String {
+    format!("Object.defineProperty(window, '{OPENED_LABEL_NAME}', {{ value: {} }});", serde_json::Value::from(label))
+}
+
+/// Brings an opened window forward when a page's window.open found it by its name (`OPEN_BY_NAME_SCRIPT`), and
+/// nothing else: the label is any window's but only an opened one's is acted on.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-fn bring_opened_forward<R: Runtime>(webview: &Webview<R>, url: &Url) {
-    let window = webview.window();
+#[tauri::command]
+fn bring_forward<R: Runtime>(app: AppHandle<R>, label: String) {
+    let Some(window) = app.get_webview_window(&label).filter(|_| is_opened(&label)) else {
+        return;
+    };
     let _ = window.show();
     let _ = window.unminimize();
     let _ = window.set_focus();
-    log::info!("brought {} forward for a page of {}", webview.label(), loggable(url));
+    log::info!("brought {label} forward for a window.open of its name");
 }
 
 /// Shows the window once the window-state plugin has put it back where it was. That plugin maximizes a window by a
@@ -1097,6 +1148,26 @@ mod tests {
             assert!(!on_site_window(label), "{label}");
         }
         assert!(format!("{OPENED_PREFIX}1").starts_with(OPENED_WINDOWS.trim_end_matches('*')));
+    }
+
+    // A page's window.open finds an opened window's label on its page, and the site's grant lets it ask for that window
+    // to come forward from the main window and an opened one, and from nowhere else.
+    #[test]
+    fn a_page_may_bring_the_window_its_window_open_found_forward() {
+        use tauri::ipc::Origin;
+        assert!(OPEN_BY_NAME_SCRIPT.contains(&format!("opened.{OPENED_LABEL_NAME}")));
+        assert!(OPEN_BY_NAME_SCRIPT.contains("'plugin:app-kit-window|bring_forward', { label }"));
+        assert_eq!(opened_label_script("opened-3"), format!("Object.defineProperty(window, '{OPENED_LABEL_NAME}', {{ value: \"opened-3\" }});"));
+        let mut authority = crate::test_support::plugin_authority();
+        authority.add_capability(site().capability()).unwrap();
+        let command = "plugin:app-kit-window|bring_forward";
+        let page = Origin::Remote { url: "https://app.example.com/films".parse().unwrap() };
+        for label in [MAIN, "opened-1"] {
+            assert!(authority.resolve_access(command, label, label, &page).is_some(), "{label}");
+        }
+        assert!(authority.resolve_access(command, "other", "other", &page).is_none());
+        let elsewhere = Origin::Remote { url: "https://elsewhere.example.com/".parse().unwrap() };
+        assert!(authority.resolve_access(command, MAIN, MAIN, &elsewhere).is_none());
     }
 
     #[test]

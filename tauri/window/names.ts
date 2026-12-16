@@ -93,6 +93,8 @@ export const SETTINGS_PAGE = 'settings.html';
 export const SETTINGS_PAGE_SETTINGS = '__APP_KIT_SETTINGS_PAGE__';
 /** The plugin's commands behind the switch that opens the app at login (plugin/build.rs), called as `plugin:app-kit-window|<command>`. */
 export const OPEN_AT_LOGIN_COMMANDS = ['open_at_login_status', 'open_at_login_set', 'open_login_items'] as const;
+/** The plugin's command that brings a window a page opened forward when the page's window.open finds it by its name (plugin/src/lib.rs). */
+export const BRING_FORWARD_COMMAND = 'bring_forward';
 /** What the switch is told the login item is, as macOS reports it (plugin/src/login_item.rs). */
 export const OPEN_AT_LOGIN_STATES = ['enabled', 'requires-approval', 'off', 'not-available'] as const;
 

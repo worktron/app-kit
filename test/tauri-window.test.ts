@@ -58,6 +58,7 @@ import {
   MENU_CHECK_VARIABLE,
   MAC_RELEASE_VARIABLE,
   OPEN_AT_LOGIN_COMMANDS,
+  BRING_FORWARD_COMMAND,
   OPEN_AT_LOGIN_STATES,
   OPEN_HOST,
   openAppLink,
@@ -171,7 +172,10 @@ test('the Settings window, its page and its commands go by the names the page an
   expect(constant(settings, 'SETTINGS_PAGE')).toBe(SETTINGS_PAGE);
   expect(constant(settings, 'SETTINGS_PAGE_SETTINGS')).toBe(SETTINGS_PAGE_SETTINGS);
   const build = read('build.rs');
-  expect(build).toContain(`const COMMANDS: &[&str] = &[${OPEN_AT_LOGIN_COMMANDS.map((command) => `"${command}"`).join(', ')}];`);
+  expect(build).toContain(`const COMMANDS: &[&str] = &[${[...OPEN_AT_LOGIN_COMMANDS, BRING_FORWARD_COMMAND].map((command) => `"${command}"`).join(', ')}];`);
+  const lib = read('src/lib.rs');
+  expect(lib).toContain(`"app-kit-window:allow-${BRING_FORWARD_COMMAND.replaceAll('_', '-')}"`);
+  expect(lib).toContain(`fn ${BRING_FORWARD_COMMAND}<`);
   // Tauri names each command's permission allow-<command, with dashes>, which the window's grant names.
   for (const command of OPEN_AT_LOGIN_COMMANDS) {
     expect(settings).toContain(`"app-kit-window:allow-${command.replaceAll('_', '-')}"`);
