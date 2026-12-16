@@ -28,6 +28,7 @@ mod real {
 
     use tauri::webview::PageLoadEvent;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use tauri::ipc::CapabilityBuilder;
     use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, Wry};
     use tauri_plugin_window_state::StateFlags;
     use tauri_plugin_app_kit_window::{Site, MAIN, OPENED_PREFIX};
@@ -133,7 +134,7 @@ mod real {
             const opener = window.opener ? encodeURIComponent(window.opener.location.pathname) : 'none';
             const report = (app) => history.replaceState(null, '', here + '&storage=' + localStorage.getItem('shared') + '&opener=' + opener + '&app=' + app);
             const internals = window.__TAURI_INTERNALS__;
-            if (internals) internals.invoke('plugin:app|version').then(() => report('answered'), () => report('refused'));
+            if (internals) internals.invoke('plugin:app-kit-window|bring_forward', { label: 'none' }).then(() => report('answered'), () => report('refused'));
             else report('unreachable');
             </script>";
         for stream in listener.incoming() {
@@ -161,6 +162,26 @@ mod real {
         file.to_string_lossy().into_owned()
     }
 
+    /// Tauri's permission check as an app's build makes it for this plugin, from the permission files the plugin's build
+    /// wrote (as src/test_support.rs reads them, read from this checkout: every app-kit checkout shares one build folder).
+    fn plugin_authority() -> tauri::ipc::RuntimeAuthority {
+        use tauri::utils::acl::manifest::{Manifest, PermissionFile};
+        use tauri::utils::acl::resolved::Resolved;
+        let listed = concat!(env!("OUT_DIR"), "/tauri-plugin-app-kit-window-permission-files");
+        let paths: Vec<String> = serde_json::from_str(&std::fs::read_to_string(listed).unwrap()).unwrap();
+        let here = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("permissions");
+        let files: Vec<PermissionFile> = paths
+            .iter()
+            .map(|path| {
+                let path = path.replace('\\', "/");
+                let within = path.rsplit_once("/permissions/").map_or(path.as_str(), |(_, within)| within);
+                toml::from_str(&std::fs::read_to_string(here.join(within)).unwrap()).unwrap()
+            })
+            .collect();
+        let acl = [("app-kit-window".to_string(), Manifest::new(files, None))].into_iter().collect();
+        tauri::ipc::RuntimeAuthority::new(acl, Resolved::default())
+    }
+
     pub fn main() {
         log::set_logger(&Lines).unwrap();
         log::set_max_level(log::LevelFilter::Info);
@@ -183,6 +204,7 @@ mod real {
         let window_site = site.clone();
         let mut context = tauri::test::mock_context(tauri::test::noop_assets());
         context.config_mut().identifier = "com.example.openedwindow".into();
+        *context.runtime_authority_mut() = plugin_authority();
         let builder = tauri::Builder::default();
         #[cfg(target_os = "windows")]
         let builder = tauri_plugin_app_kit_window::single_instance(builder);
@@ -199,9 +221,12 @@ mod real {
             .setup(move |app| {
                 #[cfg(target_os = "macos")]
                 app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
-                // The app's own grant on top of the kit's, as an app adds one: here the app's version, which answers
-                // and does nothing else.
-                app.add_capability(window_site.capability().permission("core:app:allow-version"))?;
+                // The site's windows and pages, with the one permission the test's pages use: the test's stand-in app
+                // knows only this plugin's permissions, where an app's build knows every plugin's and the site's whole
+                // grant (src/lib.rs's tests hold what it names).
+                let mut grant = CapabilityBuilder::new("opened-window-test").remote(format!("{}*", address.as_str())).window(MAIN).window(format!("{OPENED_PREFIX}*"));
+                grant = grant.permission("app-kit-window:allow-bring-forward");
+                app.add_capability(grant)?;
                 window_site.window(app, WebviewUrl::External(address)).build()?;
                 Ok(())
             })
@@ -267,7 +292,7 @@ mod real {
 
             first.close().unwrap();
             wait_until("the opened window never closed", || opened(&handle).is_empty());
-            main.eval("window.__TAURI_INTERNALS__.invoke('plugin:app|version').then(() => history.replaceState(null, '', '/?app=answered'), () => history.replaceState(null, '', '/?app=refused'))").unwrap();
+            main.eval("window.__TAURI_INTERNALS__.invoke('plugin:app-kit-window|bring_forward', { label: 'none' }).then(() => history.replaceState(null, '', '/?app=answered'), () => history.replaceState(null, '', '/?app=refused'))").unwrap();
             wait_until("the main page lost the app once the opened window closed", || reported(&main) == "/?app=answered");
             main.eval(popup("/films?image=4")).unwrap();
             let next = opened_on(&handle, "/films?image=4");

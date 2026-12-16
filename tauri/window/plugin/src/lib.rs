@@ -1061,7 +1061,7 @@ mod tests {
         assert_eq!(capability.remote.unwrap().urls, vec!["http://localhost:5058/*".to_string()]);
         assert_eq!(capability.windows, vec![MAIN.to_string(), "opened-*".to_string()]);
         let permissions: Vec<&str> = capability.permissions.iter().map(|entry| entry.identifier().get()).collect();
-        assert_eq!(permissions, ["opener:allow-open-url", "opener:allow-default-urls"]);
+        assert_eq!(permissions, ["opener:allow-open-url", "opener:allow-default-urls", BRING_FORWARD_PERMISSION]);
     }
 
     fn start_page() -> StartPage {
@@ -1154,12 +1154,20 @@ mod tests {
     // to come forward from the main window and an opened one, and from nowhere else.
     #[test]
     fn a_page_may_bring_the_window_its_window_open_found_forward() {
-        use tauri::ipc::Origin;
+        use tauri::ipc::{Origin, RuntimeCapability};
         assert!(OPEN_BY_NAME_SCRIPT.contains(&format!("opened.{OPENED_LABEL_NAME}")));
         assert!(OPEN_BY_NAME_SCRIPT.contains("'plugin:app-kit-window|bring_forward', { label }"));
         assert_eq!(opened_label_script("opened-3"), format!("Object.defineProperty(window, '{OPENED_LABEL_NAME}', {{ value: \"opened-3\" }});"));
+        // The site's grant names it (its whole list is held above); the check here has the plugin's permissions alone,
+        // so it takes the grant's pages and windows with that one permission.
+        let CapabilityFile::Capability(granted) = site().capability().build() else { panic!("one capability") };
+        assert!(granted.permissions.iter().any(|entry| entry.identifier().get() == BRING_FORWARD_PERMISSION));
+        let mut grant = CapabilityBuilder::new("bring-forward").remote("https://app.example.com/*".into()).local(true).permission(BRING_FORWARD_PERMISSION);
+        for window in &granted.windows {
+            grant = grant.window(window.clone());
+        }
         let mut authority = crate::test_support::plugin_authority();
-        authority.add_capability(site().capability()).unwrap();
+        authority.add_capability(grant).unwrap();
         let command = "plugin:app-kit-window|bring_forward";
         let page = Origin::Remote { url: "https://app.example.com/films".parse().unwrap() };
         for label in [MAIN, "opened-1"] {
