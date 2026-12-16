@@ -113,7 +113,15 @@ mod real {
     /// Waits for the one opened window's page to report from `path`, and returns that window.
     fn opened_on(app: &AppHandle<Wry>, path: &str) -> WebviewWindow<Wry> {
         let wanted = format!("{path}{ANSWERED}");
-        wait_until(&format!("no opened window reported {wanted}"), || opened(app).iter().any(|window| reported(window) == wanted));
+        let started = Instant::now();
+        while !opened(app).iter().any(|window| reported(window) == wanted) {
+            if started.elapsed() > GIVE_UP_AFTER {
+                let windows: Vec<_> = opened(app).iter().map(|window| format!("{} on {}", window.label(), reported(window))).collect();
+                let main = app.get_webview_window(MAIN).map(|window| reported(&window)).unwrap_or_default();
+                finish(1, &format!("failed: no opened window reported {wanted}; opened windows: {windows:?}; the main window on {main}; the plugin logged {:?}; sent out {:?}", LINES.lock().unwrap(), SENT_OUT.lock().unwrap()));
+            }
+            std::thread::sleep(LOOK_EVERY);
+        }
         let windows = opened(app);
         if windows.len() != 1 {
             finish(1, &format!("failed: {} opened windows where one was wanted: {:?}", windows.len(), windows.iter().map(reported).collect::<Vec<_>>()));
