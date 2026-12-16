@@ -93,6 +93,20 @@ pub(crate) fn launched_with_link<R: Runtime>(app: &AppHandle<R>, site: &Site) {
     }
 }
 
+/// Closes every window the site's pages opened (`Site::opened_window`) as the main window closes, so the app quits
+/// as Windows apps do once its main window is closed.
+pub(crate) fn close_opened<R: Runtime>(app: &AppHandle<R>) {
+    let opened: Vec<_> = app.webview_windows().into_iter().filter(|(label, _)| crate::is_opened(label)).collect();
+    if opened.is_empty() {
+        return;
+    }
+    let which = if opened.len() == 1 { "the window its pages opened closes".to_string() } else { format!("the {} windows its pages opened close", opened.len()) };
+    log::info!("the main window was closed, so {which} with it");
+    for (_, window) in opened {
+        let _ = window.close();
+    }
+}
+
 /// Brings the window to the front, out of the taskbar if it was minimized.
 pub(crate) fn bring_forward<R: Runtime>(app: &AppHandle<R>) {
     if let Some(window) = app.get_webview_window(MAIN) {

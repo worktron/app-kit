@@ -1,0 +1,37 @@
+# The window plugin's real-window test of a page's popup opened as a window of the app's own
+# (tauri/window/plugin/tests/opened_window.rs), on GitHub's Windows machine, since no Windows machine is on hand and
+# the Mac's gates only lint the plugin for Windows. It runs on every push that changes the plugin, a branch's included,
+# and is not a landing gate: a thread reads its run before it asks to land a change to the plugin's windows.
+name: Window plugin on Windows
+
+on:
+  push:
+    paths:
+      - "tauri/window/plugin/**"
+      - ".github/workflows/windows-window-test.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  opened-window:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: tauri/window/plugin
+    steps:
+      - uses: actions/checkout@v4
+      # WebView2 ships with Windows 11 and Edge, but the runner image does not promise its runtime, so it is installed
+      # when the machine lacks it.
+      - name: WebView2 runtime
+        shell: pwsh
+        run: |
+          $key = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          if (Test-Path $key) { "WebView2 runtime $((Get-ItemProperty $key).pv) is installed" } else {
+            Invoke-WebRequest https://go.microsoft.com/fwlink/p/?LinkId=2124703 -OutFile "$env:RUNNER_TEMP\webview2.exe"
+            Start-Process "$env:RUNNER_TEMP\webview2.exe" -ArgumentList '/silent', '/install' -Wait
+            "WebView2 runtime installed"
+          }
+      - name: The opened-window test
+        run: cargo test --locked --test opened_window

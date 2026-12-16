@@ -60,9 +60,18 @@ pub(crate) fn link_decision(url: &Url, site: &Url, kept: &[String]) -> Link {
     }
 }
 
-/// What the window does with a page's request for a new window, as a link with target=_blank or window.open: it opens
-/// no second window, so a web page goes to the browser, the site's own included, and mail, phone and text links to
-/// their apps.
+/// Whether a page's request for a new window opens a window of the app's own: a popup, which asks for a size as
+/// window.open(address, name, "popup,width=…,height=…") does, of the site's own origin, on the Mac and Windows. A
+/// browser opens such a request as a window of its own and one with no size as a tab, which the app has none of, so a
+/// link with target=_blank or a window.open with no size still goes to the browser. Desktop sign-in's browser page always
+/// goes out, since Google refuses to sign in inside the app, and a subdomain, such as the sign-in service's, is another
+/// site's page here.
+pub(crate) fn opens_own_window(url: &Url, site: &Url, sized: bool) -> bool {
+    sized && matches!(url.scheme(), "http" | "https") && url.origin() == site.origin() && url.path() != SIGN_IN_PATH
+}
+
+/// What the window does with any other request for a new window: a web page goes to the browser, the site's own
+/// included, and mail, phone and text links to their apps.
 pub(crate) fn new_window_decision(url: &Url) -> Link {
     match url.scheme() {
         "http" | "https" | "mailto" | "tel" | "sms" => Link::SendOut,
@@ -157,6 +166,28 @@ mod tests {
         }
         for link in ["file:///etc/passwd", "javascript:alert(1)", "com.example.app://restart", "about:blank"] {
             assert_eq!(new_window_decision(&url(link)), Link::Refuse, "{link}");
+        }
+    }
+
+    #[test]
+    fn a_popup_of_the_sites_own_origin_opens_a_window_of_the_apps_own_and_nothing_else_does() {
+        let site = url("https://app.example.com/start");
+        for popup in ["https://app.example.com/visits/7?image=2&slice=4", "https://app.example.com/", "https://app.example.com/films#here"] {
+            assert!(opens_own_window(&url(popup), &site, true), "{popup}");
+            // With no size a browser opens a tab, which the app has none of, so it goes to the browser as before.
+            assert!(!opens_own_window(&url(popup), &site, false), "{popup} without a size");
+        }
+        for other in [
+            "https://app.example.com/desktop-sign-in?nonce=0b6e&account=choose",
+            "https://clerk.app.example.com/v1/client",
+            "http://app.example.com/",
+            "https://app.example.com:8443/",
+            "https://example.com/",
+            "about:blank",
+            "mailto:someone@example.com",
+            "javascript:alert(1)",
+        ] {
+            assert!(!opens_own_window(&url(other), &site, true), "{other}");
         }
     }
 

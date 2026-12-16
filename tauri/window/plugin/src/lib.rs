@@ -6,6 +6,9 @@
 //! - `<scheme>://open`, which any web page can open to bring the window to the front, as a Dock click does;
 //! - links: the site stays in the window, other sites go to the default browser, mail, phone and text links to their
 //!   apps, and anything else does nothing (links.rs);
+//! - on the Mac and Windows, a popup of the site's own origin (window.open with a size) opened as a window of the app's
+//!   own, on the opener's web view setup so it shares its storage and window.opener, with the main window's grant and
+//!   link rules, found again by its name and brought forward each time its page moves (`Site::opened_window`);
 //! - the page's grant, named as local and remote, since a built app counts a page under frontendDist as local;
 //! - the kit's start page (../start/index.html), which the window opens on and which goes on to the site once it
 //!   answers, and otherwise says it cannot reach it (`Site::start_page_window`);
@@ -70,10 +73,10 @@ pub use settings::SETTINGS_WINDOW;
 #[cfg(target_os = "windows")]
 pub use windows::single_instance;
 
-use links::{link_decision, loggable, new_window_decision, Link};
+use links::{link_decision, loggable, new_window_decision, opens_own_window, Link};
 use tauri::ipc::CapabilityBuilder;
 use tauri::plugin::{Builder, TauriPlugin};
-use tauri::webview::{NewWindowResponse, PageLoadEvent};
+use tauri::webview::{NewWindowFeatures, NewWindowResponse, PageLoadEvent};
 use tauri::window::Color;
 use tauri::{AppHandle, Manager, RunEvent, Runtime, Url, Webview, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use tauri_plugin_opener::OpenerExt;
@@ -86,6 +89,17 @@ use tauri::menu::{MenuItem, MenuItemBuilder};
 /// The window's label. The plugin acts on this window only, so a second window an app opens closes, keeps its zoom
 /// and follows its own links.
 pub const MAIN: &str = "main";
+
+/// The start of the label of each window a page of the site opens as a popup (`Site::opened_window`): `opened-1`,
+/// `opened-2` and on, never used twice in a run.
+pub const OPENED_PREFIX: &str = "opened-";
+
+/// The grant's name for every opened window, which Tauri matches against a window's label.
+const OPENED_WINDOWS: &str = "opened-*";
+
+/// The number of the last window opened, for the next one's label.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+static OPENED_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 const MISSING_OPENER: &str = "app-kit's window sends links out through the opener plugin: register \
     tauri_plugin_opener::init() before tauri_plugin_app_kit_window (README.md, A window onto the hosted site)";
@@ -128,6 +142,9 @@ pub struct Site {
     address: Url,
     scheme: Option<String>,
     kept: Vec<String>,
+    send_out_instead: Option<fn(&Url)>,
+    #[cfg(target_os = "macos")]
+    opened_test: Option<fn(*mut std::ffi::c_void)>,
     #[cfg(target_os = "macos")]
     select_download: fn(&std::path::Path),
     #[cfg(target_os = "macos")]
@@ -155,6 +172,9 @@ impl Site {
             address,
             scheme: None,
             kept: Vec::new(),
+            send_out_instead: None,
+            #[cfg(target_os = "macos")]
+            opened_test: None,
             #[cfg(target_os = "macos")]
             select_download: downloads::select_in_finder,
             #[cfg(target_os = "macos")]
@@ -168,6 +188,23 @@ impl Site {
     #[doc(hidden)]
     pub fn on_downloaded(mut self, downloaded: fn(&std::path::Path)) -> Self {
         self.select_download = downloaded;
+        self
+    }
+
+    /// What the window does with an address it sends out, in place of handing it to the default browser: for a test,
+    /// which must never open the browser. The decision is logged as for the real thing.
+    #[doc(hidden)]
+    pub fn send_out_instead(mut self, instead: fn(&Url)) -> Self {
+        self.send_out_instead = Some(instead);
+        self
+    }
+
+    /// Called with an opened window's NSWindow while it is still hidden, before it is shown: for tests/opened_window.rs,
+    /// which moves it off every screen so nothing it does is ever seen.
+    #[cfg(target_os = "macos")]
+    #[doc(hidden)]
+    pub fn on_window_opened(mut self, opened: fn(*mut std::ffi::c_void)) -> Self {
+        self.opened_test = Some(opened);
         self
     }
 
@@ -220,13 +257,17 @@ impl Site {
     /// address: in a built app a page under `frontendDist` counts as local, and in a debug build the dev server counts
     /// as remote, so the grant names both. A grant for remote pages alone left an installed app's page with no
     /// permissions at all, and a debug build hid it. The opener's permissions let its own script send a link with
-    /// target=_blank out, and on the iPhone this plugin's script send window.open out.
+    /// target=_blank out, and on the iPhone this plugin's script send window.open out. It names the windows a page opens
+    /// as well as the main one, so a page in either has what the app grants. On the Mac an opened window's calls into
+    /// the app arrive as the main window's anyway: wry builds it on the main window's web view setup, whose handler they
+    /// reach.
     pub fn capability(&self) -> CapabilityBuilder {
         let origin = self.address.origin().ascii_serialization();
         CapabilityBuilder::new("app-kit-window-page")
             .remote(format!("{origin}/*"))
             .local(true)
             .window(MAIN)
+            .window(OPENED_WINDOWS)
             .permission("opener:allow-open-url")
             .permission("opener:allow-default-urls")
     }
@@ -235,18 +276,18 @@ impl Site {
     /// its title, size and first-frame color, and builds it. On the Mac and Windows it opens centered and hidden: show
     /// it with `show_once_placed`, after the window-state plugin has put it back where it was.
     pub fn window<'a, R: Runtime, M: Manager<R>>(&self, manager: &'a M, start: WebviewUrl) -> WebviewWindowBuilder<'a, R, M> {
-        let app = manager.app_handle().clone();
-        let builder = WebviewWindowBuilder::new(manager, MAIN, start).on_new_window(move |url, _features| {
-            match new_window_decision(&url) {
-                Link::SendOut => send_out(&app, &url, "a new window"),
-                Link::Keep | Link::Refuse => {
-                    log::info!("opened no new window for {}: only web, mail, phone and text links go out", loggable(&url))
-                }
-            }
-            NewWindowResponse::Deny
-        });
+        let (app, site) = (manager.app_handle().clone(), self.clone());
+        let builder = WebviewWindowBuilder::new(manager, MAIN, start).on_new_window(move |url, features| new_window(&app, &site, url, features));
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         let builder = builder.center().visible(false);
+        let builder = self.site_webview(builder);
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        let builder = builder.initialization_script(iphone::WINDOW_OPEN_SCRIPT);
+        builder
+    }
+
+    /// What every window onto the site has on its web view, the main one and the ones its pages open.
+    fn site_webview<'a, R: Runtime, M: Manager<R>>(&self, builder: WebviewWindowBuilder<'a, R, M>) -> WebviewWindowBuilder<'a, R, M> {
         // WebKit suspends a hidden page after about five minutes, which would stop a page's polls and alerts while the
         // window is closed, when they matter most.
         #[cfg(target_os = "macos")]
@@ -264,9 +305,41 @@ impl Site {
                 _ => true,
             })
         };
-        #[cfg(any(target_os = "ios", target_os = "android"))]
-        let builder = builder.initialization_script(iphone::WINDOW_OPEN_SCRIPT);
         builder
+    }
+
+    /// A window of the app's own for a page's popup of the site (`opens_own_window`), answered to the web view as the
+    /// window it asked for. `window_features` builds it on the opener's web view setup, WebKit's configuration on the
+    /// Mac and WebView2's environment on Windows, so the two share storage, the popup has window.opener, and a later
+    /// window.open with the same name finds it and loads the new address in it, which `navigation` and the page-load
+    /// hook then treat as the main window's and bring forward. It opens at the size the page asked for, where the page
+    /// asked or centered, hidden until it is built, titled by its page, and closes like any window: on the Mac it is
+    /// never hidden for the Dock to bring back, as the main window is. Its own popups open the same way.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn opened_window<R: Runtime>(&self, app: &AppHandle<R>, url: &Url, features: NewWindowFeatures) -> tauri::Result<WebviewWindow<R>> {
+        let label = format!("{OPENED_PREFIX}{}", OPENED_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1);
+        let centered = features.position().is_none();
+        let (opener_app, site) = (app.clone(), self.clone());
+        // WebKit and WebView2 load the popup's address into the web view once it is handed back, so it starts blank.
+        let blank = WebviewUrl::External("about:blank".parse().expect("about:blank is an address"));
+        let builder = WebviewWindowBuilder::new(app, &label, blank)
+            .title(&app.package_info().name)
+            .visible(false)
+            .window_features(features)
+            .on_document_title_changed(|window, title| {
+                let _ = window.set_title(&title);
+            })
+            .on_new_window(move |url, features| new_window(&opener_app, &site, url, features));
+        let builder = if centered { builder.center() } else { builder };
+        let window = self.site_webview(builder).build()?;
+        #[cfg(target_os = "macos")]
+        if let (Some(opened), Ok(ns_window)) = (self.opened_test, window.ns_window()) {
+            opened(ns_window);
+        }
+        let _ = window.show();
+        let _ = window.set_focus();
+        log::info!("opened a window of the app's own, {label}, for a popup of {}", loggable(url));
+        Ok(window)
     }
 
     /// The window, opening on the kit's start page, which goes on to the site as soon as it answers and otherwise says
@@ -307,6 +380,7 @@ impl Site {
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         let for_setup = self.clone();
         let for_load = self.clone();
+        let for_send_out = self.clone();
         let builder = Builder::new("app-kit-window").on_webview_ready(|webview| {
             #[cfg(target_os = "ios")]
             if on_main(webview.label()) {
@@ -333,6 +407,9 @@ impl Site {
                     return Err(MISSING_OPENER.into());
                 }
                 app.manage(KeptSignIn::default());
+                if let Some(instead) = for_send_out.send_out_instead {
+                    app.manage(SendOutInstead(instead));
+                }
                 #[cfg(target_os = "android")]
                 _api.register_android_plugin(android::IDENTIFIER, "WindowPlugin")?;
                 #[cfg(target_os = "macos")]
@@ -363,6 +440,10 @@ impl Site {
             })
             .on_navigation(move |webview, url| navigation(webview, url, &for_navigation))
             .on_page_load(move |webview, payload| {
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
+                if is_opened(webview.label()) && payload.event() == PageLoadEvent::Started && for_load.on_site(payload.url()) {
+                    bring_opened_forward(webview, payload.url());
+                }
                 if on_main(webview.label()) && payload.event() == PageLoadEvent::Finished {
                     log::info!("{}", loaded_line(payload.url()));
                     #[cfg(target_os = "macos")]
@@ -388,6 +469,51 @@ impl Site {
 
 fn on_main(label: &str) -> bool {
     label == MAIN
+}
+
+/// Whether `label` names a window a page of the site opened (`Site::opened_window`).
+fn is_opened(label: &str) -> bool {
+    label.starts_with(OPENED_PREFIX)
+}
+
+/// Whether `label` names a window onto the site: the main one or one its pages opened, which keep to the same link
+/// rules.
+fn on_site_window(label: &str) -> bool {
+    on_main(label) || is_opened(label)
+}
+
+/// A page's request for a new window, from the main window or an opened one: a popup of the site's own origin opens a
+/// window of the app's own on the Mac and Windows; a web page goes to the browser, and mail, phone and text links to
+/// their apps; anything else does nothing.
+fn new_window<R: Runtime>(app: &AppHandle<R>, site: &Site, url: Url, features: NewWindowFeatures) -> NewWindowResponse<R> {
+    if opens_own_window(&url, &site.address, features.size().is_some()) {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        return match site.opened_window(app, &url, features) {
+            Ok(window) => NewWindowResponse::Create { window },
+            Err(error) => {
+                log::warn!("could not open a window of the app's own for a popup of {}: {error}", loggable(&url));
+                NewWindowResponse::Deny
+            }
+        };
+    }
+    match new_window_decision(&url) {
+        Link::SendOut => send_out(app, &url, "a new window"),
+        Link::Keep | Link::Refuse => {
+            log::info!("opened no new window for {}: only web, mail, phone and text links go out", loggable(&url))
+        }
+    }
+    NewWindowResponse::Deny
+}
+
+/// Brings an opened window forward as its page moves to a new page of the site, as when a later window.open with its
+/// name loads the next picture in it: WebKit ignores a page's focus() in an app, and WebView2 does not say it honors it.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn bring_opened_forward<R: Runtime>(webview: &Webview<R>, url: &Url) {
+    let window = webview.window();
+    let _ = window.show();
+    let _ = window.unminimize();
+    let _ = window.set_focus();
+    log::info!("brought {} forward for a page of {}", webview.label(), loggable(url));
 }
 
 /// Shows the window once the window-state plugin has put it back where it was. That plugin maximizes a window by a
@@ -517,6 +643,10 @@ fn open_outside<R: Runtime>(app: &AppHandle<R>, url: &Url, what: &str) {
         "sending {what} for {} out of the window, since it is not the site; a frame from another site lands here too, and Site::keep_in_window keeps it",
         loggable(url)
     );
+    if let Some(instead) = app.try_state::<SendOutInstead>() {
+        (instead.0)(url);
+        return;
+    }
     // The opener's error can quote the whole address, so it is not logged.
     if app.opener().open_url(url.as_str(), None::<&str>).is_err() {
         log::warn!("could not send {what} for {} out of the window", loggable(url));
@@ -528,7 +658,7 @@ fn navigation<R: Runtime>(webview: &Webview<R>, url: &Url, site: &Site) -> bool 
     if webview.label() == settings::SETTINGS_WINDOW {
         return settings_navigation(webview.app_handle(), url);
     }
-    if !on_main(webview.label()) {
+    if !on_site_window(webview.label()) {
         return true;
     }
     #[cfg(target_os = "macos")]
@@ -581,6 +711,10 @@ fn run_event<R: Runtime>(app: &AppHandle<R>, event: &RunEvent, site: &Site) {
         // Each time the window comes forward it asks the releases for a newer version, at most once an hour.
         #[cfg(target_os = "windows")]
         RunEvent::WindowEvent { label, event: tauri::WindowEvent::Focused(true), .. } if on_main(label) => updates::came_forward(app),
+        // Closing the main window quits the app on Windows, so the windows its pages opened close with it, or the app
+        // would run on with no window that desktop sign-in or the open link can reach.
+        #[cfg(target_os = "windows")]
+        RunEvent::WindowEvent { label, event: tauri::WindowEvent::CloseRequested { .. }, .. } if on_main(label) => windows::close_opened(app),
         #[cfg(target_os = "macos")]
         RunEvent::WindowEvent { label, event, .. } if on_main(label) => mac_window_event(app, event),
         #[cfg(target_os = "macos")]
@@ -648,6 +782,9 @@ fn opened<R: Runtime>(app: &AppHandle<R>, site: &Site, urls: &[Url]) {
         }
     }
 }
+
+/// What the window does in place of the default browser, for a test (`Site::send_out_instead`).
+struct SendOutInstead(fn(&Url));
 
 /// A sign-in that came back from the browser before the site's page loaded, kept until it has. Android often ends an
 /// app that sits behind the browser, so the link can be what starts it again, before the window or the site is up.
@@ -871,7 +1008,7 @@ mod tests {
         let CapabilityFile::Capability(capability) = site.capability().build() else { panic!("one capability") };
         assert!(capability.local);
         assert_eq!(capability.remote.unwrap().urls, vec!["http://localhost:5058/*".to_string()]);
-        assert_eq!(capability.windows, vec![MAIN.to_string()]);
+        assert_eq!(capability.windows, vec![MAIN.to_string(), "opened-*".to_string()]);
         let permissions: Vec<&str> = capability.permissions.iter().map(|entry| entry.identifier().get()).collect();
         assert_eq!(permissions, ["opener:allow-open-url", "opener:allow-default-urls"]);
     }
@@ -947,6 +1084,19 @@ mod tests {
     fn only_the_main_window_is_the_sites() {
         assert!(on_main("main"));
         assert!(!on_main("settings"));
+        assert!(!on_main("opened-1"));
+    }
+
+    // The windows a page opens keep to the main window's link rules and its grant; the Settings window does neither.
+    #[test]
+    fn the_main_window_and_the_windows_its_pages_open_are_onto_the_site() {
+        for label in ["main", "opened-1", "opened-12"] {
+            assert!(on_site_window(label), "{label}");
+        }
+        for label in ["settings", "opened", "main-2"] {
+            assert!(!on_site_window(label), "{label}");
+        }
+        assert!(format!("{OPENED_PREFIX}1").starts_with(OPENED_WINDOWS.trim_end_matches('*')));
     }
 
     #[test]

@@ -1,0 +1,304 @@
+// A page's popup of its own site opens as a window of the app's own, in a real window: the mocked runtime has no web
+// view, so lib.rs's tests can only hold which requests open one. The main window is the one `Site::window` builds, onto
+// pages this test serves on loopback, never shown. Its page calls window.open with a size, as the films window of an
+// app's visit does, and the test reads what the opened page reports in its own address: the main page's storage, its
+// window.opener's page and an answer from the app through the grant. A second window.open with the same name must load
+// in the same window and bring it forward, a window.open with no size and the opened page's link to another site must
+// go out (to a stand-in for the default browser, so none opens), and once the opened window is closed the main page
+// must still reach the app and a new popup must open a window again.
+//
+// On the Mac the process is barred from the Dock and the menu bar and never activates, and every window is borderless,
+// far off every screen, fully transparent and deaf to the mouse: the opened window is made so while still hidden, before
+// the plugin shows it, and the test stops if a window of its is on a screen. macOS runs a web view only on the main
+// thread, so this test is its own program (harness = false in Cargo.toml). On Windows it runs on GitHub's Windows
+// machine (.github/workflows/windows-window-test.yml), whose screen no one is looking at.
+//
+// Not held here: that the opened window takes focus from the app in front, which a process barred from the Dock never
+// can on the Mac.
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod real {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::sync::{mpsc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use tauri::webview::PageLoadEvent;
+    use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindow, Wry};
+    use tauri_plugin_app_kit_window::{Site, MAIN, OPENED_PREFIX};
+
+    /// How long the test waits for a page to load or a window to open before it calls the step failed. Each takes well
+    /// under a second; this only keeps a broken window from holding the test run forever.
+    const GIVE_UP_AFTER: Duration = Duration::from_secs(30);
+    /// How often the test looks while it waits.
+    const LOOK_EVERY: Duration = Duration::from_millis(50);
+    /// The opened page's report once the app has answered it: the address it was opened on, then what it found.
+    const ANSWERED: &str = "&storage=from-main&opener=%2F&app=answered";
+
+    /// The plugin's log lines, as the app's log file would hold them.
+    static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    /// What the window sent out, which the default browser would have been handed.
+    static SENT_OUT: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    struct Lines;
+
+    impl log::Log for Lines {
+        fn enabled(&self, metadata: &log::Metadata) -> bool {
+            metadata.target().starts_with("tauri_plugin_app_kit_window")
+        }
+        fn log(&self, record: &log::Record) {
+            if self.enabled(record.metadata()) {
+                LINES.lock().unwrap().push(record.args().to_string());
+            }
+        }
+        fn flush(&self) {}
+    }
+
+    fn logged_times(start: &str) -> usize {
+        LINES.lock().unwrap().iter().filter(|line| line.starts_with(start)).count()
+    }
+
+    fn sent_out(url: &Url) {
+        SENT_OUT.lock().unwrap().push(url.to_string());
+    }
+
+    fn was_sent_out(start: &str) -> bool {
+        SENT_OUT.lock().unwrap().iter().any(|url| url.starts_with(start))
+    }
+
+    fn finish(code: i32, line: &str) -> ! {
+        if code == 0 {
+            println!("{line}");
+        } else {
+            eprintln!("{line}");
+        }
+        std::process::exit(code)
+    }
+
+    fn wait_until(what: &str, check: impl Fn() -> bool) {
+        let started = Instant::now();
+        while started.elapsed() < GIVE_UP_AFTER {
+            if check() {
+                return;
+            }
+            std::thread::sleep(LOOK_EVERY);
+        }
+        finish(1, &format!("failed: {what}"));
+    }
+
+    fn opened(app: &AppHandle<Wry>) -> Vec<WebviewWindow<Wry>> {
+        let mut windows: Vec<_> = app.webview_windows().into_iter().filter(|(label, _)| label.starts_with(OPENED_PREFIX)).map(|(_, window)| window).collect();
+        windows.sort_by_key(|window| window.label().to_string());
+        windows
+    }
+
+    /// The address a window's page is on, with what its page reported in it.
+    fn reported(window: &WebviewWindow<Wry>) -> String {
+        window.url().map(|url| format!("{}?{}", url.path(), url.query().unwrap_or_default())).unwrap_or_default()
+    }
+
+    /// Waits for the one opened window's page to report from `path`, and returns that window.
+    fn opened_on(app: &AppHandle<Wry>, path: &str) -> WebviewWindow<Wry> {
+        let wanted = format!("{path}{ANSWERED}");
+        wait_until(&format!("no opened window reported {wanted}"), || opened(app).iter().any(|window| reported(window) == wanted));
+        let windows = opened(app);
+        if windows.len() != 1 {
+            finish(1, &format!("failed: {} opened windows where one was wanted: {:?}", windows.len(), windows.iter().map(reported).collect::<Vec<_>>()));
+        }
+        windows.into_iter().next().unwrap()
+    }
+
+    fn popup(path: &str) -> String {
+        format!("window.open('{path}', 'films', 'popup,width=640,height=480')")
+    }
+
+    /// The main page, which keeps a value in the site's storage, and the films page, which reports in its own address
+    /// what it can reach: the storage, the page that opened it, and the app, through the grant.
+    fn page(listener: TcpListener) {
+        const MAIN_PAGE: &str = "<!doctype html><title>Visit</title><script>localStorage.setItem('shared', 'from-main')</script><p>The visit";
+        const FILMS_PAGE: &str = "<!doctype html><title>Films</title><p>The films<script>
+            const here = location.pathname + location.search;
+            const opener = window.opener ? encodeURIComponent(window.opener.location.pathname) : 'none';
+            const report = (app) => history.replaceState(null, '', here + '&storage=' + localStorage.getItem('shared') + '&opener=' + opener + '&app=' + app);
+            const internals = window.__TAURI_INTERNALS__;
+            if (internals) internals.invoke('plugin:app|version').then(() => report('answered'), () => report('refused'));
+            else report('unreachable');
+            </script>";
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut request = String::new();
+            let _ = BufReader::new(&stream).read_line(&mut request);
+            let body = if request.starts_with("GET /films") { FILMS_PAGE } else { MAIN_PAGE };
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(body.as_bytes());
+        }
+    }
+
+    pub fn main() {
+        log::set_logger(&Lines).unwrap();
+        log::set_max_level(log::LevelFilter::Info);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address: Url = format!("http://127.0.0.1:{}/", listener.local_addr().unwrap().port()).parse().unwrap();
+        std::thread::spawn(move || page(listener));
+
+        let (loaded, loads) = mpsc::channel::<()>();
+        let watcher = tauri::plugin::Builder::<Wry>::new("opened-window-test")
+            .on_page_load(move |webview, payload| {
+                if webview.label() == MAIN && payload.event() == PageLoadEvent::Finished {
+                    let _ = loaded.send(());
+                }
+            })
+            .build();
+        let site = Site::new(address.clone()).send_out_instead(sent_out);
+        #[cfg(target_os = "macos")]
+        let site = site.on_window_opened(mac::hide_from_every_screen);
+        let window_site = site.clone();
+        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+        context.config_mut().identifier = "com.example.openedwindow".into();
+        let builder = tauri::Builder::default();
+        #[cfg(target_os = "windows")]
+        let builder = tauri_plugin_app_kit_window::single_instance(builder);
+        #[cfg(target_os = "macos")]
+        let builder = builder.activate_ignoring_other_apps(false);
+        let app = builder
+            .plugin(tauri_plugin_opener::init())
+            .plugin(site.plugin())
+            .plugin(watcher)
+            .setup(move |app| {
+                #[cfg(target_os = "macos")]
+                app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
+                // The app's own grant on top of the kit's, as an app adds one: here the app's version, which answers
+                // and does nothing else.
+                app.add_capability(window_site.capability().permission("core:app:allow-version"))?;
+                window_site.window(app, WebviewUrl::External(address)).build()?;
+                Ok(())
+            })
+            .build(context)
+            .unwrap();
+
+        let handle = app.handle().clone();
+        std::thread::spawn(move || {
+            if loads.recv_timeout(GIVE_UP_AFTER).is_err() {
+                finish(1, "failed: the main page never finished loading");
+            }
+            let main = handle.get_webview_window(MAIN).unwrap();
+            #[cfg(target_os = "macos")]
+            mac::hold_off_screen("before the popup");
+
+            main.eval(popup("/films?image=1")).unwrap();
+            let first = opened_on(&handle, "/films?image=1");
+            #[cfg(target_os = "macos")]
+            mac::hold_off_screen("once the popup opened");
+            if logged_times(&format!("opened a window of the app's own, {}, for a popup of http://127.0.0.1", first.label())) != 1 {
+                finish(1, "failed: the opened window was never logged");
+            }
+            println!("ok: the popup opened {}, which shares the main page's storage, has it as window.opener and is answered by the app", first.label());
+
+            let forward = format!("brought {} forward for a page of http://127.0.0.1", first.label());
+            let before = logged_times(&forward);
+            main.eval(popup("/films?image=2")).unwrap();
+            let again = opened_on(&handle, "/films?image=2");
+            if again.label() != first.label() {
+                finish(1, &format!("failed: the same name opened {} where {} was open", again.label(), first.label()));
+            }
+            wait_until("the window found again by its name was never brought forward", || logged_times(&forward) > before);
+            println!("ok: a second window.open with the same name loads in {} and brings it forward", first.label());
+
+            main.eval("window.open('/films?image=3', 'tab')").unwrap();
+            wait_until("a window.open with no size was never sent out", || was_sent_out("http://127.0.0.1"));
+            if opened(&handle).len() != 1 {
+                finish(1, "failed: a window.open with no size opened a window of the app's");
+            }
+            println!("ok: a window.open of the site with no size goes out, as a browser would open a tab");
+
+            first.eval("location.href = 'https://elsewhere.example.com/'").unwrap();
+            wait_until("the opened page's link to another site was never sent out", || was_sent_out("https://elsewhere.example.com/"));
+            if reported(&first) != format!("/films?image=2{ANSWERED}") {
+                finish(1, &format!("failed: the opened window left its page for {}", reported(&first)));
+            }
+            println!("ok: a link to another site from the opened window goes to the default browser and the window stays");
+
+            first.close().unwrap();
+            wait_until("the opened window never closed", || opened(&handle).is_empty());
+            main.eval("window.__TAURI_INTERNALS__.invoke('plugin:app|version').then(() => history.replaceState(null, '', '/?app=answered'), () => history.replaceState(null, '', '/?app=refused'))").unwrap();
+            wait_until("the main page lost the app once the opened window closed", || reported(&main) == "/?app=answered");
+            main.eval(popup("/films?image=4")).unwrap();
+            let next = opened_on(&handle, "/films?image=4");
+            if next.label() == first.label() {
+                finish(1, "failed: a new opened window took the closed one's label");
+            }
+            #[cfg(target_os = "macos")]
+            mac::hold_off_screen("once the second popup opened");
+            finish(0, "ok: once the opened window closes the main page still reaches the app, and a popup opens a new window");
+        });
+        app.run(|_, _| {});
+        finish(1, "failed: the app ended before the test did");
+    }
+
+    #[cfg(target_os = "macos")]
+    mod mac {
+        use objc2::MainThreadMarker;
+        use objc2_app_kit::{NSApplication, NSScreen, NSWindow, NSWindowStyleMask};
+        use objc2_foundation::{NSPoint, NSRect};
+        use std::sync::mpsc;
+
+        /// Where every window is put, in points from the main screen's corner: past any arrangement of displays.
+        const OFF_SCREEN: f64 = -40000.0;
+
+        fn hide(window: &NSWindow) {
+            window.setStyleMask(NSWindowStyleMask::Borderless);
+            window.setFrameOrigin(NSPoint::new(OFF_SCREEN, OFF_SCREEN));
+            window.setAlphaValue(0.0);
+            window.setIgnoresMouseEvents(true);
+        }
+
+        /// The plugin calls this with the opened window while it is still hidden, on the main thread, before it shows
+        /// it: borderless, which macOS never pulls back onto a screen, far off every screen, transparent and deaf to the
+        /// mouse. The main window, never shown, is made so too.
+        pub fn hide_from_every_screen(ns_window: *mut std::ffi::c_void) {
+            // SAFETY: the plugin hands over the NSWindow Tauri built, alive for this call, on the main thread.
+            let window = unsafe { &*(ns_window as *const NSWindow) };
+            hide(window);
+            let mtm = MainThreadMarker::new().expect("the plugin opens windows on the main thread");
+            for window in NSApplication::sharedApplication(mtm).windows().iter() {
+                hide(&window);
+            }
+        }
+
+        fn overlaps(a: NSRect, b: NSRect) -> bool {
+            a.origin.x < b.origin.x + b.size.width && b.origin.x < a.origin.x + a.size.width && a.origin.y < b.origin.y + b.size.height && b.origin.y < a.origin.y + a.size.height
+        }
+
+        /// Stops the test when a visible window of the test's is on any screen, so nothing it does is ever seen.
+        pub fn hold_off_screen(when: &'static str) {
+            let (sent, answer) = mpsc::channel();
+            dispatch2::DispatchQueue::main().exec_async(move || {
+                let mtm = MainThreadMarker::new().expect("the main queue runs on the main thread");
+                let screens = NSScreen::screens(mtm);
+                let on_screen = NSApplication::sharedApplication(mtm)
+                    .windows()
+                    .iter()
+                    .filter(|window| window.isVisible() && window.alphaValue() > 0.0)
+                    .filter(|window| screens.iter().any(|screen| overlaps(window.frame(), screen.frame())))
+                    .map(|window| format!("{} {:?}", window.class().name().to_string_lossy(), window.frame()))
+                    .next();
+                let _ = sent.send(on_screen);
+            });
+            match answer.recv_timeout(super::GIVE_UP_AFTER) {
+                Ok(None) => {}
+                Ok(Some(window)) => super::finish(1, &format!("failed: {when}, a window of the test's was on a screen ({window}), so the test stopped")),
+                Err(_) => super::finish(1, "failed: the main thread stopped answering"),
+            }
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn main() {
+    real::main()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn main() {}
