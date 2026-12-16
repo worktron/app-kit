@@ -61,6 +61,8 @@ mod real {
         }
         fn log(&self, record: &log::Record) {
             if self.enabled(record.metadata()) {
+                // Each line as it comes too, so a run that stops says how far it got.
+                eprintln!("plugin: {}", record.args());
                 LINES.lock().unwrap().push(record.args().to_string());
             }
         }
@@ -116,9 +118,19 @@ mod real {
         let started = Instant::now();
         while !opened(app).iter().any(|window| reported(window) == wanted) {
             if started.elapsed() > GIVE_UP_AFTER {
-                let windows: Vec<_> = opened(app).iter().map(|window| format!("{} on {}", window.label(), reported(window))).collect();
-                let main = app.get_webview_window(MAIN).map(|window| reported(&window)).unwrap_or_default();
-                finish(1, &format!("failed: no opened window reported {wanted}; opened windows: {windows:?}; the main window on {main}; the plugin logged {:?}; sent out {:?}", LINES.lock().unwrap(), SENT_OUT.lock().unwrap()));
+                // A window's address is asked of the main thread, which may be what stopped, so it is asked from
+                // another thread and given up on.
+                let labels: Vec<_> = opened(app).iter().map(|window| window.label().to_string()).collect();
+                eprintln!("failed: no opened window reported {wanted}; opened windows {labels:?}; sent out {:?}", SENT_OUT.lock().unwrap());
+                let (sent, answer) = mpsc::channel();
+                let handle = app.clone();
+                std::thread::spawn(move || {
+                    let _ = sent.send(handle.webview_windows().values().map(|window| format!("{} on {}", window.label(), reported(window))).collect::<Vec<_>>());
+                });
+                match answer.recv_timeout(Duration::from_secs(5)) {
+                    Ok(windows) => finish(1, &format!("failed: the windows were on {windows:?}")),
+                    Err(_) => finish(1, "failed: the main thread did not answer within 5 seconds"),
+                }
             }
             std::thread::sleep(LOOK_EVERY);
         }
@@ -250,6 +262,7 @@ mod real {
             #[cfg(target_os = "macos")]
             mac::hold_off_screen("before the popup");
 
+            println!("step: window.open of /films?image=1 with a size");
             main.eval(popup("/films?image=1")).unwrap();
             let first = opened_on(&handle, "/films?image=1");
             #[cfg(target_os = "macos")]
