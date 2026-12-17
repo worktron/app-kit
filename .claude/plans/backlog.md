@@ -1685,3 +1685,16 @@ Metamax's desktop app recognises app-kit's hidden recording display by the maker
 Nothing in app-kit says another app depends on the number: it is a literal with a comment about macOS 14 needing a nonzero vendor. If it changes, metamax goes back to opening a window on every recording display, and nothing reports it.
 
 Build: make the number a named constant (with the product number beside it), say in its comment and in the window recording README that metamax's app keys on it to keep its windows off the recording display, and add a CHANGES entry if it ever changes. Keep the top bit set, so no real monitor's maker code (EDID manufacturer id, top bit always clear) can equal it.
+
+## hidden-display-outlives-run-while-asleep · Fault: a hidden display made while the owner's displays sleep cannot be placed, and outlives its program, shifting the owner's left display until they wake
+
+Goal: a recording run started while the owner's displays sleep either places its hidden display past the corner or leaves no display behind, so the owner never comes back to a moved screen or an invisible display between two of theirs.
+Done when: a run started with every real display asleep exits with the display gone from CGGetOnlineDisplayList and the real displays at their own origins, proven by a check that reads the display list after the run.
+
+What happened (17 December, 1:11 PM, Mac Studio with three Studio Display XDRs, all asleep): a scratch program that runs app-kit's own HiddenDisplay.swift and Plan.swift unchanged (metamax's no-window-on-hidden-display check) made the display, and `CGCompleteDisplayConfiguration(..., .forAppOnly)` refused to place it: "macOS refused to place the hidden display (1014)". The program threw and exited. The display did not go with it: CGGetOnlineDisplayList still listed it (vendor a11c, 1400x920 at (-1400,0), active, not asleep) beside the three asleep XDRs, with the left XDR pushed from (-2560,0) to (-3960,0), for at least 40 seconds and no process of the program left. Waking the displays (`caffeinate -u -t 2`) removed it within seconds and put the left XDR back at (-2560,0).
+
+The same program run a minute later with the displays awake placed the display at (4000,1932) past the corner and removed it cleanly.
+
+Seen once; the count is that one run. Ruled out: a leftover process (pgrep found none), another recording run (no window-recording or window-watch process). Not known: whether the display would have stayed until the next wake, or what a real recording run (which throws the same error from HiddenDisplay.init) does.
+
+Reproduce: let every display sleep, then run anything that calls `HiddenDisplay(window:scale:)`, and list CGGetOnlineDisplayList after it exits.
