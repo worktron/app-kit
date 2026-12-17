@@ -333,8 +333,7 @@ impl Site {
             .on_document_title_changed(|window, title| {
                 let _ = window.set_title(&title);
             })
-            .on_new_window(move |url, features| new_window(&opener_app, &site, url, features))
-            .initialization_script(opened_label_script(&label));
+            .on_new_window(move |url, features| new_window(&opener_app, &site, url, features));
         let window = self.site_webview(builder).build()?;
         // An app's window-state plugin puts back, as the window is built, what it saved for this label in an earlier
         // run, since the labels count from 1 in every run, so the page's size and place go back over it.
@@ -463,6 +462,10 @@ impl Site {
             })
             .on_navigation(move |webview, url| navigation(webview, url, &for_navigation))
             .on_page_load(move |webview, payload| {
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
+                if is_opened(webview.label()) && payload.event() == PageLoadEvent::Finished {
+                    let _ = webview.eval(opened_label_script(webview.label()));
+                }
                 if on_main(webview.label()) && payload.event() == PageLoadEvent::Finished {
                     log::info!("{}", loaded_line(payload.url()));
                     #[cfg(target_os = "macos")]
@@ -516,7 +519,7 @@ fn new_window<R: Runtime>(app: &AppHandle<R>, site: &Site, url: Url, features: N
         };
     }
     match new_window_decision(&url) {
-        Link::SendOut => send_out(app, &url, "a new window"),
+        Link::SendOut => send_out(app, &url, "a new window", why_out(site, &url)),
         Link::Keep | Link::Refuse => {
             log::info!("opened no new window for {}: only web, mail, phone and text links go out", loggable(&url))
         }
@@ -526,6 +529,7 @@ fn new_window<R: Runtime>(app: &AppHandle<R>, site: &Site, url: Url, features: N
 
 /// The permission for `bring_forward`, which Tauri names from the command in build.rs.
 const BRING_FORWARD_PERMISSION: &str = "app-kit-window:allow-bring-forward";
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 /// Where an opened window's pages hold its label, which `OPEN_BY_NAME_SCRIPT` reads from the window window.open
 /// returns.
 const OPENED_LABEL_NAME: &str = "__APP_KIT_OPENED_WINDOW__";
@@ -534,6 +538,7 @@ const OPENED_LABEL_NAME: &str = "__APP_KIT_OPENED_WINDOW__";
 /// windows, found again by its name, asks the app to bring it forward, since WebKit ignores a page's focus() in an app
 /// and WebView2 does not say it honors it. The returned window is still on its last page as window.open returns, which
 /// holds its label. Only a page's own window.open does this, so a popup that reloads or moves on by itself stays behind.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 const OPEN_BY_NAME_SCRIPT: &str = r#"(() => {
   const open = window.open;
   window.open = function (...args) {
@@ -548,9 +553,12 @@ const OPEN_BY_NAME_SCRIPT: &str = r#"(() => {
   };
 })();"#;
 
-/// The script that puts an opened window's label on each of its pages, for `OPEN_BY_NAME_SCRIPT` in its opener.
+/// The script that puts an opened window's label on its page, for `OPEN_BY_NAME_SCRIPT` in its opener. It runs as each
+/// page finishes loading, not as a startup script: on the Mac wry gives a window built on the opener's web view setup
+/// the opener's startup scripts and never its own.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn opened_label_script(label: &str) -> String {
-    format!("Object.defineProperty(window, '{OPENED_LABEL_NAME}', {{ value: {} }});", serde_json::Value::from(label))
+    format!("window.{OPENED_LABEL_NAME} = {};", serde_json::Value::from(label))
 }
 
 /// Brings an opened window forward when a page's window.open found it by its name (`OPEN_BY_NAME_SCRIPT`), and
@@ -677,23 +685,37 @@ fn loaded_line(url: &Url) -> String {
 /// with its Rust half waiting for the answer: called in place it waits on itself, and Android calls the app not
 /// responding after five seconds. So there it is handed over from a thread of its own.
 #[cfg(target_os = "android")]
-fn send_out<R: Runtime>(app: &AppHandle<R>, url: &Url, what: &'static str) {
+fn send_out<R: Runtime>(app: &AppHandle<R>, url: &Url, what: &'static str, why: &'static str) {
     let (app, url) = (app.clone(), url.clone());
-    std::thread::spawn(move || open_outside(&app, &url, what));
+    std::thread::spawn(move || open_outside(&app, &url, what, why));
 }
 
 #[cfg(not(target_os = "android"))]
-fn send_out<R: Runtime>(app: &AppHandle<R>, url: &Url, what: &'static str) {
-    open_outside(app, url, what);
+fn send_out<R: Runtime>(app: &AppHandle<R>, url: &Url, what: &'static str, why: &'static str) {
+    open_outside(app, url, what, why);
+}
+
+/// Why a link or a new window goes out of the window, for the log.
+const NOT_THE_SITE: &str = "since it is not the site; a frame from another site lands here too, and Site::keep_in_window keeps it";
+
+/// Why a page's request for a new window goes out: the site's own address goes out only as desktop sign-in's page, or
+/// as what a browser opens as a tab, or on a phone, which opens no second window.
+fn why_out(site: &Site, url: &Url) -> &'static str {
+    if url.origin() != site.address.origin() {
+        NOT_THE_SITE
+    } else if url.path() == sign_in::SIGN_IN_PATH {
+        "since desktop sign-in's page always opens in the browser"
+    } else if cfg!(any(target_os = "macos", target_os = "windows")) {
+        "since the site opens a window of the app's own only for a popup with a size, and a browser opens this as a tab"
+    } else {
+        "since the app opens no second window on a phone"
+    }
 }
 
 /// The decision is logged before the browser is asked, since asking can wait on the browser starting, and the app can
 /// be stopped before it answers.
-fn open_outside<R: Runtime>(app: &AppHandle<R>, url: &Url, what: &str) {
-    log::info!(
-        "sending {what} for {} out of the window, since it is not the site; a frame from another site lands here too, and Site::keep_in_window keeps it",
-        loggable(url)
-    );
+fn open_outside<R: Runtime>(app: &AppHandle<R>, url: &Url, what: &str, why: &str) {
+    log::info!("sending {what} for {} out of the window, {why}", loggable(url));
     if let Some(instead) = app.try_state::<SendOutInstead>() {
         (instead.0)(url);
         return;
@@ -725,7 +747,7 @@ fn navigation<R: Runtime>(webview: &Webview<R>, url: &Url, site: &Site) -> bool 
     match link_decision(url, &site.address, &site.kept) {
         Link::Keep => true,
         Link::SendOut => {
-            send_out(webview.app_handle(), url, "a link");
+            send_out(webview.app_handle(), url, "a link", NOT_THE_SITE);
             false
         }
         Link::Refuse => {
@@ -743,7 +765,7 @@ fn settings_navigation<R: Runtime>(app: &AppHandle<R>, url: &Url) -> bool {
         return true;
     }
     match new_window_decision(url) {
-        Link::SendOut => send_out(app, url, "a link from Settings"),
+        Link::SendOut => send_out(app, url, "a link from Settings", NOT_THE_SITE),
         Link::Keep | Link::Refuse => log::info!("Settings stays on its page: did nothing with a link to {}", loggable(url)),
     }
     false
@@ -1152,12 +1174,13 @@ mod tests {
 
     // A page's window.open finds an opened window's label on its page, and the site's grant lets it ask for that window
     // to come forward from the main window and an opened one, and from nowhere else.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     #[test]
     fn a_page_may_bring_the_window_its_window_open_found_forward() {
         use tauri::ipc::{Origin, RuntimeCapability};
         assert!(OPEN_BY_NAME_SCRIPT.contains(&format!("opened.{OPENED_LABEL_NAME}")));
         assert!(OPEN_BY_NAME_SCRIPT.contains("'plugin:app-kit-window|bring_forward', { label }"));
-        assert_eq!(opened_label_script("opened-3"), format!("Object.defineProperty(window, '{OPENED_LABEL_NAME}', {{ value: \"opened-3\" }});"));
+        assert_eq!(opened_label_script("opened-3"), format!("window.{OPENED_LABEL_NAME} = \"opened-3\";"));
         // The site's grant names it (its whole list is held above); the check here has the plugin's permissions alone,
         // so it takes the grant's pages and windows with that one permission.
         let CapabilityFile::Capability(granted) = site().capability().build() else { panic!("one capability") };

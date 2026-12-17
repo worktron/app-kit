@@ -50,6 +50,9 @@ mod real {
 
     /// The plugin's log lines, as the app's log file would hold them.
     static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    /// The windows that have finished loading a page. wry stops the app when a window with no page yet is asked its
+    /// address, so only these are asked.
+    static LOADED: Mutex<Vec<String>> = Mutex::new(Vec::new());
     /// What the window sent out, which the default browser would have been handed.
     static SENT_OUT: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -109,6 +112,9 @@ mod real {
 
     /// The address a window's page is on, with what its page reported in it.
     fn reported(window: &WebviewWindow<Wry>) -> String {
+        if !LOADED.lock().unwrap().iter().any(|label| label == window.label()) {
+            return String::new();
+        }
         window.url().map(|url| format!("{}?{}", url.path(), url.query().unwrap_or_default())).unwrap_or_default()
     }
 
@@ -213,8 +219,11 @@ mod real {
         let (loaded, loads) = mpsc::channel::<()>();
         let watcher = tauri::plugin::Builder::<Wry>::new("opened-window-test")
             .on_page_load(move |webview, payload| {
-                if webview.label() == MAIN && payload.event() == PageLoadEvent::Finished {
-                    let _ = loaded.send(());
+                if payload.event() == PageLoadEvent::Finished {
+                    LOADED.lock().unwrap().push(webview.label().to_string());
+                    if webview.label() == MAIN {
+                        let _ = loaded.send(());
+                    }
                 }
             })
             .build();
@@ -284,7 +293,17 @@ mod real {
             if again.label() != first.label() {
                 finish(1, &format!("failed: the same name opened {} where {} was open", again.label(), first.label()));
             }
-            wait_until("the window found again by its name was never brought forward", || logged_times(&forward) > before);
+            let started = Instant::now();
+            while logged_times(&forward) == before {
+                if started.elapsed() > GIVE_UP_AFTER {
+                    // What the main page saw: whether its window.open is the kit's, whether it reaches the app, and
+                    // the label it reads off the window its name finds.
+                    main.eval("const found = window.open('', 'films'); let label; try { label = String(found && found.__APP_KIT_OPENED_WINDOW__); } catch (e) { label = 'refused: ' + e; } history.replaceState(null, '', '/?wrapped=' + window.open.toString().includes('__APP_KIT_OPENED_WINDOW__') + '&internals=' + typeof window.__TAURI_INTERNALS__ + '&found=' + (found ? found.location.pathname : 'none') + '&label=' + encodeURIComponent(label))").unwrap();
+                    wait_until("the main page never said what it saw", || reported(&main).contains("label="));
+                    finish(1, &format!("failed: the window found again by its name was never brought forward; the main page saw {}", reported(&main)));
+                }
+                std::thread::sleep(LOOK_EVERY);
+            }
             println!("ok: a second window.open with the same name loads in {} and brings it forward", first.label());
 
             // The popup moving on by itself: once its next page has reported, which comes after any load's start, no
@@ -299,6 +318,9 @@ mod real {
 
             main.eval("window.open('/films?image=3', 'tab')").unwrap();
             wait_until("a window.open with no size was never sent out", || was_sent_out("http://127.0.0.1"));
+            if logged_times("sending a new window for http://127.0.0.1 out of the window, since the site opens a window of the app's own only for a popup with a size") != 1 {
+                finish(1, "failed: the window.open with no size was not logged as one a browser opens as a tab");
+            }
             if opened(&handle).len() != 1 {
                 finish(1, "failed: a window.open with no size opened a window of the app's");
             }
@@ -363,15 +385,11 @@ mod real {
 
         /// The plugin calls this with the opened window while it is still hidden, on the main thread, before it shows
         /// it: borderless, which macOS never pulls back onto a screen, far off every screen, transparent and deaf to the
-        /// mouse. The main window, never shown, is made so too.
+        /// mouse. The main window is never shown, so it stays where Tauri put it: wry asks which screen the window a
+        /// page's window.open comes from is on, and stops the app when it is on none (wry 0.57.1 to 0.57.4).
         pub fn hide_from_every_screen(ns_window: *mut std::ffi::c_void) {
             // SAFETY: the plugin hands over the NSWindow Tauri built, alive for this call, on the main thread.
-            let window = unsafe { &*(ns_window as *const NSWindow) };
-            hide(window);
-            let mtm = MainThreadMarker::new().expect("the plugin opens windows on the main thread");
-            for window in NSApplication::sharedApplication(mtm).windows().iter() {
-                hide(&window);
-            }
+            hide(unsafe { &*(ns_window as *const NSWindow) });
         }
 
         fn overlaps(a: NSRect, b: NSRect) -> bool {
