@@ -2,6 +2,13 @@
 
 What an app does when it moves to each version, newest first, written by the landing from each change's Urgency and Apps lines. A version not listed asks nothing of an app. The kit starts no upgrades: each app keeps itself current by reading this, when it is next worked on, from the oldest version any of its package.json files installs, and taking in what that work needs. Urgency says what a version asks: now (a security hole, lost data, or something broken people hit; take it first, and its landing names the apps on an older version to the owner and files a catch-up ticket in each), next round (something an app must change or will want, taken when the app is next worked on) or rides along (nothing for an app to do). scripts/owed.ts lists the now and next round versions an app has not taken, for metamax's landing of the app's code to hold on once one is more than 14 days old.
 
+## v0.102.0
+
+Urgency: next round
+
+- a desktop app on the window plugin that registers window-state adds .with_filter(tauri_plugin_app_kit_window::keeps_window_state) to its Builder, as the README's shell shows, or on Windows a popup window.open freezes the app from the second run that opens one (README "A window onto the hosted site").
+- a page's popup of its own site (window.open with a size) now opens a window of the app on the Mac and Windows instead of the default browser; move to this version to take it, and a test that holds site.capability()'s windows to MAIN alone now expects MAIN and "opened-*" (README "A window onto the hosted site").
+
 ## v0.101.2
 
 Urgency: rides along
