@@ -1674,3 +1674,14 @@ Goal: since v0.102.0 a page's popup of its own site opens a window of the app's 
 Done when: with a popup in front, Back, Forward and Find act on the popup's page, tests/back_forward.rs and tests/find.rs each hold that case in a real window off screen, and Settings and the app-wide items stay as they are.
 
 Touches: tauri/window/plugin/src/menu.rs, src/find.rs, tests/back_forward.rs, tests/find.rs, README's "A window onto the hosted site".
+
+## recording-display-vendor-constant · The window recording display's maker number is a named constant that says metamax relies on it
+
+Goal: metamax's app keeps recognising app-kit's recording display however app-kit changes, so no metamax window lands on it or on the owner's screens after a run.
+Done when: the maker number is a named constant whose comment and the window recording README say metamax keys on it, and changing it is a CHANGES entry.
+
+Metamax's desktop app recognises app-kit's hidden recording display by the maker number it stamps on it, `descriptor.vendorID = 0xA11C` in swift/window-recording/Sources/WindowRecording/HiddenDisplay.swift, and gives that display no window (metamax's src-tauri/src/screens.rs `offscreen`). Before this, metamax took the display for a fourth screen, opened a window on it, moved that window onto it at every recording run, and left it on the owner's main screen when the run ended (17 December).
+
+Nothing in app-kit says another app depends on the number: it is a literal with a comment about macOS 14 needing a nonzero vendor. If it changes, metamax goes back to opening a window on every recording display, and nothing reports it.
+
+Build: make the number a named constant (with the product number beside it), say in its comment and in the window recording README that metamax's app keys on it to keep its windows off the recording display, and add a CHANGES entry if it ever changes. Keep the top bit set, so no real monitor's maker code (EDID manufacturer id, top bit always clear) can equal it.
