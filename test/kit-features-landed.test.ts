@@ -50,7 +50,7 @@ const EVERY_KIND = [
   'const scripts = { check: "app-kit apple-tv check", install: "app-kit apple-tv install" };',
 ].join('\n');
 
-const RUST = 'let menu = AppMenu::new(app)?;\nlet url = WebviewUrl::External(site);\napp.settings_window()?;\n';
+const RUST = 'let menu = AppMenu::new(app)?;\nlet url = WebviewUrl::External(site);\napp.settings_window()?;\nlet state = tauri_plugin_window_state::Builder::new().with_filter(keeps_window_state).build();\n';
 
 /** Each file of the made-up app: its mode and its bytes, or a submodule's commit. */
 const FILES: Record<string, { mode: string; text: string | Buffer } | { submodule: string }> = {
