@@ -241,7 +241,7 @@ mod real {
         let builder = builder.activate_ignoring_other_apps(false);
         // As the README's shell registers it, with the file in this run's folder: window-state joins its name to the
         // app's folder, which an absolute path replaces.
-        let window_state = tauri_plugin_window_state::Builder::new().with_state_flags(StateFlags::all() - StateFlags::VISIBLE).with_filename(saved_state()).build();
+        let window_state = tauri_plugin_window_state::Builder::new().with_state_flags(StateFlags::all() - StateFlags::VISIBLE).with_filter(tauri_plugin_app_kit_window::keeps_window_state).with_filename(saved_state()).build();
         let app = builder
             .plugin(window_state)
             .plugin(tauri_plugin_opener::init())
@@ -284,7 +284,7 @@ mod real {
             if (size.width - ASKED.0).abs() > 1.0 || (size.height - ASKED.1).abs() > 1.0 {
                 finish(1, &format!("failed: the popup opened at {}x{}, not the {}x{} the page asked for", size.width, size.height, ASKED.0, ASKED.1));
             }
-            println!("ok: the popup opened at the size its page asked for, over the size window-state saved for its label");
+            println!("ok: the popup opened at the size its page asked for, with window-state, through keeps_window_state, leaving alone the size it saved for its label");
 
             let forward = format!("brought {} forward for a window.open of its name", first.label());
             let before = logged_times(&forward);

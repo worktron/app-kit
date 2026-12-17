@@ -419,6 +419,20 @@ const START_PAGE: Feature = {
   present: async (app) => has(app.grep(OPENS_THE_SITE, SHELL_RUST).length === 0),
 }
 
+// A Mac or Windows app on the window plugin with window-state leaves out the windows a page's popup opens, or on
+// Windows window-state restoring a size it saved for one freezes the app as the window opens. An app on the plugin
+// without window-state is not asked.
+const KEEPS_WINDOW_STATE = 'keeps_window_state'
+const POPUPS_OUT_OF_WINDOW_STATE: Feature = {
+  feature: "window-state leaves out the windows a page's popup opens",
+  readme: 'A window onto the hosted site',
+  names: ['tauri-plugin-app-kit-window', KEEPS_WINDOW_STATE],
+  appliesTo: (app) =>
+    app.grep('tauri-plugin-app-kit-window', [':(glob)**/Cargo.toml', ':(exclude,glob)**/node_modules/**']).length > 0 &&
+    app.grep('tauri_plugin_window_state', SHELL_RUST).length > 0,
+  present: async (app) => has(app.grep(`with_filter\\([[:space:]]*([a-z_:]*::)?${KEEPS_WINDOW_STATE}[[:space:]]*\\)`, SHELL_RUST).length > 0),
+}
+
 // A Mac app on the window plugin's menu opens when the person logs in, which practices' desktop app rule asks of every
 // Mac app, through the kit's Settings window. Only an app whose window opens on the kit's start page can take it, since
 // the window is a page bundled beside it; an app whose bundle is its hosted site, as Argon's, is not asked. The
@@ -762,6 +776,7 @@ export const FEATURES: Feature[] = [
   LOAD_AT_A_MOVE,
   PUBLIC_PAGES,
   START_PAGE,
+  POPUPS_OUT_OF_WINDOW_STATE,
   OPEN_AT_LOGIN,
   DOWNLOADS,
   HISTORY,

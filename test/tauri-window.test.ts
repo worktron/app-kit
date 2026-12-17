@@ -346,6 +346,8 @@ test("the README's shell registers single-instance before every plugin on Window
   expect(shell.slice(0, singleInstance)).not.toContain('.plugin(');
   expect(shell.indexOf('.plugin(tauri_plugin_deep_link::init())')).toBeLessThan(shell.indexOf('.plugin(site.plugin())'));
   expect(shell.indexOf('tauri_plugin_window_state::Builder')).toBeLessThan(shell.indexOf('.plugin(site.plugin())'));
+  // On Windows window-state restoring a size it saved for a popup's window freezes the app as the window opens.
+  expect(shell).toContain('.with_filter(tauri_plugin_app_kit_window::keeps_window_state)');
 });
 
 test('a menu hook runs for its own item each time it is chosen, with the newest act, and stops when the page leaves', () => {

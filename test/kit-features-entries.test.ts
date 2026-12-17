@@ -357,6 +357,23 @@ test("a Mac app that opens on the kit's start page opens at login from the kit's
   expect(await verdict(OPEN_AT_LOGIN, { ...cargo, ...onStartPage, 'src-tauri/src/lib.rs': 'let window = site.start_page_window(app, page).build()?;\n' })).toBe('not asked');
 });
 
+test("a desktop app on the window plugin with window-state leaves out the windows a page's popup opens, and one without window-state is not asked", async () => {
+  const POPUPS = "window-state leaves out the windows a page's popup opens";
+  const cargo = { 'src-tauri/Cargo.toml': 'tauri-plugin-app-kit-window = { path = "../node_modules/app-kit/tauri/window/plugin" }\n' };
+  const before = 'let builder = builder.plugin(\n    tauri_plugin_window_state::Builder::new()\n        .with_state_flags(StateFlags::all() - StateFlags::VISIBLE)\n        .build(),\n);\n';
+  const after = before.replace('.build()', '.with_filter(tauri_plugin_app_kit_window::keeps_window_state)\n        .build()');
+  const imported = `use tauri_plugin_app_kit_window::keeps_window_state;\n${before.replace('.build()', '.with_filter(keeps_window_state)\n        .build()')}`;
+  // A filter of the app's own that never names the kit's is not counted, since it does not move with the kit's labels.
+  const own = before.replace('.build()', '.with_filter(|label| label == "main")\n        .build()');
+  expect(await verdict(POPUPS, { ...cargo, 'src-tauri/src/lib.rs': before })).toBe('lacks');
+  expect(await verdict(POPUPS, { ...cargo, 'src-tauri/src/lib.rs': after })).toBe('has');
+  expect(await verdict(POPUPS, { ...cargo, 'src-tauri/src/lib.rs': imported })).toBe('has');
+  expect(await verdict(POPUPS, { ...cargo, 'src-tauri/src/lib.rs': own })).toBe('lacks');
+  // No window-state, and window-state with no window plugin.
+  expect(await verdict(POPUPS, { ...cargo, 'src-tauri/src/lib.rs': 'let builder = builder.plugin(site.plugin());\n' })).toBe('not asked');
+  expect(await verdict(POPUPS, { 'src-tauri/Cargo.toml': 'tauri = "2"\n', 'src-tauri/src/lib.rs': before })).toBe('not asked');
+});
+
 test('a Mac app on the window plugin finds in its page from Edit, by AppMenu or by find_items in a menu of its own, and an iPhone shell is not asked', async () => {
   const FIND = 'Find in page on the Mac, from Edit';
   const cargo = { 'src-tauri/Cargo.toml': 'tauri-plugin-app-kit-window = { path = "../node_modules/app-kit/tauri/window/plugin" }\n' };

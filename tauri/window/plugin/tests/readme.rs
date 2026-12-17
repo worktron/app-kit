@@ -32,6 +32,7 @@ fn shell<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     let builder = builder.plugin(
         tauri_plugin_window_state::Builder::new()
             .with_state_flags(tauri_plugin_window_state::StateFlags::all() - tauri_plugin_window_state::StateFlags::VISIBLE)
+            .with_filter(tauri_plugin_app_kit_window::keeps_window_state)
             .build(),
     );
     #[cfg(target_os = "macos")]

@@ -94,6 +94,15 @@ pub const MAIN: &str = "main";
 /// `opened-2` and on, never used twice in a run.
 pub const OPENED_PREFIX: &str = "opened-";
 
+/// Whether an app's window-state plugin keeps `label`'s size and place: every window but those a page's popup opened.
+/// An app passes it to window-state's `with_filter` (README, "A window onto the hosted site"). An opened window keeps
+/// the size its page asks for, and on Windows window-state restoring a size it saved for one, as the window is made,
+/// freezes the app: the restore moves the window inside Tauri's call to the plugins that a window is ready, and
+/// Windows answers the move at once, into Tauri, which waits on that same call.
+pub fn keeps_window_state(label: &str) -> bool {
+    !label.starts_with(OPENED_PREFIX)
+}
+
 /// The grant's name for every opened window, which Tauri matches against a window's label.
 const OPENED_WINDOWS: &str = "opened-*";
 
@@ -462,10 +471,6 @@ impl Site {
             })
             .on_navigation(move |webview, url| navigation(webview, url, &for_navigation))
             .on_page_load(move |webview, payload| {
-                #[cfg(any(target_os = "macos", target_os = "windows"))]
-                if is_opened(webview.label()) && payload.event() == PageLoadEvent::Finished {
-                    let _ = webview.eval(opened_label_script(webview.label()));
-                }
                 if on_main(webview.label()) && payload.event() == PageLoadEvent::Finished {
                     log::info!("{}", loaded_line(payload.url()));
                     #[cfg(target_os = "macos")]
@@ -482,6 +487,11 @@ impl Site {
                     }
                     #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "windows")))]
                     let _ = &for_load;
+                }
+                // The label a page's window.open reads to bring this window forward (`OPEN_BY_NAME_SCRIPT`).
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
+                if is_opened(webview.label()) && payload.event() == PageLoadEvent::Finished {
+                    let _ = webview.eval(opened_label_script(webview.label()));
                 }
             })
             .on_event(move |app, event| run_event(app, event, &for_events))
@@ -1170,6 +1180,15 @@ mod tests {
             assert!(!on_site_window(label), "{label}");
         }
         assert!(format!("{OPENED_PREFIX}1").starts_with(OPENED_WINDOWS.trim_end_matches('*')));
+    }
+
+    // On Windows window-state restoring a size it saved for a popup's window freezes the app as the window opens.
+    #[test]
+    fn window_state_keeps_every_window_but_those_a_popup_opened() {
+        assert!(keeps_window_state(MAIN));
+        assert!(keeps_window_state("settings"));
+        assert!(!keeps_window_state(&format!("{OPENED_PREFIX}1")));
+        assert!(!keeps_window_state(&format!("{OPENED_PREFIX}12")));
     }
 
     // A page's window.open finds an opened window's label on its page, and the site's grant lets it ask for that window
