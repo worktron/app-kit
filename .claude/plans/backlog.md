@@ -1712,3 +1712,15 @@ Seen once, in mythic's inbox-patient-context thread (17 December 2026), writing 
 Reproduce: run any `askModel` call on the sign-in path with an Opus model and print `envelope.modelUsage` and the returned `model`.
 
 Fix direction: take the model the request asked for when it is among `modelUsage`'s keys, else the key with the most output tokens; a test in `test/ask-model.test.ts` with an envelope listing Haiku before Opus.
+
+## apple-tv-check-test-list · `app-kit apple-tv check` runs a list of tests and stops one that hangs
+Written by: lifeform/landing-time
+
+Goal: an Apple TV app can run the kit's check at a landing with its unit tests and a few named screen tests, and a test that hangs fails by name within minutes, so Lifeform can drop its own script for the kit's.
+Done when: the check takes several screen tests in one run, with or without the unit tests, and passes Xcode a time allowance for each test; a deliberately stuck test fails with its name inside that allowance while the rest of the run goes on.
+
+Today (v0.102.0): swift/apple-tv/check.ts takes "unit", "all" or one screen test (lines 262 to 264), and its xcodebuild test call passes no time allowance, so a stuck test holds the Simulator until someone notices. That happened in Lifeform on 5 Dec 2026: one deadlocked unit test ran for 4 hours and held every other Simulator run on the Mac.
+
+- Why it matters: with the kit's check, an Apple TV landing would run every screen test or only one. Lifeform's landings went from 22 to 28 minutes down to 4 min 34 s on 19 Dec 2026 by running its unit tests, two fixed screen tests and the ones the branch changed, with all 49 at night.
+- What Lifeform does, to copy: tvos/check/run.sh passes one -only-testing per test, and -test-timeouts-enabled YES with default and maximum allowances of 300 seconds; tvos/check/landing-tests.ts picks the tests.
+- The kit's owed check lists Lifeform as lacking the kit's apple-tv commands until it can switch.
