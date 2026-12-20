@@ -3,7 +3,7 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { addRequest, NotTheProduct, productPath } from '../server/amazon-cart';
+import { addRequest, NotTheProduct, productPath, readGroceryAddAnswer } from '../server/amazon-cart';
 import type { Store } from '../server/amazon-orders';
 import { refusal as neverSent } from '../extension/worker/amazon-never-sent.js';
 
@@ -110,16 +110,35 @@ test("each store's product page has its own address", () => {
   expect(productPath('B0TEST0003', 'Amazon')).toBe('/dp/B0TEST0003');
 });
 
+test("a grocery add's answer gives the product's line in the cart after it", () => {
+  expect(readGroceryAddAnswer(fixture('fresh-add-answer.json'), 'B0TEST0001')).toEqual({ quantity: 1, amountInCart: '1 in cart' });
+  expect(readGroceryAddAnswer(fixture('fresh-add-answer.json'), 'B0TEST0007')).toEqual({ quantity: 2, amountInCart: '2 in cart' });
+});
+
+test('an answer that does not confirm the add of the product is null', () => {
+  const answer = fixture('fresh-add-answer.json');
+  expect(readGroceryAddAnswer(answer, 'B0TEST0099')).toBeNull();
+  // The answer lists the whole cart, so a product already in it is listed though the add failed or is not said to have gone in.
+  expect(readGroceryAddAnswer(answer.replace('"addSuccessful":true', '"addSuccessful":false'), 'B0TEST0001')).toBeNull();
+  expect(readGroceryAddAnswer(answer.replace(',"addSuccessful":true', ''), 'B0TEST0001')).toBeNull();
+  expect(readGroceryAddAnswer(answer.replace('"quantity":1', '"quantity":0'), 'B0TEST0001')).toBeNull();
+  expect(readGroceryAddAnswer(answer.replace('"quantity":1,', ''), 'B0TEST0001')).toBeNull();
+  // A sign-in page, a refused request, and answers that are not the shape recorded.
+  for (const text of [fixture('signed-out-cart.html'), fixture('refused.html'), '', 'null', '[]', '{"addSuccessful":true}', '{"addSuccessful":true,"clientResponseModel":{"items":{}}}'])
+    expect(readGroceryAddAnswer(text, 'B0TEST0001')).toBeNull();
+});
+
 test('the add is part of the cart import name', async () => {
   const byName = await import('app-kit/amazon-cart');
   expect(byName.addRequest).toBe(addRequest);
   expect(byName.productPath).toBe(productPath);
   expect(byName.NotTheProduct).toBe(NotTheProduct);
+  expect(byName.readGroceryAddAnswer).toBe(readGroceryAddAnswer);
 });
 
 test('the README says what the add request and the never-sent list each do', () => {
   const readme = readFileSync(join(import.meta.dir, '..', 'README.md'), 'utf8');
-  for (const row of ['| `productPath(asin, store)` |', '| `addRequest(html, asin, store)` |', '| `NotTheProduct` |', '| `refusal(method, path, body)` |', '| `landedOutside(url)` |'])
+  for (const row of ['| `productPath(asin, store)` |', '| `addRequest(html, asin, store)` |', '| `NotTheProduct` |', '| `readGroceryAddAnswer(text, asin)` |', '| `refusal(method, path, body)` |', '| `landedOutside(url)` |'])
     expect(readme).toContain(row);
   expect(readme).toContain('`extension/worker/amazon-never-sent.js`');
 });

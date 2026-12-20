@@ -61,6 +61,7 @@
     "./server/ask-model": "./server/ask-model/index.ts",
     "./amazon-orders": "./server/amazon-orders/index.ts",
     "./amazon-cart": "./server/amazon-cart/index.ts",
+    "./amazon-search": "./server/amazon-search/index.ts",
     "./testing/start-up": "./testing/start-up.ts",
     "./testing/playwright-dock": "./testing/playwright-dock.js",
     "./testing/forget-apps": "./testing/forget-apps.js",

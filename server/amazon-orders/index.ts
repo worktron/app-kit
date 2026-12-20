@@ -33,6 +33,11 @@ export function textOf(element: Node | null | undefined): string {
   return (element?.textContent ?? '').replace(/\s+/g, ' ').trim();
 }
 
+/** Whether Amazon showed a page to someone not signed in: its header's account line reads "Hello, sign in". */
+export function shownSignedOut(page: DocumentFragment): boolean {
+  return textOf(page.querySelector('#nav-link-accountList-nav-line-1')).startsWith('Hello, sign in');
+}
+
 /** "$5.97" as a number of dollars, or null. */
 export function dollars(text: string | null | undefined): number | null {
   const match = text?.match(/\$\s?([\d,]+(?:\.\d+)?)/);

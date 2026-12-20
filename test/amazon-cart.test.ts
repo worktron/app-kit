@@ -145,6 +145,29 @@ test('a page refusing the request, a page of nothing, and a grocery cart with no
   });
 });
 
+test("a signed-in grocery cart page with no checkout box and none of the store's lines may be that cart, empty", () => {
+  // Made up: no empty grocery cart has been recorded (README). The recorded page with its lines and checkout box taken
+  // out, with and without its expanded cart.
+  const noLines = (name: string) => fixture(name).replace(/<div id="sc-(?:fresh|alm)-buy-box"[\s\S]*?<\/form><\/div>/, '').replace(/<div data-asin=[\s\S]*?<\/div>\n/g, '');
+  const pages: [Store, string][] = [['Amazon Fresh', 'cart-fresh.html'], ['Whole Foods Market', 'cart-wholefoods.html']];
+  for (const [store, name] of pages) {
+    const empty = noLines(name);
+    expect(empty).not.toContain('data-brand-id');
+    const noCart = empty.replace('id="sc-expanded-cart-localmarket"', 'id="changed"');
+    expect(noCart).not.toBe(empty);
+    for (const page of [empty, noCart]) {
+      expect(refusal(page, store)).toEqual({ kind: 'may-be-empty', message: `The ${store} cart page shows no checkout box and no ${store} line, so the cart may be empty` });
+      // Without the frame of a grocery cart page it is not one, signed out it is signed out, and it is never regular Amazon's.
+      expect(refusal(page.replace('id="sc-cart-above-actions"', ''), store).kind).toBe('not-this-cart');
+      expect(refusal(page.replace(/Hello, Example/, 'Hello, sign in'), store).kind).toBe('signed-out');
+      expect(refusal(page, 'Amazon').kind).toBe('not-this-cart');
+    }
+    // The store's lines with no expanded cart around them: a cart whose shape changed, not an empty one.
+    const lines = fixture(name).replace(/<div id="sc-(?:fresh|alm)-buy-box"[\s\S]*?<\/form><\/div>/, '').replace('id="sc-expanded-cart-localmarket"', 'id="changed"');
+    expect(refusal(lines, store).kind).toBe('not-this-cart');
+  }
+});
+
 test('a cart Amazon counts items in, with no line the reader knows, throws instead of reading as empty', () => {
   // Lines whose shape changed at Amazon: the cart's mark and count stay, and its lines lose the attribute read.
   const regular = fixture('cart-regular.html').replace('data-itemtype="active"', 'data-itemtype="changed"');
@@ -168,8 +191,10 @@ test('the part has its own import name', async () => {
 test('every fixture holds only made-up product numbers, line ids, names and places', () => {
   const pages = readdirSync(FIXTURES).filter((name) => name.endsWith('.html'));
   expect(pages).toHaveLength(11);
-  for (const name of pages) {
+  // The answer to a grocery add is JSON; the pages are HTML.
+  for (const name of [...pages, 'fresh-add-answer.json']) {
     const text = fixture(name);
+    for (const [, product] of text.matchAll(/"ASIN":"([^"]*)"/g)) expect(product).toStartWith('B0TEST');
     for (const [, product] of text.matchAll(/(?:data-asin="|amzn1\.asin\.|\/dp\/|\/clp\/|&quot;asin&quot;:&quot;|"ASIN" value="|\[asin\]" value=")([A-Z0-9]{10})\b/g)) expect(product).toStartWith('B0TEST');
     for (const [id] of text.matchAll(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/g)) expect(id).toStartWith('00000000-0000-4000-8000-');
     for (const [, title] of text.matchAll(/data-producttitle="([^"]+)"/g)) expect(title!.trim()).toStartWith('Example ');

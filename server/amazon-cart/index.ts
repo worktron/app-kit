@@ -1,5 +1,6 @@
 // Reading one store's Amazon cart page: the page's HTML goes in and the cart's lines come out. Below it, reading a product's
-// page into the request that adds one to a cart (addRequest). Nothing here fetches or sends;
+// page into the request that adds one to a cart (addRequest), and Amazon's answer to a grocery add
+// (readGroceryAddAnswer). Nothing here fetches or sends;
 // whoever holds the page, such as a person's own browser, hands it over as text.
 //
 // A page that is not that store's cart throws NotTheCart instead of reading as an empty cart, so a caller never takes a
@@ -14,7 +15,7 @@
 //
 // A grocery cart's subtotal and free-delivery amount are read only inside its own expanded cart's checkout box, never
 // page-wide: regular Amazon's page carries each collapsed grocery cart's box with the same ids and classes.
-import { dollars, parse, STORES, storeOfBrand, textOf, type Store } from '../amazon-orders/index';
+import { dollars, parse, shownSignedOut, STORES, storeOfBrand, textOf, type Store } from '../amazon-orders/index';
 
 export type CartLine = { asin: string; name: string; price: number | null; quantity: number; lineId: string };
 
@@ -46,12 +47,14 @@ export type Cart = {
 export type FreeDelivery = { at: number; reached: boolean };
 
 /**
- * Why a page is not the store's cart: `signed-out` when Amazon showed it to someone not signed in, `not-this-cart` for
- * anything else, such as another store's cart, a page that refuses automated requests, or a change at Amazon.
+ * Why a page is not known to be the store's cart: `signed-out` when Amazon showed it to someone not signed in,
+ * `may-be-empty` for a grocery store's cart page with no checkout box on it and no line of that store, which may be that
+ * store's cart with nothing in it (no empty grocery cart has been recorded to tell), and `not-this-cart` for anything
+ * else, such as another store's cart, a page that refuses automated requests, or a change at Amazon.
  */
-export type NotTheCartKind = 'signed-out' | 'not-this-cart';
+export type NotTheCartKind = 'signed-out' | 'may-be-empty' | 'not-this-cart';
 
-/** Thrown by readCart for a page that is not the store's cart. The message is the reason, fit for a log. */
+/** Thrown by readCart for a page that is not known to be the store's cart. The message is the reason, fit for a log. */
 export class NotTheCart extends Error {
   override name = 'NotTheCart';
   constructor(
@@ -99,14 +102,28 @@ function freeDeliveryOf(box: Element, subtotal: number | null): FreeDelivery | n
 }
 
 /**
+ * Whether a signed-in page that shows no open cart of the grocery store may be its cart, empty: it has the frame of a
+ * grocery cart page (#sc-cart-above-actions, on every one recorded and on no regular cart page), no open grocery cart with
+ * a checkout box, and no line of the store. A page that shows the store's lines is a cart, so never an empty one.
+ */
+function mayBeEmpty(doc: DocumentFragment, brandId: string): boolean {
+  return (
+    !!doc.querySelector('#sc-cart-above-actions') &&
+    !doc.querySelector('#sc-expanded-cart-localmarket [data-brand-id]') &&
+    !doc.querySelector(`[data-itemtype="active"][data-itemid][data-localmarket-brand="${brandId}"]`)
+  );
+}
+
+/**
  * The active lines of one store's cart and Amazon's count of its items. "Buy it again" suggestions, saved-for-later
  * items and the other stores' carts on the same page are not lines. Throws NotTheCart for a page that is not this
- * store's cart. A grocery cart also gives its subtotal and free delivery, each null when its checkout box does not
- * show it plainly; regular Amazon's gives null for both.
+ * store's cart, with the kind `may-be-empty` for a grocery cart page that may be that cart with nothing in it. A grocery
+ * cart also gives its subtotal and free delivery, each null when its checkout box does not show it plainly; regular
+ * Amazon's gives null for both.
  */
 export function readCart(html: string, store: Store): Required<Cart> {
   const doc = parse(html);
-  if (textOf(doc.querySelector('#nav-link-accountList-nav-line-1')).startsWith('Hello, sign in'))
+  if (shownSignedOut(doc))
     throw new NotTheCart(store, 'signed-out', `Amazon showed the ${store} cart page to someone not signed in`);
   const { brandId, grocery } = STORES[store];
   let lines: Element[];
@@ -114,12 +131,14 @@ export function readCart(html: string, store: Store): Required<Cart> {
   let subtotal: number | null = null;
   let freeDelivery: FreeDelivery | null = null;
   if (grocery) {
+    if (mayBeEmpty(doc, brandId))
+      throw new NotTheCart(store, 'may-be-empty', `The ${store} cart page shows no checkout box and no ${store} line, so the cart may be empty`);
     const cart = doc.querySelector('#sc-expanded-cart-localmarket');
     if (!cart) throw new NotTheCart(store, 'not-this-cart', `The page has no grocery cart open, so it is not the ${store} cart`);
     const box = cart.querySelector('[data-brand-id]');
     const shown = box?.getAttribute('data-brand-id');
     if (!box || !shown) {
-      // No grocery cart without one has been recorded; an empty grocery cart may be one (the README says what is known).
+      // No grocery cart without one has been recorded. One with none of the store's lines may be empty, which threw above.
       throw new NotTheCart(store, 'not-this-cart', `The page's grocery cart has no checkout box naming its store, so it cannot be told to be the ${store} cart`);
     }
     if (shown !== brandId) throw new NotTheCart(store, 'not-this-cart', `The page is the ${storeOfBrand(shown) ?? `brand ${shown}`} cart, not the ${store} cart`);
@@ -211,7 +230,7 @@ const GROCERY_FIELDS = ['asin', 'brandId', 'csrfToken', 'offerListingID'] as con
  */
 export function addRequest(html: string, asin: string, store: Store): AddRequest | { notForSale: string } {
   const doc = parse(html);
-  if (textOf(doc.querySelector('#nav-link-accountList-nav-line-1')).startsWith('Hello, sign in'))
+  if (shownSignedOut(doc))
     throw new NotTheProduct(asin, store, 'signed-out', `Amazon showed the product page to someone not signed in`);
   const canonical = doc.querySelector('link[rel="canonical"]')?.getAttribute('href');
   let shown: string | undefined;
@@ -258,4 +277,28 @@ export function addRequest(html: string, asin: string, store: Store): AddRequest
     'items[0.base][quantity]': '1',
   }).toString();
   return { path: '/cart/add-to-cart?ref=dp_start-bbf_1_glance', body, headers: { 'Content-Type': 'application/x-www-form-urlencoded' } };
+}
+
+/** One product's line in the cart a grocery add answered with: how many are now in the cart, and Amazon's words for it ("2 in cart"). */
+export type GroceryAddAnswer = { quantity: number; amountInCart: string };
+
+/**
+ * Amazon's answer to a grocery add, the text that came back from posting `addRequest`'s request for a grocery store: the
+ * product's line in the cart after it, or null when the answer does not confirm the add. It confirms one only when it
+ * says the add succeeded and lists the product with a quantity, as every answer recorded does, so a sign-in page, an
+ * error page, an answer about another product and a shape not recorded are all null. The button adds one at a time, so an
+ * app adding several posts the next only once this confirmed the last.
+ */
+export function readGroceryAddAnswer(text: string, asin: string): GroceryAddAnswer | null {
+  try {
+    const answer = JSON.parse(text);
+    // The answer lists the whole cart, so a product already in it is listed whether or not this add went in.
+    if (answer?.addSuccessful !== true) return null;
+    const items = answer.clientResponseModel?.items as { ASIN?: string; quantity?: unknown; amountInCart?: unknown }[] | undefined;
+    const line = items?.find((item) => item.ASIN === asin);
+    if (typeof line?.quantity !== 'number' || line.quantity <= 0) return null;
+    return { quantity: line.quantity, amountInCart: typeof line.amountInCart === 'string' ? line.amountInCart : '' };
+  } catch {
+    return null;
+  }
 }

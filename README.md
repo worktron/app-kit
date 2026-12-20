@@ -10,7 +10,7 @@ The baseline every app of ours ships with, written once instead of copied from t
 | `swift/` | the Swift files of `swift/menu-bar`, `swift/mac-app` and `swift/updates`, built by the app | Mac apps built in Swift: the menu bar theme, with its panel, pieces, tokens and bundled font, and a window's pieces and controls in the plain look; and the Mac app package: the log, launch at login, the Dock icon while a window is open, the native messaging host, the build for About, the refresh after wake and a program run with a time limit; and updates from the app's own signed feed, with `app-kit mac release` publishing to a GitHub repository or a folder its server serves; and an Apple TV app's tests on a silent Simulator and its install on the TV, `app-kit apple-tv check` and `apple-tv install`. |
 | `command-line/` | `app-kit/command-line` | Command-line tools: the `--version` line with the commit it runs from, help and wrong usage with their exit codes, color on a terminal only, opening the browser with an off switch, the warning when installed from a worktree, a secret read from 1Password, and the runner for outside programs with a time limit. |
 | `authentication/` | `app-kit/authentication/clerk`, `.../clerk/server`, `.../clerk/playwright`, `.../clerk/testing`, `.../stand-in`, `.../stand-in/playwright`, `.../agent-keys`, `.../agent-keys/openapi`, `.../agent-keys/testing`, `.../server-sign-in` | Who is calling: Clerk's adapter, with its test steps and a stand-in for its server API, the test stand-in, keys for agents with their API reference and a check of every route, and whether a server requires sign-in. |
-| `server/` | `app-kit/server/start`, `app-kit/server/every`, `app-kit/server/process-usage`, `app-kit/server/ask-model`, `app-kit/server/google`, `app-kit/server/postgres`, `app-kit/amazon-orders`, `app-kit/amazon-cart` | Server-only pieces no kind of app owns: the server's start and its clean stop, a job on a clock, one reading of what a Mac process has used and the cores each used between two readings, what a refusal from Google means, the Postgres database opener on Drizzle, and reading Amazon's order, cart and product pages, the last into the request that adds to a cart. |
+| `server/` | `app-kit/server/start`, `app-kit/server/every`, `app-kit/server/process-usage`, `app-kit/server/ask-model`, `app-kit/server/google`, `app-kit/server/postgres`, `app-kit/amazon-orders`, `app-kit/amazon-cart`, `app-kit/amazon-search` | Server-only pieces no kind of app owns: the server's start and its clean stop, a job on a clock, one reading of what a Mac process has used and the cores each used between two readings, what a refusal from Google means, the Postgres database opener on Drizzle, and reading Amazon's order, cart, search and product pages, the last into the request that adds to a cart. |
 | `icons/` | the `app-kit icons render` command | Every icon an app ships, drawn from the drawings it commits: Mac and iPhone icon sets, a Tauri app's icons, the menu bar image, the extension's icons and the web's. |
 | `look/` | `app-kit/look` | The two looks' colors and sizes, the only owner of them: the plain look, the system typeface on warm paper with the app's accent, or on the app's own paper with its own highlight, and the console look. Every web theme, extension stylesheet and Swift view takes its values from here. |
 | `bin/`, `scripts/`, `test/` | the `app-kit` command | The command, the gates and the landing, and every unit test. |
@@ -3481,7 +3481,7 @@ for (const order of readOrders(page)) {
 | `readOrderDetails(html)` | The products on one order's page that came and have a product number, as `OrderItem[]`: `asin`, `name` and `store`, each once: `readOrderPage`'s lines without their counts and prices. |
 | `ordersPath(period, page)`, `orderDetailsPath(orderNumber)` | The address on amazon.com of each page. The history is asked for in the clear, through the page's own fallback for when its decryption library is missing. An in-store order's card links to another address; Amazon answers this one by sending it to the receipt. |
 | `PERIODS` | The periods the history filters by: `last30`, `months-3`, then this year and the twelve before it, worked out when the module loads. |
-| `parse`, `textOf`, `dollars`, `isoDate` | What the readers read a page with, for another reader of Amazon's pages: a page to search with `querySelector` and `querySelectorAll`, with its scripts and styles dropped, an element's text with its whitespace collapsed, "$5.97" as a number, "Oct 17, 2026" as "2026-10-17". |
+| `parse`, `textOf`, `dollars`, `isoDate`, `shownSignedOut` | What the readers read a page with, for another reader of Amazon's pages: whether a parsed page was shown to someone not signed in, a page to search with `querySelector` and `querySelectorAll`, with its scripts and styles dropped, an element's text with its whitespace collapsed, "$5.97" as a number, "Oct 17, 2026" as "2026-10-17". |
 | `STORES`, `STORE_NAMES`, `storeOfBrand`, `Store` | Amazon's three stores by the names people see (Amazon Fresh, Whole Foods Market, Amazon), and the store for a brand id in Amazon's addresses. |
 
 - **What never comes out.** A details page also holds the delivery address, the card's last digits and products Amazon recommends. The readers read item rows only, so none of them reaches an answer, but the HTML itself holds them: a server keeps what is read and discards the page, and logs no part of it.
@@ -3503,6 +3503,8 @@ try {
   // cart.subtotal and cart.freeDelivery: a grocery cart's total and whether its delivery is free yet, each null when unsure.
 } catch (error) {
   if (!(error instanceof NotTheCart)) throw error;
+  // A grocery cart that may be empty, as after a checkout: an add may go ahead, but do not say the cart is empty.
+  if (error.kind === 'may-be-empty') return addTheFirst();
   // Not the cart: say nothing about what is in it, and log error.kind and error.message.
 }
 ```
@@ -3510,12 +3512,12 @@ try {
 | Export | What it gives |
 | --- | --- |
 | `readCart(html, store)` | The store's cart as `Cart`: `store`, `lines` (each `asin`, `name`, `price` in dollars or null, `quantity` and `lineId`, Amazon's id for the line), `items`, Amazon's own count of the items, which can differ from the lines' quantities added up, `url`, the cart's address, where the person checks out, `subtotal`, a grocery cart's total in dollars after Amazon's item discounts, and `freeDelivery`, a grocery cart's `{ at, reached }`: the subtotal its delivery is free from and whether the cart has reached it. "Buy it again" suggestions, saved-for-later items and the other stores' carts shown on the same page are not lines. |
-| `NotTheCart` | What `readCart` throws for a page that is not that store's cart, so it never reads as an empty cart: `kind` is `signed-out` when Amazon showed the page to someone not signed in, and `not-this-cart` for anything else (another store's cart, a page refusing the request, a change at Amazon, including a cart Amazon counts items in with no line the reader knows), with `store` and a message giving the reason. |
+| `NotTheCart` | What `readCart` throws for a page that is not that store's cart, so it never reads as an empty cart: `kind` is `signed-out` when Amazon showed the page to someone not signed in, `may-be-empty` for a signed-in grocery cart page with no checkout box and no line of that store, which may be its cart with nothing in it, and `not-this-cart` for anything else (another store's cart, a page refusing the request, a change at Amazon, including a cart Amazon counts items in with no line the reader knows), with `store` and a message giving the reason. |
 | `cartPath(store)` | The address on amazon.com of the store's cart page: each grocery store has its own, and regular Amazon's shows the grocery carts collapsed. |
 | `Cart`, `CartLine`, `FreeDelivery`, `NotTheCartKind` | The types. `Cart`'s `subtotal` and `freeDelivery` are optional, so a cart built elsewhere still types; `readCart` always gives both. |
 
 - **How a page is known as the store's cart.** A grocery cart page (Amazon Fresh, Whole Foods Market) has one expanded grocery cart whose checkout box names the store's brand id; regular Amazon's has its active cart; and a header reading "Hello, sign in" is a signed-out page, whatever else it holds. These marks are read from real pages, recorded on 2026-10-22, 2026-11-05 and 2026-11-16.
-- **An empty grocery cart has never been recorded.** Whether its page keeps the checkout box naming the store is unknown. If it does, it reads as a cart with no lines; if not, `readCart` throws `NotTheCart` with the reason "The page's grocery cart has no checkout box naming its store", rather than guessing that the cart is empty. A signed-in empty regular cart has not been recorded either: signed out, its active cart is there, empty, so it is expected to read as a cart with no lines. `test/fixtures/amazon-cart/README.md` keeps what is known and how to record the rest.
+- **An empty grocery cart has never been recorded.** Whether its page keeps the checkout box naming the store is unknown. If it does, it reads as a cart with no lines; if not, `readCart` throws `NotTheCart` with the kind `may-be-empty`, rather than guessing that the cart is empty, and the app chooses: an add can take it as empty, since the cart read after it must show the line, while telling the person what is in the cart should say it could not be read and may be empty. A page counts as one only when it has the frame every recorded grocery cart page has (`#sc-cart-above-actions`), which no regular cart page has, and shows none of the store's lines. A signed-in empty regular cart has not been recorded either: signed out, its active cart is there, empty, so it is expected to read as a cart with no lines. `test/fixtures/amazon-cart/README.md` keeps what is known and how to record the rest.
 - **A subtotal and free delivery are null rather than a guess.** Both are read only inside the open grocery cart's checkout box, since regular Amazon's page carries each collapsed grocery cart's box too. `subtotal` is null when the box shows none, as on an empty cart. `freeDelivery` is null when the box has no free-delivery amount (delivery that is never free, for someone without Amazon's grocery delivery subscription) and when its numbers disagree: it counts only when the progress bar is full and the amount is at or below the subtotal, or the bar is short, the amount is above the subtotal, and the bar is the subtotal's share of the amount and could not be read as the dollars still to go. Only full bars have been recorded. Regular Amazon's cart gives null for both: its own total has not been recorded in a fixture yet.
 - **What never comes out.** A cart page's header holds the person's name and delivery town; the reader reads the cart's lines, counts and totals only. A server keeps what is read and discards the page.
 
@@ -3524,13 +3526,16 @@ try {
 `app-kit/amazon-cart` also reads a product's page into the one request Amazon's own add button makes for one of it, for the person's own browser to send with its cookies. Nothing here sends it: a server reads the page the browser fetched, and hands the request back to the browser, which checks it against the never-sent list (`extension/worker/amazon-never-sent.js`) and posts it as given.
 
 ```ts
-import { addRequest, NotTheProduct, productPath } from 'app-kit/amazon-cart';
+import { addRequest, NotTheProduct, productPath, readGroceryAddAnswer } from 'app-kit/amazon-cart';
 
 const page = await pageFromTheBrowser(productPath(asin, 'Whole Foods Market'));
 try {
   const request = addRequest(page, asin, 'Whole Foods Market');
   if ('notForSale' in request) return { added: false, reason: request.notForSale };
-  await postFromTheBrowser(request.path, request.body, request.headers);
+  for (let added = 0; added < quantity; added++) {
+    const answer = await postFromTheBrowser(request.path, request.body, request.headers);
+    if (!readGroceryAddAnswer(answer, asin)) break; // Not confirmed: post no more.
+  }
   // Read the cart after (cartPath, readCart) to say how many are in it.
 } catch (error) {
   if (!(error instanceof NotTheProduct)) throw error;
@@ -3543,11 +3548,42 @@ try {
 | `productPath(asin, store)` | The address on amazon.com of the product's page as the store sells it: each grocery store's has its brand id, regular Amazon's is the bare product page. |
 | `addRequest(html, asin, store)` | `{ path, body, headers }`, the POST that adds one, or `{ notForSale }` with the reason in plain words ("Whole Foods Market does not sell it right now", "Amazon sells it only through Amazon Fresh or Whole Foods Market"). A grocery store's add is its button's own data, posted as JSON to `/alm/addtofreshcart`. Regular Amazon's is the add form's token, client name, product and offer with a quantity of one, posted form-encoded to `/cart/add-to-cart?ref=dp_start-bbf_1_glance`, never to the form's own address, which also takes Buy Now. |
 | `NotTheProduct` | What `addRequest` throws for a page that is not the product's page, so nothing is sent from it: `kind` is `signed-out` when Amazon showed the page to someone not signed in, and `not-this-product` for anything else (another product's page, a page refusing the request, an add button or form naming another product, a form with no token), with `asin`, `store` and a message giving the reason. |
-| `AddRequest`, `NotTheProductKind` | The types. |
+| `readGroceryAddAnswer(text, asin)` | What Amazon answered a grocery store's add, from the text that came back: `{ quantity, amountInCart }`, how many of the product are now in the cart and Amazon's words for it ("2 in cart"), or null when the answer does not confirm the add. It confirms one only when it says the add succeeded and lists the product with a quantity, so a sign-in page, an error and an answer not recorded are null. Regular Amazon answers its add with a page, which this does not read. |
+| `AddRequest`, `NotTheProductKind`, `GroceryAddAnswer` | The types. |
 
 - **How a page is known as the product's page.** Its canonical link ends in the product number, on every product page recorded on 2026-10-22 and 2026-11-05, a store's page of a product it does not sell included, which has neither add button nor form. A signed-out product page has the whole add form, so a header reading "Hello, sign in" is checked first.
 - **Another store's offer is never posted for the store asked.** Recorded on 2026-11-05: an Amazon Fresh product's page on regular Amazon offers it for delivery with a form that fills a grocery cart (its `cartType` is `LOCAL_MARKET`) and for pickup with Whole Foods Market's button. So regular Amazon's add refuses a form with a cart type, and a grocery add refuses a button naming another store, saying which store sells it.
-- **One at a time.** The grocery button adds one per press, so a quantity is that many posts of the same request, stopping at the first that fails; reading the cart before and after says how many went in.
+- **One at a time.** The grocery button adds one per press, so a quantity is that many posts of the same request, each sent only once `readGroceryAddAnswer` confirmed the one before, stopping at the first it does not; reading the cart before and after says how many went in.
+
+### Searching an Amazon store
+
+`app-kit/amazon-search`, kept in `server/amazon-search/`, reads one store's search page (Amazon Fresh, Whole Foods Market or regular Amazon) the way `app-kit/amazon-cart` reads a cart page: the page's HTML goes in, the results come out, and nothing is fetched. It needs `happy-dom` the same way, and takes its `Store` names from `app-kit/amazon-orders`.
+
+```ts
+import { NotTheSearch, readSearch, searchPath } from 'app-kit/amazon-search';
+
+const page = await pageFromTheBrowser(searchPath('Amazon Fresh', 'greek yogurt'));
+try {
+  const results = readSearch(page, 'Amazon Fresh');
+  // An empty list is Amazon's own "No results" page: the store has nothing for those words.
+  const toOffer = results.filter((result) => result.canAdd && !result.sponsored);
+} catch (error) {
+  if (!(error instanceof NotTheSearch)) throw error;
+  // signed-out: ask the person to sign in to Amazon. Anything else: say the search failed, never that nothing was found,
+  // and log error.kind and error.message.
+}
+```
+
+| Export | What it gives |
+| --- | --- |
+| `searchPath(store, query)` | The address on amazon.com of the store's search for those words, each grocery store in its own department. |
+| `readSearch(html, store)` | The results in Amazon's order, each `asin`, `name`, `price` in dollars or null, `unitPrice` ("$0.22 / ounce") or null, `purchased`, the month in Amazon's "Purchased Sep 2026" note when the person bought it before, `sponsored`, whether it is an ad, and `canAdd`, whether it has an add button, which Amazon shows only when the store sells it now. An empty list is Amazon's own "No results" page and nothing else. |
+| `NotTheSearch` | What `readSearch` throws for a page that is not that store's search, so it never reads as no results: `kind` is `signed-out` when Amazon showed the page to someone not signed in, and `not-this-search` for anything else (another store's search, a page refusing the request, a change at Amazon, including a page with no result the reader knows that does not say there are none), with `store` and a message giving the reason. |
+| `SearchResult`, `NotTheSearchKind` | The types. |
+
+- **How a page is known as the store's search.** The search box in its header has the store's department selected, on all 11 search pages recorded from 2026-10-22 to 2026-12-20, and a header reading "Hello, sign in" is a signed-out page, whatever else it holds. `test/fixtures/amazon-search/README.md` keeps what is known and what has not been recorded.
+- **Results can be ads alone.** A search that matches little can answer with sponsored results and no "No results" message: Amazon Fresh did for a real word beside a made-up one, and regular Amazon did for made-up words. A caller that wants only what Amazon found leaves the `sponsored` ones out.
+- **What never comes out.** A search page's header holds the person's name and delivery town; only the results are read. A server keeps what is read and discards the page.
 
 ## look/: the two looks
 
