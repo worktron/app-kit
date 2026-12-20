@@ -1724,3 +1724,13 @@ Today (v0.102.0): swift/apple-tv/check.ts takes "unit", "all" or one screen test
 - Why it matters: with the kit's check, an Apple TV landing would run every screen test or only one. Lifeform's landings went from 22 to 28 minutes down to 4 min 34 s on 19 Dec 2026 by running its unit tests, two fixed screen tests and the ones the branch changed, with all 49 at night.
 - What Lifeform does, to copy: tvos/check/run.sh passes one -only-testing per test, and -test-timeouts-enabled YES with default and maximum allowances of 300 seconds; tvos/check/landing-tests.ts picks the tests.
 - The kit's owed check lists Lifeform as lacking the kit's apple-tv commands until it can switch.
+
+## iphone-sim-runtime-behind-xcode · Fault: `app-kit iphone run sim` refuses to build when Xcode's SDK is newer than the installed Simulator
+
+A fault, found by metamax's phone-haptics thread on 2026-12-19. Since Xcode 27.3 (SDK 27.3) was installed on this Mac with only the iOS 27.2 Simulator runtimes beside it, every `bun run iphone` of a Tauri app stops before compiling: "failed to build iOS app: Xcode Simulator SDK 27.3 is not installed, please open Xcode". It fails every time, in any app: the same words are in another metamax worktree's and a checkpoint worktree's runs, and no app has been built onto a Simulator here since 2026-12-14.
+
+Cause: Tauri's CLI (2.12.4, cargo-mobile2's `validate_sdk` in src/apple/target.rs) compares the SDK's version with `xcrun simctl list runtimes --json` and stops when no runtime is as new. Ruled out: a missing SDK (`xcodebuild -showsdks` lists iphonesimulator27.3), and Xcode needing the newer runtime. With a stand-in `xcrun` first on PATH that answered only that one list as 27.3, the whole build passed and metamax's app installed, opened and ran on the 27.2 Simulator.
+
+Reproduce: on a Mac whose newest iOS Simulator runtime is older than `xcrun --sdk iphonesimulator --show-sdk-version`, run `app-kit iphone run sim` from a Tauri app's checkout.
+
+Done when: in that state `app-kit iphone run sim` builds and opens the app on the newest installed runtime, or stops at once with a line naming the command that installs the matching one (`xcodebuild -downloadPlatform iOS`) and its size, and a test holds it.
