@@ -1088,14 +1088,6 @@ Goal: an idea, not a fault. When the shared Playwright cache lacks a browser bui
 
 Done when: a gates run with a missing browser build stops before the browser tests with one line naming the build and the install command, and a test holds that line.
 
-## cart-may-be-empty · amazon-cart's readCart says when a grocery page may be an empty cart
-Written by: amazon-connector/replay-and-cart-check
-
-Goal: `readCart` in server/amazon-cart throws `NotTheCart` with kind `signed-out` or `not-this-cart`. A signed-in grocery cart page with the cart frame (`#sc-cart-above-actions`) but no grocery checkout box for the store comes back as `not-this-cart`, though it may be an empty grocery cart. Nobody has recorded one, so the kit can't tell. amazon-connector (src/amazon/cart.ts `readCartPage`, since its pull request 26 on 2026-11-21) works this out itself from the page's marks: the frame, no `#sc-expanded-cart-localmarket [data-brand-id]`, and no active line with `data-localmarket-brand` of the store. Its first add after a checkout then still posts, while a cart read answers an error that the cart may be empty. A kind of its own (`may-be-empty`) would let every app on the kit make that choice without repeating the page checks.
-Done when: readCart throws `NotTheCart` with kind `may-be-empty` for such a page and `not-this-cart` for a page without the frame or with the store's lines, tested on made-up pages; CHANGES.md says so; amazon-connector can drop its own check.
-Do not touch: what readCart accepts as a cart.
-Touches: server/amazon-cart/index.ts, its tests and fixtures, CHANGES.md.
-
 ## kit-features-bypass-comment · The hosted sign-in check's comment names a switch no app has any more
 Written by: app-kit/app-clients
 
