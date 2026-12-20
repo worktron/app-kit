@@ -1734,3 +1734,13 @@ Cause: Tauri's CLI (2.12.4, cargo-mobile2's `validate_sdk` in src/apple/target.r
 Reproduce: on a Mac whose newest iOS Simulator runtime is older than `xcrun --sdk iphonesimulator --show-sdk-version`, run `app-kit iphone run sim` from a Tauri app's checkout.
 
 Done when: in that state `app-kit iphone run sim` builds and opens the app on the newest installed runtime, or stops at once with a line naming the command that installs the matching one (`xcodebuild -downloadPlatform iOS`) and its size, and a test holds it.
+
+## drive-choose-file · web drive chooses a file for a file input
+Written by: collider/shop-owner-walkthrough
+
+Collider's first persona walk-through (2026-12-20) needed its persona to count an orders export, and `app-kit web drive` has no step that chooses a file: its steps are goto, click, fill, waitFor, signIn, clockAt, advance, read and shot. Collider worked around it with an initScript (.claude/personas/file-picker.js) that wraps HTMLInputElement.prototype.click for file inputs, lists the persona's files served by its own seed script, and hands the clicked one to the input with a DataTransfer and a bubbling change event. Every app whose people upload a file will need the same.
+
+What it would build: a step such as `{ "chooseFile": { "label": "Orders file" }, "path": "export.csv" }` that finds the file input by its label and calls Playwright's setInputFiles, the path read from the steps file's own folder like initScript. An agent playing a persona never sees a picker either way; a stand-in like collider's still helps where the persona should choose among files.
+
+Goal: a persona walk-through or a store screenshot can choose a file without an app writing its own stand-in.
+Done when: a steps file with a chooseFile step uploads a file into an app's file input in the kit's own drive browser test.
