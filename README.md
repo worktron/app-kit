@@ -6,7 +6,7 @@ The baseline every app of ours ships with, written once instead of copied from t
 | --- | --- | --- |
 | `web/` | `app-kit/web`, `.../server`, `.../first-paint`, `.../push/server`, `.../push/vite`, `.../playwright`, `.../playwright-webkit` | Web apps: the web client kit, the MUI theme for each look, its sign-in gate and the provider interface the gate takes, the server's sending of the built page, a Vite plugin for the first frame, notifications for a web app on the Home Screen with their worker and the server's sending, and the steps browser tests share. |
 | `extension/` | `app-kit/extension/...` | Browser extensions: the worker files Chrome loads, the Amazon requests never sent among them, the plain look's stylesheet for their pages, the native host, the test harness. |
-| `tauri/` | `app-kit/tauri/sign-in`, `.../sign-in/server`, `app-kit/tauri/iphone-notifications`, `.../iphone-notifications/server`, `app-kit/tauri/iphone-sign-in`, `app-kit/tauri/iphone-dictation`, `app-kit/tauri/iphone-health`, `app-kit/tauri/window`, `app-kit/tauri/playwright` | Mac and iPhone apps built with Tauri: a window onto the hosted site, with the plugin the shell builds and the Mac menu bar; desktop sign-in through the browser, with its server routes; iPhone notifications through Apple's push service, with the plugin the shell builds and the server's sending; iPhone sign-in in Apple's sign-in sheet, with its plugin; iPhone dictation with punctuation through Apple's speech recognizer, with its plugin; the sleep in Apple Health, and the heart rate for an app that asks, sent to the app's server, with its plugin; the `app-kit iphone run` command, which builds the app and starts it on a Simulator or a paired iPhone, with at most two Simulators on the Mac at once, each shut down 10 minutes after its app starts; the `app-kit iphone-simulator quiet` command, which keeps a simulator silent and boots it without its wallpaper and widgets; the `app-kit testflight` commands, which upload an iPhone build after each landing; the `app-kit mac` commands, which publish a Mac release every installed copy updates itself to; the bridge faked for browser tests. |
+| `tauri/` | `app-kit/tauri/sign-in`, `.../sign-in/server`, `app-kit/tauri/iphone-notifications`, `.../iphone-notifications/server`, `app-kit/tauri/iphone-sign-in`, `app-kit/tauri/iphone-dictation`, `app-kit/tauri/iphone-health`, `app-kit/tauri/haptics`, `app-kit/tauri/window`, `app-kit/tauri/playwright` | Mac and iPhone apps built with Tauri: a window onto the hosted site, with the plugin the shell builds and the Mac menu bar; desktop sign-in through the browser, with its server routes; iPhone notifications through Apple's push service, with the plugin the shell builds and the server's sending; iPhone sign-in in Apple's sign-in sheet, with its plugin; iPhone dictation with punctuation through Apple's speech recognizer, with its plugin; the sleep in Apple Health, and the heart rate for an app that asks, sent to the app's server, with its plugin; the iPhone's vibrations, a light tick, an error buzz and a tick once per crossing of a line, over Tauri's own haptics plugin; the `app-kit iphone run` command, which builds the app and starts it on a Simulator or a paired iPhone, with at most two Simulators on the Mac at once, each shut down 10 minutes after its app starts; the `app-kit iphone-simulator quiet` command, which keeps a simulator silent and boots it without its wallpaper and widgets; the `app-kit testflight` commands, which upload an iPhone build after each landing; the `app-kit mac` commands, which publish a Mac release every installed copy updates itself to; the bridge faked for browser tests. |
 | `swift/` | the Swift files of `swift/menu-bar`, `swift/mac-app` and `swift/updates`, built by the app | Mac apps built in Swift: the menu bar theme, with its panel, pieces, tokens and bundled font, and a window's pieces and controls in the plain look; and the Mac app package: the log, launch at login, the Dock icon while a window is open, the native messaging host, the build for About, the refresh after wake and a program run with a time limit; and updates from the app's own signed feed, with `app-kit mac release` publishing to a GitHub repository or a folder its server serves; and an Apple TV app's tests on a silent Simulator and its install on the TV, `app-kit apple-tv check` and `apple-tv install`. |
 | `command-line/` | `app-kit/command-line` | Command-line tools: the `--version` line with the commit it runs from, help and wrong usage with their exit codes, color on a terminal only, opening the browser with an off switch, the warning when installed from a worktree, a secret read from 1Password, and the runner for outside programs with a time limit. |
 | `authentication/` | `app-kit/authentication/clerk`, `.../clerk/server`, `.../clerk/playwright`, `.../clerk/testing`, `.../stand-in`, `.../stand-in/playwright`, `.../agent-keys`, `.../agent-keys/openapi`, `.../agent-keys/testing`, `.../server-sign-in` | Who is calling: Clerk's adapter, with its test steps and a stand-in for its server API, the test stand-in, keys for agents with their API reference and a check of every route, and whether a server requires sign-in. |
@@ -2243,6 +2243,46 @@ const Recognition = (await iphoneDictationReady()) ? AppRecognition : window.Spe
 ```
 
 Every step logs a line starting `[iphone-dictation]`, in the page's console and in the phone's log, such as `[iphone-dictation] start 3: listening, on the phone` and `[iphone-dictation] start 3: microphone off (the last result came)`.
+
+### iPhone vibrations
+
+`app-kit/tauri/haptics`: a light tick, an error buzz, and a tick once per crossing of a line. A web page on an iPhone cannot vibrate it by itself, so the app's shell has to, through Tauri's own plugin, `tauri-plugin-haptics`; the kit ships no Rust for it.
+
+```ts
+import { errorBuzz, lineTick, tick } from 'app-kit/tauri/haptics';
+
+void tick('answer accepted'); // one light tick
+void errorBuzz('answer refused'); // iOS's own error vibration, which feels unlike the tick
+
+const line = lineTick(); // ticks as a drag passes its line, so a thumb knows letting go will act
+line.reset(); // as each touch starts
+line.update(travel, width / 2, 'swipe past halfway'); // as it moves: how far it has gone and where the line is, in px
+```
+
+`lineTick` ticks once per crossing: after a tick, the drag has to drop more than 12 px back under the line before passing it ticks again, so a thumb resting on the line ticks once. It calls `tick` unless it is given a function of the app's own, `lineTick((line) => void tick(line, { log }))`.
+
+In any app but the iPhone's, and in a browser, nothing is asked and nothing is logged. In the iPhone app each request logs a line with the words it was given, `[haptics] tick: answer accepted` or `[haptics] buzz: answer refused`, to the console or to the `log` given in its options (`tick('answer accepted', { log })`). A shell that refuses, as a build from before the plugin does, is logged once per page, `[haptics] the phone did not tick: <why>`, and never thrown, so a vibration never breaks what it goes with. The promise settles once the shell has answered.
+
+In `src-tauri/Cargo.toml`, for the iPhone only. Take 2.4.2 or later: it marks the plugin's entry point public, without which a release build made with Xcode 27 does not link:
+
+```toml
+[target.'cfg(target_os = "ios")'.dependencies]
+tauri-plugin-haptics = "2.4.2"
+```
+
+In the shell, with both permissions granted to the page, since the plugin has no default set:
+
+```rust
+#[cfg(target_os = "ios")]
+let builder = builder.plugin(tauri_plugin_haptics::init());
+// ...
+#[cfg(target_os = "ios")]
+let page = page
+    .permission("haptics:allow-impact-feedback")
+    .permission("haptics:allow-notification-feedback");
+```
+
+iOS ignores a request while System Haptics is off in Settings, while the app is in the background and while the microphone records, dictation included, and the plugin still reports success. So a log line says a vibration was asked for, never that it was felt, and only a hand on a real phone can judge the feel. In an app's browser tests, `fakeTauri(page, { answers: { 'plugin:haptics|impact_feedback': null, 'plugin:haptics|notification_feedback': null } })` accepts both, and `tauriCalls(page)` lists what was asked.
 
 ### Running on the Simulator or an iPhone
 
