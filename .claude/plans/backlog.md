@@ -1744,3 +1744,13 @@ What it would build: a step such as `{ "chooseFile": { "label": "Orders file" },
 
 Goal: a persona walk-through or a store screenshot can choose a file without an app writing its own stand-in.
 Done when: a steps file with a chooseFile step uploads a file into an app's file input in the kit's own drive browser test.
+
+## drive-label-scroll · web drive clicks by label and scrolls a panel
+Written by: collider/shop-owner-walkthrough
+
+Collider's first persona walk-through (2026-12-20) found three things a person does that `app-kit web drive` can't, since it clicks only by role and name or by visible text and has no scroll step. A React Flow handle (a div with an aria-label and no role) can't be clicked, so no arrow can be drawn; an empty part of a canvas can't be clicked to let go of a selection; and a side panel that scrolls on its own shows only its top in each screenshot, so the agents read what was lower from the printed tree and clicked paragraphs to bring it into view. Graph links named with their age ("just now") also stopped matching after a minute.
+
+What it would build: a target by label (`{ "label": "Draw an edge from Orders" }`, Playwright's getByLabel), a click at a point of an element (`"at": [10, 10]`), and a `scrollTo` step that scrolls an element into view inside its own scroll container before a read.
+
+Goal: an agent driving an app headless can do what a person does with the pointer, so a walk-through reports the app's problems and not the driver's.
+Done when: the kit's drive browser test clicks an element by its label, clicks at a point inside an element, and reads a screenshot after scrolling a panel to an element below its fold.
