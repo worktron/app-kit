@@ -90,6 +90,16 @@ test("a search whose results changed shape, or with neither results nor Amazon's
   expect(refusal(fixture('no-results-fresh.html').replaceAll('messaging-messages-no-results-aps-fallback', 'changed'), 'Amazon Fresh')).toEqual(unknown);
 });
 
+test('a result whose name cannot be read is left out, and the others are read', () => {
+  const page = fixture('search-fresh.html').replace(/<h2 aria-label="Example Greek[\s\S]*?<\/h2>/, '');
+  expect(readSearch(page, 'Amazon Fresh').map((result) => result.asin)).toEqual(['B0TEST0002']);
+});
+
+test('a unit price for a number of units keeps the number', () => {
+  const page = fixture('search-fresh.html').replace('($0.22$0.22/ounce)', '($0.28$0.28/100 Sheets)');
+  expect(readSearch(page, 'Amazon Fresh')[1]!.unitPrice).toBe('$0.28 / 100 Sheets');
+});
+
 test('each store is searched in its own department', () => {
   expect(searchPath('Amazon Fresh', 'greek yogurt')).toBe('/s?k=greek+yogurt&i=amazonfresh');
   expect(searchPath('Whole Foods Market', 'mac & cheese')).toBe('/s?k=mac+%26+cheese&i=wholefoods');

@@ -48,7 +48,7 @@ export type FreeDelivery = { at: number; reached: boolean };
 
 /**
  * Why a page is not known to be the store's cart: `signed-out` when Amazon showed it to someone not signed in,
- * `may-be-empty` for a grocery store's cart page with no checkout box on it and no line of that store, which may be that
+ * `may-be-empty` for a grocery store's cart page with no checkout box and no cart line on it, which may be that
  * store's cart with nothing in it (no empty grocery cart has been recorded to tell), and `not-this-cart` for anything
  * else, such as another store's cart, a page that refuses automated requests, or a change at Amazon.
  */
@@ -104,13 +104,14 @@ function freeDeliveryOf(box: Element, subtotal: number | null): FreeDelivery | n
 /**
  * Whether a signed-in page that shows no open cart of the grocery store may be its cart, empty: it has the frame of a
  * grocery cart page (#sc-cart-above-actions, on every one recorded and on no regular cart page), no open grocery cart with
- * a checkout box, and no line of the store. A page that shows the store's lines is a cart, so never an empty one.
+ * a checkout box, and no cart line, of this store or another, that is not saved for later. A page that shows lines is a
+ * cart, so never an empty one.
  */
-function mayBeEmpty(doc: DocumentFragment, brandId: string): boolean {
+function mayBeEmpty(doc: DocumentFragment): boolean {
   return (
     !!doc.querySelector('#sc-cart-above-actions') &&
     !doc.querySelector('#sc-expanded-cart-localmarket [data-brand-id]') &&
-    !doc.querySelector(`[data-itemtype="active"][data-itemid][data-localmarket-brand="${brandId}"]`)
+    !doc.querySelector('[data-itemid]:not([data-itemtype="saved"])')
   );
 }
 
@@ -131,14 +132,14 @@ export function readCart(html: string, store: Store): Required<Cart> {
   let subtotal: number | null = null;
   let freeDelivery: FreeDelivery | null = null;
   if (grocery) {
-    if (mayBeEmpty(doc, brandId))
-      throw new NotTheCart(store, 'may-be-empty', `The ${store} cart page shows no checkout box and no ${store} line, so the cart may be empty`);
+    if (mayBeEmpty(doc))
+      throw new NotTheCart(store, 'may-be-empty', `The ${store} cart page shows no checkout box and no cart line, so the cart may be empty`);
     const cart = doc.querySelector('#sc-expanded-cart-localmarket');
     if (!cart) throw new NotTheCart(store, 'not-this-cart', `The page has no grocery cart open, so it is not the ${store} cart`);
     const box = cart.querySelector('[data-brand-id]');
     const shown = box?.getAttribute('data-brand-id');
     if (!box || !shown) {
-      // No grocery cart without one has been recorded. One with none of the store's lines may be empty, which threw above.
+      // No grocery cart without one has been recorded. One with no cart line may be empty, which threw above.
       throw new NotTheCart(store, 'not-this-cart', `The page's grocery cart has no checkout box naming its store, so it cannot be told to be the ${store} cart`);
     }
     if (shown !== brandId) throw new NotTheCart(store, 'not-this-cart', `The page is the ${storeOfBrand(shown) ?? `brand ${shown}`} cart, not the ${store} cart`);

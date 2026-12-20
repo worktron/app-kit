@@ -54,9 +54,9 @@ function storeSearched(doc: DocumentFragment): Store | null {
   return STORE_NAMES.find((name) => STORES[name].searchAlias === alias) ?? 'Amazon';
 }
 
-/** A unit price as Amazon prints it, "($5.97$5.97/count)" or "($0.19 / ounce)", as "$5.97 / count". */
+/** A unit price as Amazon prints it, "($5.97$5.97/count)" or "($0.19 / ounce)", as "$5.97 / count"; a number of units ("/100 Sheets") is kept. */
 function unitPrice(text: string): string | null {
-  const match = text.match(/\(\s*(\$[\d.,]+)\s*(?:\$[\d.,]+)?\s*\/\s*([A-Za-z][A-Za-z ]*)\)/);
+  const match = text.match(/\(\s*(\$[\d.,]+)\s*(?:\$[\d.,]+)?\s*\/\s*((?:\d+ )?[A-Za-z][A-Za-z ]*)\)/);
   return match ? `${match[1]} / ${match[2]!.trim()}` : null;
 }
 
@@ -79,7 +79,8 @@ function resultName(item: Element): string {
 }
 
 /**
- * The results of one store's search, in Amazon's order, ads included and marked. An empty list is Amazon's own "No
+ * The results of one store's search, in Amazon's order, ads included and marked. A result whose name the reader cannot
+ * find is left out, since nobody could be offered it. An empty list is Amazon's own "No
  * results" page and nothing else: every page that is not a search of this store, or whose results the reader does not
  * know, throws NotTheSearch.
  */
@@ -104,8 +105,9 @@ export function readSearch(html: string, store: Store): SearchResult[] {
         sponsored: /Sponsored/.test(text),
         canAdd: !!item.querySelector('input[name="items[0.base][offerListingId]"]'),
       };
-    });
-  if (!results.some((result) => result.name))
+    })
+    .filter((result) => result.name);
+  if (!results.length)
     throw new NotTheSearch(store, 'not-this-search', `The ${store} search shows no result the reader knows and does not say there are none`);
   return results;
 }

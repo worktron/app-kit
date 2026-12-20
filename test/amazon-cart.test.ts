@@ -145,7 +145,7 @@ test('a page refusing the request, a page of nothing, and a grocery cart with no
   });
 });
 
-test("a signed-in grocery cart page with no checkout box and none of the store's lines may be that cart, empty", () => {
+test("a signed-in grocery cart page with no checkout box and no cart line may be that cart, empty", () => {
   // Made up: no empty grocery cart has been recorded (README). The recorded page with its lines and checkout box taken
   // out, with and without its expanded cart.
   const noLines = (name: string) => fixture(name).replace(/<div id="sc-(?:fresh|alm)-buy-box"[\s\S]*?<\/form><\/div>/, '').replace(/<div data-asin=[\s\S]*?<\/div>\n/g, '');
@@ -156,15 +156,18 @@ test("a signed-in grocery cart page with no checkout box and none of the store's
     const noCart = empty.replace('id="sc-expanded-cart-localmarket"', 'id="changed"');
     expect(noCart).not.toBe(empty);
     for (const page of [empty, noCart]) {
-      expect(refusal(page, store)).toEqual({ kind: 'may-be-empty', message: `The ${store} cart page shows no checkout box and no ${store} line, so the cart may be empty` });
+      expect(refusal(page, store)).toEqual({ kind: 'may-be-empty', message: `The ${store} cart page shows no checkout box and no cart line, so the cart may be empty` });
       // Without the frame of a grocery cart page it is not one, signed out it is signed out, and it is never regular Amazon's.
       expect(refusal(page.replace('id="sc-cart-above-actions"', ''), store).kind).toBe('not-this-cart');
       expect(refusal(page.replace(/Hello, Example/, 'Hello, sign in'), store).kind).toBe('signed-out');
       expect(refusal(page, 'Amazon').kind).toBe('not-this-cart');
     }
-    // The store's lines with no expanded cart around them: a cart whose shape changed, not an empty one.
+    // Cart lines with no checkout box or expanded cart around them: a cart whose shape changed, or another store's, not an
+    // empty one. A line saved for later is not in the cart.
     const lines = fixture(name).replace(/<div id="sc-(?:fresh|alm)-buy-box"[\s\S]*?<\/form><\/div>/, '').replace('id="sc-expanded-cart-localmarket"', 'id="changed"');
-    expect(refusal(lines, store).kind).toBe('not-this-cart');
+    for (const page of [lines, lines.replaceAll('data-itemtype="active"', 'data-itemtype="changed"'), lines.replaceAll('data-localmarket-brand="', 'data-localmarket-brand="OTHER')])
+      expect(refusal(page, store).kind).toBe('not-this-cart');
+    expect(refusal(lines.replaceAll('data-itemtype="active"', 'data-itemtype="saved"'), store).kind).toBe('may-be-empty');
   }
 });
 
