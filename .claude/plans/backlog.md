@@ -1755,3 +1755,14 @@ Seen: with sign-up off in the gate (no `signUp`) and the Clerk instance's sign-u
 Fix: when the return's first factor carries sign_up_mode_restricted, sign_up_restricted_waitlist, not_allowed_access or external_account_not_found (the codes email-code.ts already maps), say noAccountFor(<the address the provider returned>) for both providers instead of the unfinished line, and keep the unfinished line for every other reason.
 
 Done when: a Google or Microsoft return refused for an address with no account shows "There is no account for <address>.", held by a kit test over a recorded Clerk answer, and the unfinished line still shows for a cancelled trip.
+
+## readme-microsoft-mapped-claims · Fault: the README tells every app to turn Microsoft's acceptMappedClaims on, which Microsoft says never to do for an app other organizations sign in to
+Written by: matter/microsoft-sign-in
+
+Seen: README.md, "Microsoft is connection_oauth_microsoft …" (v0.101.2, line 2986), following Clerk's guide, says to set "acceptMappedClaims": true in the manifest and rename xms_pdl to xms_edov. Microsoft's app manifest reference (learn.microsoft.com/en-us/entra/identity-platform/reference-microsoft-graph-app-manifest, updated 2026-12-05) says: "Don't set acceptMappedClaims property to true for multitenant apps, which can allow malicious actors to create claims-mapping policies for your app." Every app that follows the README registers a multi-tenant app (Clerk supports only the common audience) with that switch on. Icarus Labs' registration has it on.
+
+Proven without it: matter's registration (2026-12-21) asks for the optional claims email and xms_edov directly, with acceptMappedClaims left off, and on Clerk production a Microsoft work account's sign-in attached to the existing Clerk account with its address verified (Clerk Backend API, the user's external_accounts showing oauth_microsoft, verified). Its registration commands are in matter's .claude/rules/deploy.md.
+
+Fix: the README's Microsoft paragraph names the claims email and xms_edov as ordinary optional claims on the ID and access tokens, leaves acceptMappedClaims off with Microsoft's sentence as the reason, drops the implicit-flow switches, and says to renew the client secret with az ad app credential reset --append.
+
+Done when: the README's Microsoft setup no longer turns acceptMappedClaims on, and a CHANGES entry tells apps that did to turn it off.
