@@ -1746,3 +1746,12 @@ What it would build: a target by label (`{ "label": "Draw an edge from Orders" }
 
 Goal: an agent driving an app headless can do what a person does with the pointer, so a walk-through reports the app's problems and not the driver's.
 Done when: the kit's drive browser test clicks an element by its label, clicks at a point inside an element, and reads a screenshot after scrolling a panel to an element below its fold.
+
+## provider-refusal-says-no-account · Fault: an uninvited Google or Microsoft sign-in is told "did not finish" instead of that its address has no account
+Written by: matter/microsoft-sign-in
+
+Seen: with sign-up off in the gate (no `signUp`) and the Clerk instance's sign-up mode restricted, an emailed code to an address with no account answers noAccountFor ("There is no account for <address>."), but a Google or Microsoft sign-in for such an address comes back to the gate with no session, and web/sign-in/SignInGate.tsx (v0.101.2, line 544) shows GOOGLE_UNFINISHED or MICROSOFT_UNFINISHED: "Signing in with Microsoft did not finish. Try again, or use an emailed code." The person is invited to try again, which can never work. Clerk's own answer is specific: on matter's production instance on 2026-12-21 a Microsoft work account with no Clerk account was refused, and Clerk's hosted page showed "New sign-ups are currently restricted." The adapter already logs Clerk's sign-in status and first factor's error when a return ends with no session (authentication/clerk/google.ts, unfinishedReason), so the reason reaches the page; only the words drop it.
+
+Fix: when the return's first factor carries sign_up_mode_restricted, sign_up_restricted_waitlist, not_allowed_access or external_account_not_found (the codes email-code.ts already maps), say noAccountFor(<the address the provider returned>) for both providers instead of the unfinished line, and keep the unfinished line for every other reason.
+
+Done when: a Google or Microsoft return refused for an address with no account shows "There is no account for <address>.", held by a kit test over a recorded Clerk answer, and the unfinished line still shows for a cancelled trip.
