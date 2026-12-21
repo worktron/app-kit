@@ -1766,3 +1766,14 @@ Proven without it: matter's registration (2026-12-21) asks for the optional clai
 Fix: the README's Microsoft paragraph names the claims email and xms_edov as ordinary optional claims on the ID and access tokens, leaves acceptMappedClaims off with Microsoft's sentence as the reason, drops the implicit-flow switches, and says to renew the client secret with az ad app credential reset --append.
 
 Done when: the README's Microsoft setup no longer turns acceptMappedClaims on, and a CHANGES entry tells apps that did to turn it off.
+
+## provider-sign-in-buttons · The sign-in buttons for Google and Microsoft, Continue as included, as one component from the kit
+Written by: matter/microsoft-sign-in
+
+Goal: an app that offers Google and Microsoft gets the right buttons from the kit instead of writing the provider logic again.
+
+Why: matter (src/client/components/SignInPage.tsx, SignInCard) and Icarus Labs (demo/src/screens/SignIn.tsx, SignInButtons) each write the same rules over useSignIn: with nothing remembered, Continue with Google and Continue with Microsoft; with an account remembered, Continue as it through lastAccountWith, "Use a different <provider> account", then the other provider; in a Mac window, desktopSignInAddress with the provider. Two copies already differ in which button is filled, and the next app makes a third.
+
+Build: a component (or a hook returning the buttons' labels and actions) that takes which providers the app offers, which one leads, and the app's own button parts, and holds the rules above, the Mac window's hand-off included.
+
+Done when: matter and Icarus Labs draw their sign-in buttons from it, each keeping its own look, with the kit's tests holding the rules.
