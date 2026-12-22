@@ -1777,3 +1777,18 @@ Why: matter (src/client/components/SignInPage.tsx, SignInCard) and Icarus Labs (
 Build: a component (or a hook returning the buttons' labels and actions) that takes which providers the app offers, which one leads, and the app's own button parts, and holds the rules above, the Mac window's hand-off included.
 
 Done when: matter and Icarus Labs draw their sign-in buttons from it, each keeping its own look, with the kit's tests holding the rules.
+
+## bun-1-5-findings · What Bun 1.5 does to app-kit's three recorded Bun problems
+
+Written by: metamax/bun-upgrade
+
+Goal: app-kit drops the workarounds Bun 1.5 makes unneeded, once the Macs run it, and keeps the one it does not. Measured 2026-12-22 on the Mac Studio, in a scratch clone of app-kit at 53b1fe4 with a copy of its node_modules, on Bun 1.4.4, 1.4.5 and 1.5.0. This Mac moved to 1.4.5 that day; nothing runs 1.5 yet, and metamax's bun-upgrade thread is measuring whether it should.
+
+- **A pending `expect().rejects` losing other tests' child exits (ticket `bun-rejects-loses-exits`): not seen on 1.5.0.** test/land.test.ts with the "a main whose package.json is gone" test put back to `await expect(landIn(work)).rejects.toThrow(...)`, 20 runs of the file each, load 25 to 40: 1.4.4 red in 7 of 20 (15 tests timed out), 1.4.5 red in 7 of 20 (11 timed out), 1.5.0 red in 0 of 20. The file as it is now: 0 of 10 red on 1.4.4. That meets the ticket's second ending (the latest Bun no longer shows it in 20 runs). A smaller file, one pending `.rejects` beside 30 concurrent tests running git, never went red on any version, so there is still no minimal reproduction to report.
+- **`mock.module` staying in place for the next test file: fixed on 1.5.0.** Two scratch files, one mocking a module and the next importing it: the second got the mock on 1.4.4 and 1.4.5 and the real module on 1.5.0. README.md ("Nothing is put in place of a module") and authentication/clerk/testing.ts's header give the old behavior as the reason for the design.
+- **A preloaded `beforeEach` with `setDefaultTimeout(0)` killing a running test's children: still there on 1.5.0.** A preload with one empty `beforeEach` and a test holding a shell and a grandchild for 3 s: red in 5 of 5 runs on all three versions, exit 143 and "killed 1 dangling process". So test/slow-tests.ts still has to be built without preloaded hooks. It looks like https://github.com/oven-sh/bun/issues/50348, open on 2026-12-22.
+- **`Bun.spawnSync` giving no exit code (.claude/plans/usage-exit-code.md): unknown.** Not tried: it had not repeated in 9,000 children on 1.4.4.
+
+Done when: with the Macs and app-kit's gates on Bun 1.5 or later, the hand-caught failure in test/land.test.ts is back to `.rejects` and the file passes 20 runs, `bun-rejects-loses-exits` is closed with that count, README.md and testing.ts say which Bun versions keep a mocked module, and the slow-tests note says the zero-timeout kill was still there on 1.5.0.
+Needs: the Macs on Bun 1.5 or later (the owner's answer in metamax's bun-upgrade thread).
+Touches: test/land.test.ts, README.md, authentication/clerk/testing.ts, .claude/plans/backlog.md.
