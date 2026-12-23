@@ -1,4 +1,5 @@
 import { DESKTOP_SIGN_IN_PATH } from '../../tauri/sign-in/names';
+import { RETURN_PARAM } from '../../web/sign-in/remembered';
 
 /*
  * WebKit caps at 7 days any cookie that a DNS alias for another company's servers sets in reply to a script's request,
@@ -60,13 +61,18 @@ export function isWebKit(userAgent: string): boolean {
   return /AppleWebKit\//.test(userAgent) && !/(Chrome|Chromium|Edg)\//.test(userAgent);
 }
 
+/** Whether a path is the browser page that hands a sign-in to the app, or under it. */
+const signsAppIn = (path: string) => path === DESKTOP_SIGN_IN_PATH || path.startsWith(`${DESKTOP_SIGN_IN_PATH}/`);
+
 /**
  * Whether a renewal is due on this page, and why. Never off WebKit, never signed out, and never on the browser page
- * that hands a sign-in to the app, whose cookie is the browser's and not the window's.
+ * that hands a sign-in to the app, whose cookie is the browser's and not the window's, nor on Google's return to it,
+ * where Clerk has the session before the gate moves the page on.
  */
 export function renewalDue({
   webkit,
   path,
+  returnTo,
   sessionId,
   record,
   eligible,
@@ -74,13 +80,15 @@ export function renewalDue({
 }: {
   webkit: boolean;
   path: string;
+  /** On the page Google returned to, the address it goes on to; null elsewhere. */
+  returnTo: string | null;
   sessionId: string | null;
   record: RenewalRecord | null;
   /** Clerk's own word that its cookie runs out within 8 days. */
   eligible: boolean;
   now: number;
 }): RenewalReason | null {
-  if (!webkit || !sessionId || path === DESKTOP_SIGN_IN_PATH || path.startsWith(`${DESKTOP_SIGN_IN_PATH}/`)) return null;
+  if (!webkit || !sessionId || signsAppIn(path) || (returnTo !== null && signsAppIn(returnTo.split(/[?#]/)[0] ?? ''))) return null;
   if (record?.sessionId === sessionId && record.renewedAt < record.attemptedAt && now - record.attemptedAt < RETRY_AFTER_MS) return null;
   if (!record || record.sessionId !== sessionId || !record.renewedAt) return 'the first for this session';
   if (now - record.renewedAt > RENEW_AGAIN_AFTER_MS) return 'the last was over six days ago';
@@ -217,15 +225,18 @@ export function pageRenewal(page: RenewalPage) {
     page.log(`${LOG_PREFIX} a renewal of Clerk's cookie did not come back: this load is not Clerk's return`);
   }
 
-  const due = (clerk: RenewingClerk) =>
-    renewalDue({
+  const due = (clerk: RenewingClerk) => {
+    const here = new URL(page.href());
+    return renewalDue({
       webkit,
-      path: new URL(page.href()).pathname,
+      path: here.pathname,
+      returnTo: here.searchParams.get(RETURN_PARAM),
       sessionId: clerk.session?.id ?? null,
       record: readRecord(page.storage),
       eligible: clerk.client?.isEligibleForTouch() ?? false,
       now: page.now(),
     });
+  };
 
   const leave = (clerk: RenewingClerk, reason: string): boolean => {
     const sessionId = clerk.session?.id;

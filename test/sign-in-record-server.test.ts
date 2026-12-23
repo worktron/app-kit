@@ -40,17 +40,17 @@ test("each step is one line naming the sign-in, the page clock in its own zone, 
     id: ID,
     zone: NEW_YORK,
     steps: [
-      step({ step: 'placeholder-with-line', line: 'signing-in-with-google', n: 4 }),
+      step({ step: 'placeholder', n: 4 }),
       step({ surface: 'tab-for-app', step: 'hand-over-ready', at: AT + 1500, n: 7 }),
-      step({ step: 'placeholder-with-line', line: 'opening-google', own: true, at: AT + 2000, n: 5 }),
+      step({ step: 'app', at: AT + 2000, n: 5 }),
       step({ step: 'app:finish-in-browser', at: AT + 2500, n: 6 }),
     ],
   });
   expect(answer.status).toBe(204);
   expect(record()).toEqual([
-    `[sign-in] ${ID} 08:25:06.412 Mac window #4: shows the wordmark with "Signing in with Google."`,
+    `[sign-in] ${ID} 08:25:06.412 Mac window #4: shows the wordmark`,
     `[sign-in] ${ID} 08:25:07.912 browser tab signing the app in #7: waits for the click to hand the sign-in to the app`,
-    `[sign-in] ${ID} 08:25:08.412 Mac window #5: shows the wordmark with the app's own words for "Opening Google."`,
+    `[sign-in] ${ID} 08:25:08.412 Mac window #5: shows the app, signed in`,
     `[sign-in] ${ID} 08:25:08.912 Mac window #6: shows the app's own screen finish-in-browser`,
   ]);
 });
@@ -71,9 +71,8 @@ test('anything not in the record\'s own words is refused whole, and nothing of i
     { id: ID, zone: 0, steps: [step({ step: 'shows ana@example.com' })] },
     { id: ID, zone: 0, steps: [step({ step: 'app:Ana Example' })] },
     { id: ID, zone: 0, steps: [step({ step: `app:${'a'.repeat(41)}` })] },
-    { id: ID, zone: 0, steps: [step({ step: 'placeholder-with-line' })] },
-    { id: ID, zone: 0, steps: [step({ step: 'placeholder-with-line', line: 'Opening Google.' })] },
-    { id: ID, zone: 0, steps: [step({ line: 'opening-google' })] },
+    // A step of a page built before the gate drew one picture, still open across the deploy.
+    { id: ID, zone: 0, steps: [step({ step: 'placeholder-with-line', line: 'opening-google' })] },
     { id: ID, zone: 0, steps: [step({ at: 'now' })] },
     // Past what a date can hold, which would throw as the time is written.
     { id: ID, zone: 0, steps: [step({ at: 1e300 })] },

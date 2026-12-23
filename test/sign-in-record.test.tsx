@@ -48,11 +48,11 @@ function newPage(address: string) {
 async function sent() {
   const record = (await sentBeacons()).filter((beacon) => beacon.url === SIGN_IN_RECORD_PATH);
   return record.flatMap((beacon) => {
-    const body = JSON.parse(beacon.body) as { id: string; zone: number; steps: { surface: string; step: string; line?: string; at: number; n: number }[] };
+    const body = JSON.parse(beacon.body) as { id: string; zone: number; steps: { surface: string; step: string; at: number; n: number }[] };
     return body.steps.map((step) => ({ id: body.id, ...step }));
   });
 }
-const steps = async () => (await sent()).map((step) => (step.line ? `${step.step} ${step.line}` : step.step));
+const steps = async () => (await sent()).map((step) => step.step);
 
 function SignInScreen() {
   const signIn = useSignIn();
@@ -64,12 +64,12 @@ function SignInScreen() {
   );
 }
 
-/** The gate, given the window's sign-in when `inWindow`, as a Mac or iPhone app's gate is, with its line under the name. */
+/** The gate, given the window's sign-in when `inWindow`, as a Mac or iPhone app's gate is. */
 function draw(provider: StandInSignIn, { inWindow = false, waitForFirstDraw = false, whileReturning = undefined as ReactNode } = {}) {
   const shared = { provider, placeholder: <div role="progressbar" />, signedOut: <SignInScreen />, waitForFirstDraw, whileReturning };
   return render(
     inWindow ? (
-      <SignInGate updateLine="own" {...shared} iphoneSignIn={iphoneSignInForGate({ scheme: 'example-app' })} placeholderWithLine={(line: string) => <p role="status">{line}</p>}>
+      <SignInGate updateLine="own" {...shared} iphoneSignIn={iphoneSignInForGate({ scheme: 'example-app' })}>
         <h1>The app</h1>
       </SignInGate>
     ) : (
@@ -169,7 +169,6 @@ test("the window records the browser's hand-back and the provider's renewal, and
     'asked-browser',
     'link-arrived',
     'window-signing-in',
-    // The person signed in with Google in the browser a moment ago: the wordmark alone, with no line.
     'placeholder',
     'signed-in',
     // Clerk's renewal starts as the sign-in lands, before the server has answered that the window took the code.
@@ -232,7 +231,6 @@ test("the iPhone's sign-in through Apple's sheet records the sheet opening and h
     <SignInGate updateLine="own"
       provider={standInSignIn()}
       placeholder={<div role="progressbar" />}
-      placeholderWithLine={(line: string) => <p role="status">{line}</p>}
       iphoneSignIn={{ ...iphoneSignInForGate({ scheme: 'example-app', invoke }), opensSheet: () => true }}
       signedOut={<SignInScreen />}
     >
@@ -246,7 +244,7 @@ test("the iPhone's sign-in through Apple's sheet records the sheet opening and h
     'sign-in',
     'asked-browser',
     'sheet-opened',
-    'placeholder-with-line signing-in-with-google',
+    'placeholder',
     'sheet-returned',
     'link-arrived',
     'window-signing-in',

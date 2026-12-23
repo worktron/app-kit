@@ -96,7 +96,6 @@ function App({ drawn = true }: { drawn?: boolean }) {
 }
 
 function draw(provider: StandInSignIn, { app = <App />, waitForFirstDraw = false, iphoneSignIn }: { app?: ReactElement; waitForFirstDraw?: boolean; iphoneSignIn?: IphoneSignIn } = {}) {
-  const placeholders = iphoneSignIn ? { iphoneSignIn, placeholderWithLine: (line: string) => <div role="progressbar">fixture {line}</div> } : {};
   return render(
     <SignInGate updateLine="own"
       provider={provider}
@@ -104,7 +103,7 @@ function draw(provider: StandInSignIn, { app = <App />, waitForFirstDraw = false
       signedOut={<SignInScreen />}
       waitForFirstDraw={waitForFirstDraw}
       open
-      {...placeholders}
+      iphoneSignIn={iphoneSignIn}
     >
       {app}
     </SignInGate>,
@@ -289,13 +288,13 @@ function iphone({ asked = null, inApp = false }: { asked?: 'choose' | null; inAp
   return sheet;
 }
 
-test("in the iPhone app, the sheet's line stands over the open app, and closing the sheet finds the app as it was", async () => {
+test("in the iPhone app, the wordmark stands over the open app while the sheet is up, and closing the sheet finds the app as it was", async () => {
   const sheet = iphone({ inApp: true });
   draw(standInSignIn(), { iphoneSignIn: sheet });
   const before = mounts;
   await press('Google');
-  expect(shows()).toBe('placeholder-with-line');
-  expect(screen.getByRole('progressbar').textContent).toBe('fixture Signing in with Google.');
+  expect(shows()).toBe('placeholder');
+  expect(screen.getByRole('progressbar').textContent).toBe('fixture');
   await act(async () => sheet.close(false));
   expect(shows()).toBe('app-signed-out');
   expect(heading()).toBe('The app, signed out');

@@ -266,11 +266,34 @@ export async function expectFits(page) {
 /** What the sign-in gate puts on `<html>` saying what it shows, as `GATE_SHOWS_ATTRIBUTE` in web/sign-in/SignInGate.tsx. */
 const GATE_SHOWS_ATTRIBUTE = 'data-sign-in-gate';
 
+/** The path the iPhone's sheet takes the sign-in back at, as DESKTOP_SIGN_IN_BACK_PATH in tauri/sign-in/names.ts. */
+const HANDED_BACK_PATH = '/desktop-sign-in/back';
+
+/** How far, in CSS pixels, a part of the picture may sit from where it stood before it counts as moved. */
+const SAME_PLACE_WITHIN = 1;
+
+/** @typedef {{ what: string; x: number; y: number; height: number }} DrawnPart */
+
+/**
+ * Whether two of the gate's pictures are the same: the same words and drawings, in the same places and sizes.
+ * @param {DrawnPart[]} one
+ * @param {DrawnPart[]} other
+ */
+const samePicture = (one, other) =>
+  one.length === other.length &&
+  one.every((part, i) => {
+    const twin = /** @type {DrawnPart} */ (other[i]);
+    return part.what === twin.what && [part.x - twin.x, part.y - twin.y, part.height - twin.height].every((off) => Math.abs(off) <= SAME_PLACE_WITHIN);
+  });
+
+/** @param {DrawnPart[]} picture */
+const inWords = (picture) => (picture.length ? picture.map(({ what, x, y, height }) => `${what} at ${x}, ${y}, ${height} high`).join('; ') : 'nothing');
+
 let quietSignInCalls = 0;
 
 /** @type {typeof import('./playwright').expectQuietSignIn} */
 export async function expectQuietSignIn(page, start, { timeout = 10_000 } = {}) {
-  /** @typedef {{ shows: string | null; disabled: string[]; address: string }} Seen */
+  /** @typedef {{ shows: string | null; disabled: string[]; address: string; picture: DrawnPart[] | null }} Seen */
   /** @type {Seen[]} */
   const seen = [];
   let done = false;
@@ -282,7 +305,7 @@ export async function expectQuietSignIn(page, start, { timeout = 10_000 } = {}) 
   await page.exposeBinding(binding, (_source, /** @type {Seen} */ report) => {
     if (done) return;
     seen.push(report);
-    if (report.shows === 'app') reachedApp();
+    if (report.shows === 'app' || report.address === HANDED_BACK_PATH) reachedApp();
   });
   /** @param {{ binding: string; attribute: string; armed: boolean }} options */
   const watch = ({ binding, attribute, armed }) => {
@@ -292,9 +315,37 @@ export async function expectQuietSignIn(page, start, { timeout = 10_000 } = {}) 
     // A page loads before its gate draws, which is its first frame in its own colors; a gate gone after it was up is a
     // blank screen.
     let gateWasUp = false;
-    const look = () => {
-      if (!on) return;
-      const mark = document.documentElement.getAttribute(attribute);
+    /**
+     * The words and drawings the gate has on screen, where they stand: what the person sees, so nothing hidden, as the
+     * app is while it works under the placeholder.
+     */
+    const picture = () => {
+      /** @type {DrawnPart[]} */
+      const parts = [];
+      /** @param {string} what @param {DOMRect} box */
+      const add = (what, box) => {
+        if (box.width > 0 && box.height > 0) parts.push({ what, x: Math.round(box.x), y: Math.round(box.y), height: Math.round(box.height) });
+      };
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (node instanceof Text) {
+          const text = node.data.trim();
+          if (!text || !node.parentElement || getComputedStyle(node.parentElement).visibility !== 'visible') continue;
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          add(`"${text}"`, range.getBoundingClientRect());
+        } else if (node instanceof Element && ['svg', 'img', 'canvas'].includes(node.localName) && getComputedStyle(node).visibility === 'visible') {
+          add(node.localName, node.getBoundingClientRect());
+        }
+      }
+      return parts;
+    };
+    /** @param {boolean} painting Whether a frame is about to be painted, so what is drawn now is what the person sees. */
+    const look = (painting) => {
+      // WebKit runs this before the document has its root element, when nothing is drawn yet.
+      const root = /** @type {HTMLElement | null} */ (document.documentElement);
+      if (!on || !root) return;
+      const mark = root.getAttribute(attribute);
       gateWasUp ||= mark !== null;
       const shows = mark ?? (gateWasUp ? 'gone' : null);
       const disabled =
@@ -303,7 +354,7 @@ export async function expectQuietSignIn(page, start, { timeout = 10_000 } = {}) 
           : [...document.querySelectorAll('button:disabled, [aria-disabled="true"]')].map(
               (element) => (element.textContent ?? '').trim() || element.getAttribute('aria-label') || element.tagName.toLowerCase(),
             );
-      const now = JSON.stringify({ shows, disabled, address: location.pathname });
+      const now = JSON.stringify({ shows, disabled, address: location.pathname, picture: painting && shows === 'placeholder' ? picture() : null });
       if (now === last) return;
       last = now;
       report(JSON.parse(now));
@@ -311,13 +362,13 @@ export async function expectQuietSignIn(page, start, { timeout = 10_000 } = {}) 
     // The page already up arms on the tap, so the screen tapped on is not counted; the first frame after it is.
     if (!on) addEventListener('click', () => void (on = true), { capture: true, once: true });
     const frame = () => {
-      look();
+      look(true);
       requestAnimationFrame(frame);
     };
     requestAnimationFrame(frame);
     // A disabled button drawn and gone within one frame is still seen.
-    new MutationObserver(look).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['disabled', 'aria-disabled', attribute] });
-    look();
+    new MutationObserver(() => look(false)).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['disabled', 'aria-disabled', attribute] });
+    look(false);
   };
   // Every page loaded from here on counts from its first frame; the page up now counts from the tap.
   await page.addInitScript(watch, { binding, attribute: GATE_SHOWS_ATTRIBUTE, armed: true });
@@ -328,13 +379,25 @@ export async function expectQuietSignIn(page, start, { timeout = 10_000 } = {}) 
   const reached = await Promise.race([app.then(() => true), new Promise((resolve) => (timer = setTimeout(() => resolve(false), timeout)))]);
   clearTimeout(timer);
   done = true;
-  const steps = seen.map((step) => `${step.address}: ${step.shows ?? 'the page loading'}${step.disabled.length ? `, with disabled ${step.disabled.join(', ')}` : ''}`);
+  // A step seen again only to look at its picture, or without it, reads once.
+  const steps = seen
+    .map((step) => `${step.address}: ${step.shows ?? 'the page loading'}${step.disabled.length ? `, with disabled ${step.disabled.join(', ')}` : ''}`)
+    .filter((step, i, all) => step !== all[i - 1]);
   if (!reached) throw new Error(`expectQuietSignIn: the app's screen was not drawn within ${timeout}ms. The gate showed:\n${steps.join('\n')}`);
   // An open gate's app with nobody signed in, after the tap, is the screen sign-in should have left.
   const loud = seen.filter((step) => step.shows === 'sign-in' || step.shows === 'app-signed-out' || step.shows === 'gone' || step.disabled.length > 0);
   if (loud.length) {
     throw new Error(
-      `expectQuietSignIn: between the start and the app's screen, every screen should be the wordmark with at most one line, but the gate showed:\n${steps.join('\n')}`,
+      `expectQuietSignIn: between the start and the app's screen, every screen should be the placeholder, but the gate showed:\n${steps.join('\n')}`,
+    );
+  }
+  // One picture from the first frame the gate draws to the last, whatever pages load in between.
+  const drawn = seen.flatMap(({ address, picture }) => (picture ? [{ address, picture }] : []));
+  const first = drawn[0];
+  const changed = first && drawn.find(({ picture }) => !samePicture(first.picture, picture));
+  if (changed) {
+    throw new Error(
+      `expectQuietSignIn: the placeholder should stay as it is from the start to the app's screen, but it changed:\n${first.address}: ${inWords(first.picture)}\n${changed.address}: ${inWords(changed.picture)}`,
     );
   }
 }

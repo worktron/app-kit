@@ -19,6 +19,7 @@ import {
   googleStartedHere,
   startGoogleHere,
   useDesktopSignInWindow,
+  useHandOverHeld,
   type DesktopSignInAccount,
   type DesktopSignInLink,
 } from '../sign-in';
@@ -139,6 +140,7 @@ export function iphoneSignInForGate(options: SheetSignInOptions): IphoneSignIn {
     noteGoingToGoogle: () => startGoogleHere(),
     opensSheet: isIphoneApp,
     open: (choice, lastAccount, signInWith: SignInWith = 'google') => signInInSheet(desktopSignInAddress(sheetAccount(choice, lastAccount), signInWith), options),
+    useHandOverHeld,
     useWindow: useDesktopSignInWindow,
   };
 }

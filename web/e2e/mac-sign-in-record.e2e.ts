@@ -92,8 +92,7 @@ test('a Google sign-in of the Mac app leaves one record in the server log: each 
   const lines = await printed(window, id);
   for (const line of lines) expect(line).toMatch(new RegExp(String.raw`^\[sign-in\] ${id} \d\d:\d\d:\d\d\.\d{3} (${WINDOW}|${TAB}) #\d+: `));
   // The window: its own line while the browser is out, then, from the browser's hand-back to the app, one picture, the
-  // wordmark alone, before and after the renewal's load, with no "Signing in with Google." after the person signed in
-  // with Google a moment ago. Its count starts again on the load the renewal makes.
+  // wordmark, before and after the renewal's load. Its count starts again on the load the renewal makes.
   expect(from(lines, WINDOW)).toEqual([
     "#1: shows the app's sign-in screen",
     '#2: opened the browser to sign in',
@@ -109,9 +108,9 @@ test('a Google sign-in of the Mac app leaves one record in the server log: each 
   ]);
   // Before its code loaded too: the first frame drew the name where the signed-out page draws it, not in the bar.
   expect(await window.evaluate(() => document.documentElement.hasAttribute('data-signed-in-before'))).toBe(false);
-  // The tab: "Opening Google.", Google's return on the wordmark, then the hand-over page, which the gate draws as the app.
+  // The tab: the wordmark, Google's return on the same wordmark, then the hand-over page, which the gate draws as the app.
   expect(from(lines, TAB)).toEqual([
-    '#1: shows the wordmark with "Opening Google."',
+    '#1: shows the wordmark',
     '#2: leaves for Google',
     '#1: shows the wordmark',
     '#2: signed in',
@@ -121,11 +120,6 @@ test('a Google sign-in of the Mac app leaves one record in the server log: each 
     "#6: opened the app's link with the code",
     '#7: heard the app signed in',
   ]);
-  // Each line the kit draws under the wordmark shows once in the whole sign-in, at its own step, and "Signing in with
-  // Google." not at all: the person did that in the browser.
-  const said = (words: string) => lines.filter((line) => line.endsWith(`"${words}"`)).length;
-  expect(said('Opening Google.')).toBe(1);
-  expect(said('Signing in with Google.')).toBe(0);
   // Nothing of the window's secret or its fingerprint, the code or the account reaches the log.
   for (const line of lines) expect(line).not.toMatch(/[0-9a-f]{32}|stand-in-ticket|@example\.com/);
 

@@ -3,7 +3,6 @@ import {
   APP_SCREEN,
   APP_SCREEN_CHARACTERS,
   APP_SCREEN_PREFIX,
-  LINES,
   SIGN_IN_RECORD_ID,
   SIGN_IN_RECORD_PREFIX,
   STEPS,
@@ -31,7 +30,6 @@ const KEPT_MS = 30 * 60_000;
 type RecordStep = SignInRecordBody['steps'][number];
 
 const isSurface = (value: unknown): value is keyof typeof SURFACES => typeof value === 'string' && Object.hasOwn(SURFACES, value);
-const isLine = (value: unknown): value is keyof typeof LINES => typeof value === 'string' && Object.hasOwn(LINES, value);
 const isStep = (value: unknown): value is string => {
   if (typeof value !== 'string') return false;
   if (Object.hasOwn(STEPS, value)) return true;
@@ -53,14 +51,11 @@ function bodyOf(value: unknown): SignInRecordBody | null {
   const taken: RecordStep[] = [];
   for (const step of steps as unknown[]) {
     if (typeof step !== 'object' || step === null) return null;
-    const { surface, step: name, line, own, at, n } = step as Record<string, unknown>;
+    const { surface, step: name, at, n } = step as Record<string, unknown>;
     if (!isSurface(surface) || !isStep(name)) return null;
     if (typeof at !== 'number' || !Number.isFinite(at) || at < 0 || at > LATEST_AT) return null;
     if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > 100_000) return null;
-    if (line !== undefined && !isLine(line)) return null;
-    if (own !== undefined && typeof own !== 'boolean') return null;
-    if ((name === 'placeholder-with-line') !== (line !== undefined)) return null;
-    taken.push({ surface, step: name, at, n, ...(line !== undefined && { line, own: own === true }) });
+    taken.push({ surface, step: name, at, n });
   }
   return { id, zone, steps: taken };
 }
@@ -68,10 +63,7 @@ function bodyOf(value: unknown): SignInRecordBody | null {
 /** What the log says of a step. */
 function wordsFor(step: RecordStep): string {
   if (step.step.startsWith(APP_SCREEN_PREFIX)) return `shows the app's own screen ${step.step.slice(APP_SCREEN_PREFIX.length)}`;
-  const words = STEPS[step.step as keyof typeof STEPS];
-  if (!step.line) return words;
-  const line = `"${LINES[step.line]}"`;
-  return `${words} ${step.own ? `the app's own words for ${line}` : line}`;
+  return STEPS[step.step as keyof typeof STEPS];
 }
 
 /** The page's clock as it read it, to the millisecond. */
@@ -80,8 +72,8 @@ function clock(at: number, zone: number): string {
 }
 
 /**
- * One step's line: `[sign-in] 3f9a1c0e2b7d 08:25:06.412 Mac window #4: shows the wordmark with "Signing in with
- * Google."`, the time as the page's clock read it, in its own time zone, and `#4` the page's own count of its steps.
+ * One step's line: `[sign-in] 3f9a1c0e2b7d 08:25:06.412 Mac window #4: shows the wordmark`, the time as the
+ * page's clock read it, in its own time zone, and `#4` the page's own count of its steps.
  */
 export function signInRecordLine(id: string, zone: number, step: RecordStep): string {
   return `${SIGN_IN_RECORD_PREFIX} ${id} ${clock(step.at, zone)} ${SURFACES[step.surface]} #${step.n}: ${wordsFor(step)}`;

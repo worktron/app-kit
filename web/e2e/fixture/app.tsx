@@ -317,17 +317,17 @@ function App({ itemsOf }: { itemsOf: (answer: Answer) => Item[] }) {
   );
 }
 
-const placeholder = <div role="progressbar">fixture</div>;
+/** The name where the signed-out page draws it, as index.html draws it before the code loads. */
+const placeholder = (
+  <div role="progressbar" style={{ display: 'block', paddingTop: '30vh', textAlign: 'center', font: '600 32px/40px sans-serif' }}>
+    fixture
+  </div>
+);
 /** The name where the signed-in bar draws it, as index.html draws it for a browser signed in last time. */
 const BAR_NAME = { display: 'block', padding: '12px 16px', font: '600 16px/20px sans-serif' } as const;
 const whileReturning = (
   <div role="progressbar" style={BAR_NAME}>
     fixture
-  </div>
-);
-const placeholderWithLine = (line: string) => (
-  <div role="progressbar">
-    fixture <p role="status">{line}</p>
   </div>
 );
 const iphoneSignIn = iphoneSignInForGate({ scheme: SCHEME });
@@ -346,7 +346,6 @@ export function start(itemsOf: (answer: Answer) => Item[]) {
           provider={provider}
           updateLine={{ scheme: SCHEME }}
           placeholder={placeholder}
-          placeholderWithLine={placeholderWithLine}
           whileReturning={whileReturning}
           iphoneSignIn={iphoneSignIn}
           signedOut={<SignInScreen />}

@@ -89,12 +89,15 @@ export function largestTextSize(target: Page | BrowserContext): Promise<void>;
 export function expectFits(page: Page): Promise<void>;
 
 /**
- * Fails unless every screen from `start` to the app's screen is the wordmark with at most one line: the sign-in gate
- * never shows the app's sign-in screen, an open gate's app with nobody signed in, or goes from the page, and no button is disabled. It reads what the gate shows from the mark it puts
- * on the page, so it needs no app's labels. The page up when it is called counts from its next click, so `start` is
+ * Fails unless every screen from `start` to the app's screen is the sign-in gate's placeholder, and that placeholder
+ * never changes: the gate never shows the app's sign-in screen, an open gate's app with nobody signed in, or goes from
+ * the page, no button is disabled, and no word or drawing of the placeholder comes, goes or moves by more than a pixel,
+ * across page loads too. It reads what the gate shows from the mark it puts on the page, so it needs no app's labels.
+ * What index.html draws before the code loads is not compared: a test of the app's own holds that to the placeholder. The page up when it is called counts from its next click, so `start` is
  * the tap on Continue with Google; every page loaded after counts from its first frame, so `start` may as well be a
  * `page.goto` of the page Apple's sheet opens. Each frame is judged as it paints, and across page loads, until the gate
- * shows the app; the failure lists what it showed, address by address.
+ * shows the app, or the page goes to the address the iPhone's sheet takes the sign-in back at; the failure lists what it
+ * showed, address by address.
  */
 export function expectQuietSignIn(page: Page, start: () => Promise<unknown>, options?: { timeout?: number }): Promise<void>;
 

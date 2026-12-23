@@ -26,8 +26,7 @@ createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <SignInGate updateLine="own"
       provider={provider}
-      placeholder={null}
-      placeholderWithLine={(line) => <p role="status">{line}</p>}
+      placeholder={<p role="progressbar">clerk page</p>}
       iphoneSignIn={iphoneSignInForGate({ scheme: 'com.example.clerk-page' })}
       signedOut={<h1>Sign in</h1>}
     >

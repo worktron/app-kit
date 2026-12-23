@@ -33,7 +33,7 @@ test('WebKit is Safari, the Mac and iPhone windows and every iPhone browser, and
 
 describe('when a renewal is due', () => {
   const due = (over: Partial<Parameters<typeof renewalDue>[0]> = {}) =>
-    renewalDue({ webkit: true, path: '/', sessionId: 'sess_1', record: null, eligible: false, now: NOW, ...over });
+    renewalDue({ webkit: true, path: '/', returnTo: null, sessionId: 'sess_1', record: null, eligible: false, now: NOW, ...over });
   const renewed = (at: number, over: Partial<RenewalRecord> = {}): RenewalRecord => ({ sessionId: 'sess_1', renewedAt: at, attemptedAt: at - 1000, ...over });
 
   test('the first time for each session', () => {
@@ -47,6 +47,14 @@ describe('when a renewal is due', () => {
     expect(due({ path: '/desktop-sign-in' })).toBeNull();
     expect(due({ path: '/desktop-sign-in/back' })).toBeNull();
     expect(due({ path: '/desktop-sign-in-help' })).toBe('the first for this session');
+  });
+
+  test('never on the way back from Google to that page, whose address is still the one Google returned to', () => {
+    expect(due({ path: '/sso-callback', returnTo: '/desktop-sign-in?nonce=abc&account=choose' })).toBeNull();
+    expect(due({ path: '/sso-callback', returnTo: '/desktop-sign-in' })).toBeNull();
+    // Back from Google in Safari itself, or to an address that only starts the same, it is due as anywhere.
+    expect(due({ path: '/sso-callback', returnTo: '/week?day=3' })).toBe('the first for this session');
+    expect(due({ path: '/sso-callback', returnTo: '/desktop-sign-in-help' })).toBe('the first for this session');
   });
 
   test('again once the last is over six days old', () => {

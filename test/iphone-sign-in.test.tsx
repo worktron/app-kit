@@ -223,7 +223,6 @@ function gate(provider: StandInSignIn, iphone: IphoneSignIn) {
     <SignInGate updateLine="own"
       provider={provider}
       placeholder={<div role="progressbar">wordmark</div>}
-      placeholderWithLine={(line) => <p role="status">{line}</p>}
       iphoneSignIn={iphone}
       signedOut={<GateSignInScreen />}
     >

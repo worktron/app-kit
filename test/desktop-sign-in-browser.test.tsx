@@ -2,7 +2,8 @@ import { afterEach, beforeEach, expect, jest, setSystemTime, test } from 'bun:te
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { useEffect } from 'react';
 import { ASK_TAKEN_EVERY_MS, backLink, desktopSignInRequest, googleStartedHere, startGoogleHere, stoppedForATap, useDesktopSignInBrowserPage } from '../tauri/sign-in';
-import { GOOGLE_CALLBACK_PATH, SignInGate, useSignIn } from '../web/sign-in/SignInGate';
+import { iphoneSignInForGate } from '../tauri/iphone-sign-in';
+import { GATE_SHOWS_ATTRIBUTE, GOOGLE_CALLBACK_PATH, SignInGate, useSignIn } from '../web/sign-in/SignInGate';
 import { googleCallback } from '../web/sign-in/remembered';
 import { standInSignIn, type StandInSignIn } from '../authentication/stand-in';
 import { fingerprint, randomHex } from '../tauri/sign-in/fingerprint';
@@ -418,4 +419,50 @@ test('in any browser but an iPhone\'s, a refusal on the address is not read and 
   await click();
   await waitFor(() => expect(heading()).toBe('sent'));
   expect(sent.map((request) => request.path)).toEqual(['/api/desktop-sign-in/code']);
+});
+
+/** The page in a gate given the kit's iPhone sign-in, as an app with an iPhone or Mac app has it, with a nonce of its own. */
+function drawInGate(search = '') {
+  goTo(`/desktop-sign-in?nonce=${fingerprint(randomHex())}&account=ana%40example.com${search}`);
+  const provider = standInSignIn({ person: { id: 'p1', email: 'ana@example.com' } });
+  render(
+    <SignInGate updateLine="own" provider={provider} placeholder={<div role="progressbar" />} iphoneSignIn={iphoneSignInForGate({ scheme: 'example-app' })} signedOut={<SignInScreen />}>
+      <HandOver provider={provider} />
+    </SignInGate>,
+  );
+}
+const shows = () => document.documentElement.getAttribute(GATE_SHOWS_ATTRIBUTE);
+
+test('in the gate, the page that waits for the click is on screen, and stays through what follows it', async () => {
+  serveDesktopSignIn(() => 'ana@example.com');
+  drawInGate();
+  await waitFor(() => expect(shows()).toBe('app'));
+  expect(heading()).toBe('ready');
+  let answer = () => {};
+  const served = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith('/code')) await new Promise<void>((resolve) => (answer = resolve));
+    return served(input, init);
+  }) as typeof fetch;
+  await click();
+  expect(heading()).toBe('asking');
+  expect(shows()).toBe('app');
+  await act(async () => answer());
+  await waitFor(() => expect(heading()).toBe('sent'));
+});
+
+test("in the gate, a page the iPhone's sheet waits on over https works under the placeholder, and shows only when it fails", async () => {
+  inBrowser(IPHONE, 5);
+  let refuse = () => {};
+  globalThis.fetch = (async () => {
+    await new Promise<void>((resolve) => (refuse = resolve));
+    return new Response('{}', { status: 500 });
+  }) as unknown as typeof fetch;
+  drawInGate('&back=https');
+  await waitFor(() => expect(screen.getByText('asking')).toBeTruthy());
+  expect(shows()).toBe('placeholder');
+  expect(screen.getByText('asking').closest('[aria-hidden]')).not.toBeNull();
+  await act(async () => refuse());
+  await waitFor(() => expect(shows()).toBe('app'));
+  expect(heading()).toBe('failed');
 });

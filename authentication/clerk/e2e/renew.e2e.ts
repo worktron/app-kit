@@ -58,3 +58,29 @@ test(`a page that opens signed in at ${address} renews Clerk's cookie once, unde
   }
 });
 }
+
+// Google's return on the page the iPhone's sheet or the Mac app's browser opened: Clerk has the session while the address
+// is still the callback's, where a renewal once loaded the page again in front of the person.
+test('the page that hands a sign-in to an app never renews, on the way back from Google to it included', async ({ page }) => {
+  const user = await throwawayUser({ secretKey: secretKey(), apiUrl: countedApi('renew'), domain: DOMAIN, prefix: PREFIX });
+  try {
+    const renewals: string[] = [];
+    page.on('request', (request) => {
+      if (request.isNavigationRequest() && new URL(request.url()).pathname.endsWith('/v1/client/touch')) renewals.push(request.url());
+    });
+    await page.goto('/');
+    await signInWithTicket(page, await user.ticket());
+    await expect(page.getByTestId('person')).toHaveText(user.email);
+
+    const handOver = `/desktop-sign-in?nonce=${'a'.repeat(64)}&account=choose`;
+    const loads = countLoads(page);
+    await page.goto(`/sso-callback?${new URLSearchParams({ return_to: handOver })}`);
+    // The gate moves the page on only once it has the session and nothing is renewing.
+    await expect(page).toHaveURL(handOver);
+    await expect(page.locator('html')).toHaveAttribute('data-sign-in-gate', 'placeholder');
+    expect(renewals).toEqual([]);
+    expect(loads.loads).toBe(1);
+  } finally {
+    await user.remove();
+  }
+});

@@ -9,13 +9,12 @@ import {
   SIGN_IN_RECORD_ID,
   SIGN_IN_RECORD_PATH,
   STEPS_PER_REQUEST,
-  type LineKey,
   type SignInRecordBody,
   type Step,
   type Surface,
 } from './record-names';
 
-export type { LineKey, Step, Surface } from './record-names';
+export type { Step, Surface } from './record-names';
 
 /*
  * The page's half of the sign-in record: each screen a sign-in shows and each thing it does, sent to the app's server,
@@ -103,8 +102,8 @@ function flush() {
 }
 
 /** Records a step: sent at once while a sign-in is under way, held until one starts otherwise. */
-export function recordSignInStep(step: Step | `${typeof APP_SCREEN_PREFIX}${string}`, line?: { key: LineKey; own: boolean }): void {
-  held.push({ surface: surfaceNow(), step, ...(line && { line: line.key, own: line.own }), at: Date.now(), n: ++count });
+export function recordSignInStep(step: Step | `${typeof APP_SCREEN_PREFIX}${string}`): void {
+  held.push({ surface: surfaceNow(), step, at: Date.now(), n: ++count });
   if (held.length > HELD_MOST) held.shift();
   flush();
 }

@@ -25,6 +25,11 @@ export interface IphoneSignIn {
    * over: false when it was closed or failed.
    */
   open(choice: GoogleAccount, lastAccount: string | null, signInWith?: SignInWith): Promise<boolean>;
+  /**
+   * On the page that signs an app in, signed in: whether the app's own hand-over page has nothing to ask of the person
+   * yet, so the gate keeps its placeholder over it. A hook: the gate calls it on every render. Left out, never.
+   */
+  useHandOverHeld?(): boolean;
   /** Signs in with the sign-in the sheet hands back. A hook: the gate calls it on every render. */
   useWindow(session: Pick<ProviderSession, 'loaded' | 'person' | 'ticket' | 'token' | 'renewAfterSignIn'>): IphoneSignInWindow;
 }

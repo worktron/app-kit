@@ -91,7 +91,7 @@ test('a session the server ends brings sign-in up over the address, and Continue
 test.describe('in the iPhone app', () => {
   test.use({ userAgent: IPHONE_USER_AGENT });
 
-  test('sign-in from the open app is the wordmark with one line from the tap to the app', async ({ page }) => {
+  test('sign-in from the open app is the wordmark alone from the tap to the app', async ({ page }) => {
     // Served first, so the fake sheet's answer for the window's sign-in, routed after, comes before it.
     await serve(page);
     await fakeTauri(page, { iphoneSignIn: { ticket: standInTicket('ana@example.com'), nonce: 'asked' } });

@@ -20,6 +20,7 @@ export {
   startGoogleHere,
   stoppedForATap,
   useDesktopSignInBrowserPage,
+  useHandOverHeld,
   ASK_TAKEN_EVERY_MS,
   ASK_TAKEN_FOR_MS,
   type DesktopSignInBrowserPage,

@@ -7,8 +7,6 @@ import {
   GOOGLE_CALLBACK_PATH,
   GOOGLE_UNFINISHED,
   MICROSOFT_UNFINISHED,
-  OPENING_MICROSOFT,
-  SIGNING_IN_WITH_MICROSOFT,
   SignInGate,
   useSignIn,
   useSignOut,
@@ -75,9 +73,8 @@ function App() {
 }
 
 function draw(provider: StandInSignIn, iphoneSignIn?: IphoneSignIn) {
-  const iphone = iphoneSignIn ? { iphoneSignIn, placeholderWithLine: (line: string) => <div role="progressbar">{line}</div> } : {};
   return render(
-    <SignInGate updateLine="own" provider={provider} placeholder={<div role="progressbar">wordmark</div>} signedOut={<SignInScreen />} {...iphone}>
+    <SignInGate updateLine="own" provider={provider} placeholder={<div role="progressbar">wordmark</div>} signedOut={<SignInScreen />} iphoneSignIn={iphoneSignIn}>
       <App />
     </SignInGate>,
   );
@@ -246,12 +243,12 @@ function fakeIphone({ asked = null, askedWith = 'google', inApp = false }: { ask
   return { iphone, sheets };
 }
 
-test("in the iPhone app, Microsoft opens the sheet for Microsoft, with Microsoft's line under the wordmark", async () => {
+test("in the iPhone app, Microsoft opens the sheet for Microsoft, under the wordmark alone", async () => {
   const { iphone, sheets } = fakeIphone({ inApp: true });
   draw(standInSignIn(), iphone);
   await press('Microsoft');
   expect(sheets.map((sheet) => [sheet.choice, sheet.signInWith])).toEqual([['choose', 'microsoft']]);
-  expect(screen.getByRole('progressbar').textContent).toBe(SIGNING_IN_WITH_MICROSOFT);
+  expect(screen.getByRole('progressbar').textContent).toBe('wordmark');
   await act(async () => sheets[0]!.close(false));
   expect(heading()).toBe('Sign in');
 });
@@ -275,13 +272,13 @@ test("the kit's iPhone sheet asks with a new secret when the provider changes, a
   expect(nonces[2]).not.toBe(nonces[0]);
 });
 
-test("on the page Apple's sheet opens for Microsoft, the gate goes to Microsoft, with Microsoft's line", async () => {
+test("on the page Apple's sheet opens for Microsoft, the gate goes to Microsoft, under the wordmark alone", async () => {
   goTo('/desktop-sign-in?nonce=abc&account=choose&with=microsoft');
   const provider = standInSignIn({ leaveForGoogle: () => {} });
   draw(provider, fakeIphone({ asked: 'choose', askedWith: 'microsoft' }).iphone);
   await waitFor(() => expect(provider.calls.microsoft).toHaveLength(1));
   expect(provider.calls.google).toEqual([]);
-  expect(screen.getByRole('progressbar').textContent).toBe(OPENING_MICROSOFT);
+  expect(screen.getByRole('progressbar').textContent).toBe('wordmark');
 });
 
 test("the kit's iPhone sign-in reads the provider from the sheet's page, and asks the sheet's page for it", () => {

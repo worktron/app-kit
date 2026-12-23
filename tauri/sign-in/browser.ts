@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { ProviderSession, SignInWith } from '../../web/sign-in/provider';
 import { endSignInRecord, recordSignInStep, startSignInRecordFrom, type Step } from '../../web/sign-in/record';
 import { read, session as thisTab, write, type KeyValueStore } from '../../web/storage';
@@ -54,12 +54,18 @@ function inIphoneBrowser(): boolean {
   return apple && navigator.maxTouchPoints > 1 && !('userAgentData' in navigator);
 }
 
+/** The window's fingerprint, on the browser's sign-in page with a well-formed one, outside any frame; otherwise null. */
+function askedNonce(location: Pick<Location, 'pathname' | 'search'>): string | null {
+  if (location.pathname !== DESKTOP_SIGN_IN_PATH || window.top !== window.self) return null;
+  const nonce = new URLSearchParams(location.search).get('nonce');
+  return nonce && HEX_32.test(nonce) ? nonce : null;
+}
+
 /** On the browser's sign-in page with a well-formed nonce, outside any frame, the window's request; otherwise null. */
 export function desktopSignInRequest(location: Pick<Location, 'pathname' | 'search'> = window.location): DesktopSignInRequest | null {
-  if (location.pathname !== DESKTOP_SIGN_IN_PATH || window.top !== window.self) return null;
+  const nonce = askedNonce(location);
+  if (!nonce) return null;
   const query = new URLSearchParams(location.search);
-  const nonce = query.get('nonce');
-  if (!nonce || !HEX_32.test(nonce)) return null;
   const account = query.get('account');
   const iphone = inIphoneBrowser();
   const overHttps = query.get(BACK_PARAM) === BACK_OVER_HTTPS && iphone;
@@ -130,6 +136,29 @@ export type DesktopSignInBrowserPage =
   | { state: 'expired' }
   | { state: 'failed' };
 
+/** The states in which the page has something to ask or tell the person; in the others it works, or its sheet is closing. */
+const NEEDS_THE_PERSON: readonly DesktopSignInBrowserPage['state'][] = ['not-from-app', 'ready', 'expired', 'failed'];
+
+// The request this page has needed the person for, by its fingerprint. From then on the app's page stays up, so what
+// follows a click ("Sending", the link again) shows too.
+let askedThePerson: string | null = null;
+const askedListeners = new Set<() => void>();
+const onAsked = (listener: () => void) => {
+  askedListeners.add(listener);
+  return () => void askedListeners.delete(listener);
+};
+const heldNow = () => {
+  const nonce = askedNonce(window.location);
+  return nonce !== null && nonce !== askedThePerson;
+};
+
+/**
+ * Whether the app's hand-over page still has nothing for the person, for the sign-in gate, which keeps its placeholder
+ * over the page meanwhile: true on the browser's sign-in page until `useDesktopSignInBrowserPage` first waits for the
+ * click, fails or expires.
+ */
+export const useHandOverHeld = (): boolean => useSyncExternalStore(onAsked, heldNow);
+
 export interface DesktopSignInBrowserPageOptions {
   /** The session signed in on this page. */
   session: Pick<ProviderSession, 'person' | 'token' | 'signOut'>;
@@ -148,7 +177,9 @@ export interface DesktopSignInBrowserPageOptions {
  * what the click is for: another app can open this page. Asked by the iPhone's sheet for the hand-back over https, it
  * skips `ready` and hands over. Stopped at `ready` in an iPhone's browser, it tells the app's server why, once, since
  * the sheet waited over https only when nothing went wrong. `again` decides again, for a link the browser did not open or that expired, or a
- * sign-out that failed; it is the person's click too, so it hands over without `ready`.
+ * sign-out that failed; it is the person's click too, so it hands over without `ready`. In a sign-in gate given its
+ * `iphoneSignIn`, the page shows only from the first state that needs the person: until then it works under the gate's
+ * placeholder (`useHandOverHeld`).
  */
 export function useDesktopSignInBrowserPage({
   session,
@@ -162,6 +193,10 @@ export function useDesktopSignInBrowserPage({
       recorded.current = next.state;
       recordSignInStep(`hand-over-${next.state}` satisfies Step);
       if (next.state === 'taken') endSignInRecord();
+    }
+    if (NEEDS_THE_PERSON.includes(next.state)) {
+      askedThePerson = askedNonce(window.location);
+      for (const listener of askedListeners) listener();
     }
     setNowOnly(next);
   }, []);

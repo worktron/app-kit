@@ -1,10 +1,10 @@
 // The sign-in gate running iPhone Google sign-in's in-between steps itself: on the page Apple's sheet opens, and in the
-// app from the tap until the app's screen. Every screen between is the wordmark with at most one line, never the app's
+// app from the tap until the app's screen. Every screen between is the wordmark, unchanged, never the app's
 // sign-in screen; that comes back, ready, only when the person closes the sheet, comes back from Google, or a step fails.
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { StrictMode, useLayoutEffect, useSyncExternalStore } from 'react';
-import { GATE_SHOWS_ATTRIBUTE, OPENING_GOOGLE, SESSION_ENDED, SIGNING_IN_WITH_GOOGLE, SignInGate, useAppDrawn, useSignIn, useSignOut, type GoogleAccount } from '../web/sign-in/SignInGate';
+import { GATE_SHOWS_ATTRIBUTE, SESSION_ENDED, SignInGate, useAppDrawn, useSignIn, useSignOut, type GoogleAccount } from '../web/sign-in/SignInGate';
 import type { IphoneSignIn, IphoneSignInWindow } from '../web/sign-in/iphone-sign-in';
 import { googleCallback, takeReturn } from '../web/sign-in/remembered';
 import { currentSession } from '../web/sign-in/current';
@@ -50,7 +50,8 @@ function App({ drawn = true }: { drawn?: boolean }) {
  * iPhone sign-in as the gate takes it, with each part in the test's hands: the page's request, whether storage holds
  * the note that it went to Google, whether this is the iPhone app, the sheet, and the window's sign-in.
  */
-function fakeIphone({ asked = null, storage = true, inApp = false }: { asked?: GoogleAccount | null; storage?: boolean; inApp?: boolean } = {}) {
+function fakeIphone({ asked = null, storage = true, inApp = false, handOverHeld = false }: { asked?: GoogleAccount | null; storage?: boolean; inApp?: boolean; handOverHeld?: boolean } = {}) {
+  let handingOver = handOverHeld;
   let noted = false;
   let state: IphoneSignInWindow = { state: 'waiting' };
   const listeners = new Set<() => void>();
@@ -64,6 +65,14 @@ function fakeIphone({ asked = null, storage = true, inApp = false }: { asked?: G
       return true;
     },
     opensSheet: () => inApp,
+    useHandOverHeld: () =>
+      useSyncExternalStore(
+        (listener) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        () => handingOver,
+      ),
     open: (choice) => new Promise<boolean>((close) => sheets.push({ choice, close })),
     useWindow: () =>
       useSyncExternalStore(
@@ -79,7 +88,12 @@ function fakeIphone({ asked = null, storage = true, inApp = false }: { asked?: G
       state = next;
       for (const listener of listeners) listener();
     });
-  return { iphone, sheets, setWindow, back: () => (noted = true) };
+  const needPerson = () =>
+    act(() => {
+      handingOver = false;
+      for (const listener of listeners) listener();
+    });
+  return { iphone, sheets, setWindow, needPerson, back: () => (noted = true) };
 }
 
 function draw(provider: StandInSignIn, iphone: IphoneSignIn, { strict = false, drawn = true } = {}) {
@@ -87,11 +101,6 @@ function draw(provider: StandInSignIn, iphone: IphoneSignIn, { strict = false, d
     <SignInGate updateLine="own"
       provider={provider}
       placeholder={<div role="progressbar">wordmark</div>}
-      placeholderWithLine={(line) => (
-        <div role="progressbar">
-          wordmark <p role="status">{line}</p>
-        </div>
-      )}
       iphoneSignIn={iphone}
       signedOut={<SignInScreen />}
       waitForFirstDraw
@@ -102,7 +111,8 @@ function draw(provider: StandInSignIn, iphone: IphoneSignIn, { strict = false, d
   return render(strict ? <StrictMode>{gate}</StrictMode> : gate);
 }
 
-const line = () => screen.queryByRole('status')?.textContent ?? null;
+/** What stands on screen of the placeholder, or null once it is gone. */
+const wordmark = () => screen.queryByRole('progressbar')?.textContent ?? null;
 const signInScreen = () => screen.queryByRole('heading', { name: 'Sign in' });
 const shows = () => document.documentElement.getAttribute(GATE_SHOWS_ATTRIBUTE);
 
@@ -116,14 +126,14 @@ function provider(google: 'leaves' | { refused: string } = 'leaves') {
   return p;
 }
 
-test('on the page Apple’s sheet opens, signed out, the gate goes to Google once, showing only the wordmark and its line', async () => {
+test('on the page Apple’s sheet opens, signed out, the gate goes to Google once, showing only the wordmark', async () => {
   window.history.replaceState(null, '', SHEET_PAGE);
   const p = provider();
   draw(p, fakeIphone({ asked: 'choose' }).iphone);
   await act(async () => {});
-  expect(line()).toBe(OPENING_GOOGLE);
+  expect(wordmark()).toBe('wordmark');
   expect(signInScreen()).toBeNull();
-  expect(shows()).toBe('placeholder-with-line');
+  expect(shows()).toBe('placeholder');
   expect(p.calls.google).toEqual([{ callbackPath: googleCallback('/sso-callback', SHEET_PAGE), account: null }]);
   // Google comes back to the callback, which then returns to this page, where the hand-over happens.
   expect(takeReturn()).toBe(SHEET_PAGE);
@@ -143,7 +153,7 @@ test('in React’s development mode, which runs each effect twice, the gate goes
   draw(p, fakeIphone({ asked: 'choose' }).iphone, { strict: true });
   await act(async () => {});
   expect(p.calls.google).toHaveLength(1);
-  expect(line()).toBe(OPENING_GOOGLE);
+  expect(wordmark()).toBe('wordmark');
   expect(signInScreen()).toBeNull();
 });
 
@@ -176,14 +186,14 @@ test('a load after Back from Google shows the sign-in screen at once, and does n
   expect(p.calls.google).toEqual([]);
 });
 
-test('a page the browser kept as it was, back from Google, shows the sign-in screen rather than its line', async () => {
+test('a page the browser kept as it was, back from Google, shows the sign-in screen rather than the wordmark', async () => {
   window.history.replaceState(null, '', SHEET_PAGE);
   draw(provider(), fakeIphone({ asked: 'choose' }).iphone);
   await act(async () => {});
-  expect(line()).toBe(OPENING_GOOGLE);
+  expect(wordmark()).toBe('wordmark');
   act(() => void window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true })));
   expect(signInScreen()).not.toBeNull();
-  expect(line()).toBeNull();
+  expect(wordmark()).toBeNull();
 });
 
 test('away from the page the sheet opens, the gate draws the sign-in screen as always', async () => {
@@ -197,35 +207,35 @@ test('away from the page the sheet opens, the gate draws the sign-in screen as a
 
 const tap = () => act(async () => screen.getByRole('button', { name: 'Continue with Google' }).click());
 
-test('in the iPhone app, the tap opens the sheet and shows the wordmark and its line until the app is drawn', async () => {
+test('in the iPhone app, the tap opens the sheet and shows the wordmark until the app is drawn', async () => {
   const p = provider();
   const fake = fakeIphone({ inApp: true });
   const { rerender } = draw(p, fake.iphone, { drawn: false });
   await tap();
   expect(fake.sheets.map((sheet) => sheet.choice)).toEqual(['choose']);
-  expect(line()).toBe(SIGNING_IN_WITH_GOOGLE);
+  expect(wordmark()).toBe('wordmark');
   expect(signInScreen()).toBeNull();
   expect(p.calls.google).toEqual([]);
 
-  // The sheet hands a sign-in back, the window takes it, and the person is in: the line holds until the app draws.
+  // The sheet hands a sign-in back, the window takes it, and the person is in: the wordmark holds until the app draws.
   fake.setWindow({ state: 'signing-in' });
   await act(async () => fake.sheets[0]!.close(true));
-  expect(line()).toBe(SIGNING_IN_WITH_GOOGLE);
+  expect(wordmark()).toBe('wordmark');
   act(() => p.signInAs({ id: 'p1', email: 'ana@example.com' }));
   fake.setWindow({ state: 'signed-in' });
-  expect(line()).toBe(SIGNING_IN_WITH_GOOGLE);
-  expect(shows()).toBe('placeholder-with-line');
+  expect(wordmark()).toBe('wordmark');
+  expect(shows()).toBe('placeholder');
 
   rerender(
-    <SignInGate updateLine="own" provider={p} placeholder={<div role="progressbar">wordmark</div>} placeholderWithLine={(l) => <p role="status">{l}</p>} iphoneSignIn={fake.iphone} signedOut={<SignInScreen />} waitForFirstDraw>
+    <SignInGate updateLine="own" provider={p} placeholder={<div role="progressbar">wordmark</div>} iphoneSignIn={fake.iphone} signedOut={<SignInScreen />} waitForFirstDraw>
       <App />
     </SignInGate>,
   );
-  expect(line()).toBeNull();
+  expect(wordmark()).toBeNull();
   expect(shows()).toBe('app');
 });
 
-test('in the iPhone app, the line stays while the app loads when the provider knows the person a moment before their email', async () => {
+test('in the iPhone app, the wordmark stays while the app loads when the provider knows the person a moment before their email', async () => {
   const p = provider();
   const fake = fakeIphone({ inApp: true });
   draw(p, fake.iphone, { drawn: false });
@@ -235,7 +245,7 @@ test('in the iPhone app, the line stays while the app loads when the provider kn
   act(() => p.signInAs({ id: 'p1', email: null }));
   act(() => p.signInAs({ id: 'p1', email: 'ana@example.com' }));
   fake.setWindow({ state: 'signed-in' });
-  expect(line()).toBe(SIGNING_IN_WITH_GOOGLE);
+  expect(wordmark()).toBe('wordmark');
 });
 
 test('in the iPhone app, a sheet closed without signing in brings the sign-in screen back ready, with nothing to say', async () => {
@@ -276,12 +286,12 @@ async function signedInThroughSheet(p: StandInSignIn) {
   expect(shows()).toBe('app');
 }
 
-test('signed in through the sheet, Sign out shows the sign-in screen, not the line', async () => {
+test('signed in through the sheet, Sign out shows the sign-in screen, not the wordmark', async () => {
   const p = provider();
   await signedInThroughSheet(p);
   await act(async () => screen.getByRole('button', { name: 'Sign out' }).click());
   expect(signInScreen()).not.toBeNull();
-  expect(line()).toBeNull();
+  expect(wordmark()).toBeNull();
 });
 
 test('signed in through the sheet, a session the server ends shows the sign-in screen with its reason', async () => {
@@ -291,4 +301,38 @@ test('signed in through the sheet, a session the server ends shows the sign-in s
   await act(async () => currentSession()?.refused());
   expect(signInScreen()).not.toBeNull();
   expect(screen.getByRole('alert').textContent).toBe(SESSION_ENDED);
+});
+
+test('signed in on the page that signs an app in, the wordmark stands over the app\'s hand-over page until that page needs the person', async () => {
+  window.history.replaceState(null, '', SHEET_PAGE);
+  const p = standInSignIn({ person: { id: 'p1', email: 'ana@example.com' } });
+  const fake = fakeIphone({ asked: 'choose', handOverHeld: true });
+  draw(p, fake.iphone);
+  await act(async () => {});
+  // Drawn and at work, but nothing of it on screen.
+  expect(shows()).toBe('placeholder');
+  expect(wordmark()).toBe('wordmark');
+  expect(screen.getByText('The app').closest('[aria-hidden]')).not.toBeNull();
+  fake.needPerson();
+  expect(shows()).toBe('app');
+  expect(wordmark()).toBeNull();
+  expect(screen.getByText('The app').closest('[aria-hidden]')).toBeNull();
+});
+
+test('that page draws the wordmark where the signed-out page does, whoever this browser was signed in as last time, on its next load too', async () => {
+  window.history.replaceState(null, '', SHEET_PAGE);
+  localStorage.setItem('app-kit.signedIn', '1');
+  const p = standInSignIn({ loaded: false });
+  const gate = (iphone: IphoneSignIn) => (
+    <SignInGate updateLine="own" provider={p} placeholder={<div role="progressbar">wordmark</div>} whileReturning={<div role="progressbar">in the bar</div>} iphoneSignIn={iphone} signedOut={<SignInScreen />}>
+      <App />
+    </SignInGate>
+  );
+  render(gate(fakeIphone({ asked: 'choose' }).iphone));
+  expect(wordmark()).toBe('wordmark');
+  cleanup();
+  // Back from Google, before the provider says who is signed in: the same tab, at the address Google returns to.
+  window.history.replaceState(null, '', googleCallback('/sso-callback', SHEET_PAGE));
+  render(gate(fakeIphone().iphone));
+  expect(wordmark()).toBe('wordmark');
 });

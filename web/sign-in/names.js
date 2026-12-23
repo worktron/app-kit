@@ -10,8 +10,9 @@ export const SIGNED_IN_KEY = 'app-kit.signedIn';
 export const SIGNED_IN_BEFORE = 'data-signed-in-before';
 
 /**
- * The tab storage key holding '1' while a window takes a sign-in it was handed back, until the app is drawn, so the
- * provider's renewal load in between draws the same picture as before it (the name where the signed-out page draws
+ * The tab storage key holding '1' while a window takes a sign-in it was handed back, until the app is drawn, and while the
+ * page that signs an app in works, until it shows the person something, so a load in between, as the provider's renewal
+ * makes, draws the same picture as before it (the name where the signed-out page draws
  * it), not the one for a browser signed in last time.
  */
 export const HELD_FOR_SIGN_IN_KEY = 'app-kit.heldForSignIn';

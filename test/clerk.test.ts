@@ -234,6 +234,23 @@ describe('the trip to Google', () => {
       expect(unfinished).toBe(0);
     });
 
+    test('Clerk is given the address with where the person was on it, so its own load of it knows what the sign-in is for', async () => {
+      const asked: string[] = [];
+      const clerk: RedirectClerk = {
+        session: null,
+        async handleRedirectCallback(params) {
+          asked.push(params.signInFallbackRedirectUrl, params.signUpFallbackRedirectUrl);
+          clerk.session = { id: 'sess_1' };
+        },
+      };
+      page.Clerk = clerk;
+      const back = '/desktop-sign-in?nonce=abc&account=choose';
+      window.history.replaceState(null, '', `/sso-callback?${new URLSearchParams({ return_to: back, something: 'else' })}`);
+      await finishGoogleReturn(reactWrapper(clerk), () => {});
+      const carried = `/sso-callback?${new URLSearchParams({ return_to: back })}`;
+      expect(asked).toEqual([carried, carried]);
+    });
+
     test('a return Clerk ends with no session says so to the gate', async () => {
       window.history.replaceState(null, '', '/sso-callback');
       const { clerk, letGo } = loadedClerk(false);

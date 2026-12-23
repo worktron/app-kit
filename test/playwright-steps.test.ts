@@ -41,3 +41,9 @@ test('the mark the sign-in gate puts on the page is the one the quiet sign-in st
   const steps = await Bun.file(join(root, 'web/playwright.js')).text();
   expect(steps).toContain(`const GATE_SHOWS_ATTRIBUTE = '${GATE_SHOWS_ATTRIBUTE}';`);
 });
+
+test("the address the quiet sign-in step ends at is the one the iPhone's sheet takes the sign-in back at", async () => {
+  const { DESKTOP_SIGN_IN_BACK_PATH } = await import('../tauri/sign-in/names');
+  const steps = await Bun.file(join(root, 'web/playwright.js')).text();
+  expect(steps).toContain(`const HANDED_BACK_PATH = '${DESKTOP_SIGN_IN_BACK_PATH}';`);
+});

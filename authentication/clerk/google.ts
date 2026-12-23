@@ -1,4 +1,5 @@
 import type { Outcome, SignInWith } from '../../web/sign-in/provider';
+import { RETURN_PARAM } from '../../web/sign-in/remembered';
 import { googleAccountParams, messageFor } from './email-code';
 
 /**
@@ -140,9 +141,13 @@ export function unfinishedReason(clerk: Pick<RedirectClerk, 'client'>): string {
 export async function finishGoogleReturn(clerk: RedirectClerk, onUnfinished: () => void): Promise<void> {
   const loaded = (globalThis as { Clerk?: RedirectClerk }).Clerk ?? clerk;
   const here = window.location.pathname;
+  // Clerk loads the address it is given again, through its renewal address, when it made or linked the account in WebKit
+  // (clerk-js 6.50.6): with where the person was still on it, that load knows what the sign-in is for.
+  const returnTo = new URLSearchParams(window.location.search).get(RETURN_PARAM);
+  const back = returnTo === null ? here : `${here}?${new URLSearchParams({ [RETURN_PARAM]: returnTo })}`;
   try {
     await whileGoogleReturns(here, () =>
-      loaded.handleRedirectCallback({ signInFallbackRedirectUrl: here, signUpFallbackRedirectUrl: here }, async () => {
+      loaded.handleRedirectCallback({ signInFallbackRedirectUrl: back, signUpFallbackRedirectUrl: back }, async () => {
         if (loaded.session) return;
         // As when Chrome moved Google's return into another of its profiles: Clerk keeps a sign-in in the client of the
         // browser that started it, and this one holds none it can finish.

@@ -2,7 +2,6 @@ import { expect, test, type Page } from '@playwright/test';
 import { standInTicket } from '../../authentication/stand-in';
 import { countLoads, expectQuietSignIn } from '../playwright';
 import { fakeTauri, handOverSignIn, IPHONE_USER_AGENT, tauriCalls, windowAsksForSignIn } from '../../tauri/playwright';
-import { OPENING_MICROSOFT, SIGNING_IN_WITH_MICROSOFT } from '../sign-in/SignInGate';
 
 // Microsoft beside Google in the fixture app, on the stand-in, whose trip to Microsoft is one page load to the callback
 // path as Google's is: in the browser, in the Mac app's window handing sign-in to the browser, and in the iPhone app's
@@ -16,21 +15,6 @@ async function serve(page: Page) {
     const path = new URL(route.request().url()).pathname;
     return path === '/api/health' ? route.fulfill({ body: 'ok' }) : route.fulfill({ json: { items: [] } });
   });
-}
-
-/** Every line the page shows under the wordmark, across page loads, in order. */
-async function linesSeen(page: Page) {
-  const lines: string[] = [];
-  await page.exposeBinding('__lineSeen', (_source, seen: string) => void lines.push(seen));
-  await page.addInitScript(() => {
-    let last = '';
-    new MutationObserver(() => {
-      const seen = document.querySelector('[role="status"]')?.textContent ?? '';
-      if (seen && seen !== last) (window as unknown as { __lineSeen: (line: string) => void }).__lineSeen(seen);
-      last = seen;
-    }).observe(document, { subtree: true, childList: true, characterData: true });
-  });
-  return lines;
 }
 
 test("Microsoft costs only the provider's own trip, lands on the asked address, and Continue as goes back to Microsoft", async ({ page }) => {
@@ -80,23 +64,19 @@ test.describe('the Tauri page halves', () => {
 test.describe('in the iPhone app', () => {
   test.use({ userAgent: IPHONE_USER_AGENT });
 
-  test("Continue with Microsoft shows only the wordmark and Microsoft's line until the app's screen", async ({ page }) => {
+  test("Continue with Microsoft shows only the wordmark until the app's screen", async ({ page }) => {
     await serve(page);
     await fakeTauri(page, { iphoneSignIn: { ticket: standInTicket('bo@example.com'), nonce: 'asked' } });
-    const lines = await linesSeen(page);
     await page.goto('/');
     await expect(heading(page)).toHaveText('Sign in');
     await expectQuietSignIn(page, () => page.getByRole('button', { name: 'Continue with Microsoft' }).click());
     await expect(heading(page)).toHaveText('The app at /');
-    expect(lines).toEqual([SIGNING_IN_WITH_MICROSOFT]);
   });
 });
 
 test("the page Apple's sheet opens for Microsoft goes to Microsoft and on to the hand-over with no sign-in screen drawn", async ({ page }) => {
   await serve(page);
-  const lines = await linesSeen(page);
   await expectQuietSignIn(page, () => page.goto(`/desktop-sign-in?nonce=${'a'.repeat(64)}&account=choose&with=microsoft`));
   await expect(heading(page)).toHaveText('Hand over to the app');
   await expect(page.getByRole('status')).toHaveText('Sign the app in as chosen@example.com');
-  expect(lines[0]).toBe(OPENING_MICROSOFT);
 });
