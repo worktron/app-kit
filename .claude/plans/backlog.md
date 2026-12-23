@@ -1792,3 +1792,13 @@ Goal: app-kit drops the workarounds Bun 1.5 makes unneeded, once the Macs run it
 Done when: with the Macs and app-kit's gates on Bun 1.5 or later, the hand-caught failure in test/land.test.ts is back to `.rejects` and the file passes 20 runs, `bun-rejects-loses-exits` is closed with that count, README.md and testing.ts say which Bun versions keep a mocked module, and the slow-tests note says the zero-timeout kill was still there on 1.5.0.
 Needs: the Macs on Bun 1.5 or later (the owner's answer in metamax's bun-upgrade thread).
 Touches: test/land.test.ts, README.md, authentication/clerk/testing.ts, .claude/plans/backlog.md.
+
+## quiet-sign-in-webkit-error · Fault: expectQuietSignIn throws a page error on every page load in WebKit
+Written by: sightline/app-kit-v0-104-0
+
+In Playwright's WebKit 27.2, each page load under `expectQuietSignIn` (web/playwright.js, v0.104.0) raises an uncaught page error: "null is not an object (evaluating 'document.documentElement.getAttribute')", from `look`. The init script's last line calls `look()` at once, and WebKit runs init scripts before the document has a root element. Chromium was not seen to do it.
+How often: every load, in all 6 runs of a scratch script on 2026-12-23 that opened Sightline signed in (4 errors in the run that passed). The step still returned the right answer, since the frame loop and the observer are set before that call. A suite that fails on any `pageerror` would go red in WebKit for a fault that is not the app's.
+Reproduce: in WebKit, `page.on('pageerror', console.log)`, then `expectQuietSignIn(page, () => page.goto(address))` on any page with the gate.
+Ruled out: the app's own code, since the stack is only the init script (`look (web-inspector://bootstrap.js)`).
+Goal: `expectQuietSignIn` raises no page error in any browser it runs in.
+Done when: `look` reads the mark only once the document has a root element, and authentication/clerk/e2e/renew.e2e.ts, or another WebKit test of the step, fails on any `pageerror` and passes.
