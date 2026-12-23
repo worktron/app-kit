@@ -1794,3 +1794,10 @@ What to lift, from the icarus repository's main:
 - `demo/src/opens-in-place.tsx`, `OpensInPlace` and `holdPlace`: the one part that opens and shuts under a press, and the one way a place is kept. Its traps are written in that repository's `.claude/rules/page-holds-still.md`.
 
 Done when: app-kit exports both, its own example app has a test that uses the check in Chromium and WebKit, and icarus's two copies are replaced by the package's.
+
+## kept-app-builds · The TestFlight and Mac release watchers stop keeping a full build of every app between releases
+Written by: metamax/disk-stops-filling
+
+Goal: `app-kit testflight watch` and `app-kit mac watch` each keep a checkout per app, with its last full build, under ~/.local/state/app-kit (testflight/<app>/checkout, mac-release/<app>/checkout). On 2026-12-23 those held 27 GB on this Mac: 19 GB for 16 TestFlight apps and 8 GB for six Mac apps, 1.5 to 2.8 GB for most, nearly all of it Rust and Xcode output (2.1 of 2.4 GB in one app's `mobile` folder, 2.6 of 2.8 GB in another's `src-tauri`). Seven of the TestFlight folders had not changed for more than a week, two of them since 26 November, and one belongs to an app no longer watched. Nothing was found that removes a build between releases or a folder once its app stops being watched. A kept build makes the next one faster, which is worth its space for an app that releases most days and not for one that releases monthly. The logs and records beside the checkouts are small and stay useful. metamax cannot clear these itself: only the watchers know when a build is running.
+
+Done when: a watcher's pass removes the build output of an app that has not built for a set number of days (its logs, record and signing files stay), and the whole folder's checkout once the app is no longer watched, never while a build of it runs; one line in its log says what went and how much; a test holds the days, the running build and the unwatched app; and the next build of a cleared app succeeds from nothing.
