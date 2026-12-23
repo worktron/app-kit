@@ -20,13 +20,16 @@ WORKSPACE=$(dirname "$MAIN")
 mkdir -p "$MAIN/.apps-round"
 bun scripts/apps.ts "$WORKSPACE" > "$TMPDIR/apps.json"
 bun "$WORKSPACE/practices/scripts/app-checklist.ts" "$WORKSPACE" > "$TMPDIR/checklist.txt"
+bun "$WORKSPACE/practices/scripts/sign-in-length.ts" > "$TMPDIR/sign-in-length.txt"
 ```
 
 `scripts/apps.ts` stops with an error when it cannot read the kit's tags or CHANGES.md from GitHub; fix that before going on, since a report on missing data shows apps as up to date. Per app it gives the tags its package.json files name (`installs`), whether each bun.lock installs that tag's commit (`locked.matchesTag`), how many releases it is `behind`, CHANGES.md's entries since its tag (`changes`, each with its `urgency` and lines), the most urgent of them (`urgency`), its open backlog `tickets` naming app-kit, the kit's features it should have and `lacks` (scripts/kit-features.ts, which says what each looks for), those whose answer could not be read (`unknown`, each with why, never read as lacking), how many font sizes it sets in pixels, which never grow with Text size, and the file with the most (`pixelFontSizes.count`, `pixelFontSizes.most`), and when its origin was `fetched`. The checklist exits 1 when it lists any gap; that is its normal answer. Keep the checklist lines whose project is an app in apps.json.
 
+`sign-in-length.ts` lists every live app in the Clerk account with how long its sign-ins last. It exits 1 when any still ends each sign-in a fixed 7 days or less after it was made, Clerk's default, which signs people out weekly however much they use the app, and 2 when Clerk or an app could not be read, which is never read as fine: name what was not read on the page.
+
 A checkout whose landed tree could not be read is in the output's unread list with why; name each on the page, never as an app with no kit.
 
-`$MAIN/.apps-round/last.json` is the last report's apps.json, when there was one. Done when both files are read and each app's checklist lines are matched to it.
+`$MAIN/.apps-round/last.json` is the last report's apps.json, when there was one. Done when all three files are read and each app's checklist lines are matched to it.
 
 ## 2. Review the apps against the kit, when the owner asks
 
@@ -39,7 +42,7 @@ Start one `metamax:finder` subagent per app in one message. Give each the app's 
 
 ## 3. Publish the page and keep the record
 
-Publish one page with the `share-page` skill, slug `app-kit-apps`, dated with this report, and give the owner the address `publish.ts` prints. One row per app, in one shape: the app, its tag and the newest, releases behind with their urgency, a lock that does not match its tag, what CHANGES.md asks of it since its tag, the kit features it lacks and those unknown with why, its font sizes in pixels when it has any ("212 font sizes in pixels, most in client/src/App.tsx: move them to rem, or `calc(13px * var(--text-scale, 1))`, README, Text size"), what the checklist says it lacks, the review's findings when one ran, its open app-kit tickets with any security fix marked, and any upgrade thread it has open, with its state. An app whose fetch failed says so in its row.
+Publish one page with the `share-page` skill, slug `app-kit-apps`, dated with this report, and give the owner the address `publish.ts` prints. A live app that `sign-in-length.ts` lists on 7 days and apps.json does not hold is named under the table. One row per app, in one shape: the app, its tag and the newest, releases behind with their urgency, a lock that does not match its tag, what CHANGES.md asks of it since its tag, the kit features it lacks and those unknown with why, its font sizes in pixels when it has any ("212 font sizes in pixels, most in client/src/App.tsx: move them to rem, or `calc(13px * var(--text-scale, 1))`, README, Text size"), what the checklist says it lacks, how long its sign-ins last (the fix for one on 7 days is the README's "How long a sign-in lasts", made in Clerk on the owner's yes), the review's findings when one ran, its open app-kit tickets with any security fix marked, and any upgrade thread it has open, with its state. An app whose fetch failed says so in its row.
 
 Copy `$TMPDIR/apps.json` to `$MAIN/.apps-round/last.json`, which the next review reads. Done when the page is published and the record copied. With no upgrade asked for, declare the outcome (`finished`, with how many apps were read and how many are behind), and end with the closing recap.
 
