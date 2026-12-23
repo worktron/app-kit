@@ -1802,3 +1802,16 @@ Reproduce: in WebKit, `page.on('pageerror', console.log)`, then `expectQuietSign
 Ruled out: the app's own code, since the stack is only the init script (`look (web-inspector://bootstrap.js)`).
 Goal: `expectQuietSignIn` raises no page error in any browser it runs in.
 Done when: `look` reads the mark only once the document has a root element, and authentication/clerk/e2e/renew.e2e.ts, or another WebKit test of the step, fails on any `pageerror` and passes.
+
+## press-holds-still · A press-and-measure browser check and an opens-in-place part for every app
+Written by: icarus/psychiatrist-call-5
+
+Goal: an app on app-kit can open something under a press with the page holding still, and can test it, without writing its own.
+
+Why: a page that jumps under the pointer was the most repeated complaint of a user test in the icarus project on 20 December 2026. That project built and landed both pieces on 22 and 23 December 2026 (its pull requests 1138 and 1141), written so they could be lifted: the check imports only the theme's motion.
+
+What to lift, from the icarus repository's main:
+- `demo/e2e/press-holds.ts`, `pressHolds(page, control)`: presses a control and fails unless the control stayed where it was, nothing above it changed height or place, the page did not scroll, and what opened or shut eased over the theme's fold length. It measures boxes while stepping the ease by its own clock, since layout-shift entries exist only in Chrome and Edge and leave out what moves within half a second of a press.
+- `demo/src/opens-in-place.tsx`, `OpensInPlace` and `holdPlace`: the one part that opens and shuts under a press, and the one way a place is kept. Its traps are written in that repository's `.claude/rules/page-holds-still.md`.
+
+Done when: app-kit exports both, its own example app has a test that uses the check in Chromium and WebKit, and icarus's two copies are replaced by the package's.
