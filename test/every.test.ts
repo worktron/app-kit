@@ -19,7 +19,9 @@ const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 /**
  * Lets a run that just ended set its next timer, moves the fake clock on, then lets what the timers started settle:
- * Bun's fake timers have no async step. A timer's least delay is 1ms, as in Node, so "at once" is a step of 1.
+ * Bun's fake timers have no async step. "At once" is a step of 1: a timer of 0ms runs with the fake clock 1ms on in Bun
+ * 1.4 and not moved in Bun 1.5, so a run after one that started at once is due 1ms sooner in 1.5. A test of when that
+ * run comes looks 1ms before the sooner time and again at the later one, which holds on both.
  */
 async function advance(ms: number) {
   await settle();
@@ -55,9 +57,10 @@ test('a run slower than its interval is never overlapped: the next starts once i
   runs[1]!.end();
   await settle();
   // A run that ends well inside its interval leaves the next one interval after it started, not after it ended.
-  await advance(INTERVAL - INTERVAL / 4 - 1);
+  // The second run started at once, so the third is due 1ms sooner in Bun 1.5 than in 1.4 (see advance).
+  await advance(INTERVAL - INTERVAL / 4 - 2);
   expect(runs).toHaveLength(2);
-  await advance(1);
+  await advance(2);
   expect(runs).toHaveLength(3);
   expect(printed).toEqual([]);
   runs[2]!.end();
@@ -90,9 +93,10 @@ test('runAtStart runs it at once, then once an interval', async () => {
   const stop = every('refresh', INTERVAL, () => void (runs += 1), { runAtStart: true });
   await advance(1);
   expect(runs).toBe(1);
-  await advance(INTERVAL - 1);
+  // The first run started at once, so the second is due 1ms sooner in Bun 1.5 than in 1.4 (see advance).
+  await advance(INTERVAL - 2);
   expect(runs).toBe(1);
-  await advance(1);
+  await advance(2);
   expect(runs).toBe(2);
   await stop();
 });

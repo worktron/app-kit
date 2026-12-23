@@ -11,7 +11,9 @@ import { release } from '../tauri/mac-release/release.ts';
 
 const [app, mode] = process.argv.slice(2);
 if (!app) throw new Error('usage: <app folder> [notarize|windows]');
-const hold = () => new Promise<never>(() => {});
+// The timer keeps the process waiting, as a real release's running program would: Bun 1.5 ends a program whose top-level
+// await nothing can settle, with exit code 13, before the test's signal comes. Bun 1.4 waits with or without it.
+const hold = () => new Promise<never>(() => void setInterval(() => {}, 60_000));
 const windows = {
   watch: () => {
     console.log('waiting');
