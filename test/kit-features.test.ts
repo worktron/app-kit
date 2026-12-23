@@ -3,7 +3,7 @@
 // test/kit-features-entries.test.ts makes them, with Apple's answers from recorded ones
 // (test/fixtures/apple-app-site-association, ids replaced), never the network.
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'fs';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'fs';
 import { join } from 'path';
 import { FEATURES, featuresOf, landedAt, type AppleLookup } from '../scripts/kit-features.ts';
 import { GIT_IDENTITY_ENV, pathWithGitItself } from './testflight-stand-in.ts';
@@ -142,10 +142,18 @@ test("every feature names a README heading and only names the kit still has, so 
   const features = FEATURES.map((entry) => entry.feature);
   expect(new Set(features).size).toBe(features.length);
   const names = [...new Set(FEATURES.flatMap((entry) => entry.names).filter((name) => !name.startsWith('app-kit/')))];
-  // The kit's own code, outside this list and the tests that read it, searched once for every name: one search each ran
-  // past the test's limit while a landing's gates loaded the machine.
-  const found = new Set(gitIn(kit, '', 'grep', '-h', '-o', '-w', '-F', ...names.flatMap((name) => ['-e', name]), '--', ':(exclude)scripts/**', ':(exclude)test/**').split('\n'));
-  expect(names.filter((name) => !found.has(name))).toEqual([]);
+  // The kit's own code, outside this list and the tests that read it, searched here for each name as a whole word: git
+  // grep for all the names at once takes seconds of processor time, past the test's limit on a busy Mac.
+  const code = gitIn(kit, '', 'ls-files', '-z', '--', ':(exclude)scripts/**', ':(exclude)test/**')
+    .split('\0')
+    .filter((file) => file && lstatSync(join(kit, file), { throwIfNoEntry: false })?.isFile())
+    .map((file) => readFileSync(join(kit, file), 'utf8'))
+    .filter((text) => !text.includes('\0'));
+  const written = (name: string) => {
+    const word = new RegExp(`(?<!\\w)${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?!\\w)`);
+    return code.some((text) => word.test(text));
+  };
+  expect(names.filter((name) => !written(name))).toEqual([]);
   for (const entry of FEATURES) {
     expect(readme).toMatch(new RegExp(`^#+ ${entry.readme.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'));
     for (const name of entry.names) if (name.startsWith('app-kit/')) expect(Object.keys(exports)).toContain(`./${name.slice('app-kit/'.length)}`);
