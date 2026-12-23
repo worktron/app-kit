@@ -50,11 +50,14 @@ describe('when a renewal is due', () => {
   });
 
   test('never on the way back from Google to that page, whose address is still the one Google returned to', () => {
-    expect(due({ path: '/sso-callback', returnTo: '/desktop-sign-in?nonce=abc&account=choose' })).toBeNull();
-    expect(due({ path: '/sso-callback', returnTo: '/desktop-sign-in' })).toBeNull();
+    const asked = `?nonce=${'a1'.repeat(32)}&account=choose`;
+    expect(due({ path: '/sso-callback', returnTo: `/desktop-sign-in${asked}` })).toBeNull();
+    // An app's own page that names that path, with no window's request in it, still renews.
+    expect(due({ path: '/reports', returnTo: '/desktop-sign-in' })).toBe('the first for this session');
+    expect(due({ path: '/reports', returnTo: '/desktop-sign-in?nonce=abc' })).toBe('the first for this session');
     // Back from Google in Safari itself, or to an address that only starts the same, it is due as anywhere.
     expect(due({ path: '/sso-callback', returnTo: '/week?day=3' })).toBe('the first for this session');
-    expect(due({ path: '/sso-callback', returnTo: '/desktop-sign-in-help' })).toBe('the first for this session');
+    expect(due({ path: '/sso-callback', returnTo: `/desktop-sign-in-help${asked}` })).toBe('the first for this session');
   });
 
   test('again once the last is over six days old', () => {

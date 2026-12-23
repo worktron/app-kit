@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, jest, setSystemTime, test } from 'bun:test';
+import { afterEach, beforeEach, expect, jest, setSystemTime, spyOn, test } from 'bun:test';
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { useEffect } from 'react';
 import { ASK_TAKEN_EVERY_MS, backLink, desktopSignInRequest, googleStartedHere, startGoogleHere, stoppedForATap, useDesktopSignInBrowserPage } from '../tauri/sign-in';
@@ -465,4 +465,33 @@ test("in the gate, a page the iPhone's sheet waits on over https works under the
   await act(async () => refuse());
   await waitFor(() => expect(shows()).toBe('app'));
   expect(heading()).toBe('failed');
+});
+
+test("in the gate, back from Google in the iPhone's sheet, the hand-over page never shows on the way, in an app that does not wait for its first draw", async () => {
+  inBrowser(IPHONE, 5);
+  let refuse = () => {};
+  globalThis.fetch = (async () => {
+    await new Promise<void>((resolve) => (refuse = resolve));
+    return new Response('{}', { status: 500 });
+  }) as unknown as typeof fetch;
+  goTo(returnFrom(`/desktop-sign-in?nonce=${fingerprint(randomHex())}&account=ana%40example.com&back=https`));
+  const provider = standInSignIn({ person: { id: 'p1', email: 'ana@example.com' }, loaded: false });
+  // Every mark the gate puts on the page, one drawn over in the same tick included.
+  const marked = spyOn(document.documentElement, 'setAttribute');
+  const marks = () => marked.mock.calls.filter(([name]) => name === GATE_SHOWS_ATTRIBUTE).map(([, value]) => value);
+  try {
+    render(
+      <SignInGate updateLine="own" provider={provider} placeholder={<div role="progressbar" />} iphoneSignIn={iphoneSignInForGate({ scheme: 'example-app' })} signedOut={<SignInScreen />}>
+        <HandOver provider={provider} />
+      </SignInGate>,
+    );
+    await act(async () => provider.finishLoading());
+    await waitFor(() => expect(screen.getByText('asking')).toBeTruthy());
+    expect(window.location.pathname).toBe('/desktop-sign-in');
+    expect(new Set(marks())).toEqual(new Set(['placeholder']));
+    await act(async () => refuse());
+    await waitFor(() => expect(marks().at(-1)).toBe('app'));
+  } finally {
+    marked.mockRestore();
+  }
 });

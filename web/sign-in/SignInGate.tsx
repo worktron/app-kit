@@ -451,6 +451,10 @@ function Gate({
   // before the provider's cookie renewal, which starts only once the server has heard the sign-in was taken.
   const takingHandBack = handedBack.state === 'signing-in';
 
+  // Back from Google and signed in: on to the address the person asked for, before the app, or the hold below, reads where
+  // it is.
+  if (loaded && person && !signingOut && !session.renewing && window.location.pathname === callbackPath) window.history.replaceState(null, '', takeReturn());
+
   // Signed in on the page that signs an app in: the app's own hand-over page works under the placeholder, so nothing of
   // it flashes by, and shows once it needs the person, as for the click that hands the sign-in to a Mac app.
   const useHandOverHeld = iphoneSignIn?.useHandOverHeld ?? useNeverHeld;
@@ -529,8 +533,6 @@ function Gate({
       return signInScreen;
     }
 
-    // Back from Google and signed in: on to the address the person asked for, before the app reads where it is.
-    if (window.location.pathname === callbackPath) window.history.replaceState(null, '', takeReturn());
     if (open) return openApp();
 
     // Until the app has drawn its first data, it renders, so its requests go out, but nothing of it shows: the whole

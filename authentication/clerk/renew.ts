@@ -1,3 +1,4 @@
+import { HEX_32 } from '../../tauri/sign-in/fingerprint';
 import { DESKTOP_SIGN_IN_PATH } from '../../tauri/sign-in/names';
 import { RETURN_PARAM } from '../../web/sign-in/remembered';
 
@@ -65,6 +66,15 @@ export function isWebKit(userAgent: string): boolean {
 const signsAppIn = (path: string) => path === DESKTOP_SIGN_IN_PATH || path.startsWith(`${DESKTOP_SIGN_IN_PATH}/`);
 
 /**
+ * Whether the address a return from Google goes on to is that page, asked for by a window: only such an address carries
+ * the window's fingerprint, so an app's own page with a `return_to` in its address renews as any page does.
+ */
+function returnsToSignAppIn(address: string): boolean {
+  const [path = '', query] = address.split('?');
+  return signsAppIn(path) && HEX_32.test(new URLSearchParams(query).get('nonce') ?? '');
+}
+
+/**
  * Whether a renewal is due on this page, and why. Never off WebKit, never signed out, and never on the browser page
  * that hands a sign-in to the app, whose cookie is the browser's and not the window's, nor on Google's return to it,
  * where Clerk has the session before the gate moves the page on.
@@ -88,7 +98,7 @@ export function renewalDue({
   eligible: boolean;
   now: number;
 }): RenewalReason | null {
-  if (!webkit || !sessionId || signsAppIn(path) || (returnTo !== null && signsAppIn(returnTo.split(/[?#]/)[0] ?? ''))) return null;
+  if (!webkit || !sessionId || signsAppIn(path) || (returnTo !== null && returnsToSignAppIn(returnTo))) return null;
   if (record?.sessionId === sessionId && record.renewedAt < record.attemptedAt && now - record.attemptedAt < RETRY_AFTER_MS) return null;
   if (!record || record.sessionId !== sessionId || !record.renewedAt) return 'the first for this session';
   if (now - record.renewedAt > RENEW_AGAIN_AFTER_MS) return 'the last was over six days ago';
