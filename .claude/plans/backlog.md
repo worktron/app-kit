@@ -1822,3 +1822,14 @@ A fix that worked: in the `exit` handler, send SIGKILL to the group again every 
 To reproduce: run the command above 60 times in a loop and print each run's time.
 
 Done when: a test in test/command-line.test.ts runs that case enough times to have failed on the old code (its leftover sleeping far longer than the test may take) and passes, and the change lands on app-kit's main.
+
+## pull-counts-late · Fault: a pull past the top counts short when the page is slow to draw, so a long enough pull can open nothing
+Written by: app-kit/steady-tests
+
+Goal: `usePullPastTop` (web/pull-past-top.ts) says it counts finger travel from where the page first reaches its top, but it counts from the first touchmove that finds the page there. Travel between the two is lost, and on a page slow to draw that is most of a pull. Measured 2026-12-23 in Playwright's headless Chromium on a busy Mac, one drag from 200 points below the top going 130 points on past it, 300 times: the hook counted 66 to 115 points, 99 at the median, and the four that counted 66 to 69 opened nothing, the pull being 70. With the page held busy for 600 ms as it neared its top it counted 30. Not measured: a real phone, whose frames come every 8 to 16 ms, so it should lose far less. The app's line still says when letting go would act, so the person sees that they must pull further.
+
+What was tried: counting from the finger's place at the last look plus how far the page still had to scroll then. On the 300 recorded drags the lowest count would have been 80, but with the page held busy it gained nothing, since the page's own scroll place is behind the finger by then too. The lowest such sum seen since the page first moved should do better; it must leave out the finger's first points, which the browser takes before it scrolls, or a pull counts too long. Not tried.
+
+It no longer fails the browser tests: web/e2e/pull-past-top.e2e.ts "one drag from below the top that runs on past it opens them" goes on past the top only once the page is there.
+
+Done when: the loss is measured on an iPhone (the Simulator at least); if it is more than a few points there, the hook counts from where the page reached its top, a unit test in test/pull-past-top.test.tsx whose moves come late holds it, and no pull counts more than the finger went past the top; if it is not, the hook's comment says so and this is closed.
