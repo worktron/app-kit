@@ -18,12 +18,6 @@ Goal: argon-watcher's src/lib/desktop.ts:27-51 polls with a cursor that starts a
 
 Done when: app-kit/tauri holds the page half (poller and first-launch notice) with unit tests on a fake clock, the server's side is a documented route shape, and the README says what macOS's permission answer can and cannot be trusted for.
 
-## offline-start · A Tauri window onto a hosted site opens on a bundled start page that waits for the site
-
-Goal: a window that loads its remote address directly stays blank offline. timescale's desktop/start/index.html:1-136 probes /api/health with no-cors, goes to the hosted app on any answer, otherwise says it cannot reach it with Try again, and retries on online and every 30 seconds (451b522; e2e/mac-app-start.e2e.ts). It holds a copy of the palette that a cargo test checks against palette.ts (main.rs:872-908): the kit's version takes colors and origin as inputs. Found by the harvest thread, 2026-10-26.
-
-Done when: the kit ships the start page (or a generator for it) taking the origin, health path and colors, the hosted-window crate can point the window at it, and a browser test proves the page waits, retries and moves on.
-
 ## google-retry · server/google retries what it reads as later, with Retry-After and jitter
 
 Goal: readGoogleResponse says `later` with retryAfterMs and leaves the loop to each app. argon-watcher's server/gmail/client.ts:123-200 parses Retry-After in both forms and retries with jitter (two tries for 5xx and network errors, five with doubling from 2s for rate limits), and never retries a send that is not idempotent (:206-209). A rate-limit 403 once read as dead auth failed whole production runs twice (387b9b1). Found by the harvest thread, 2026-10-26.
@@ -85,11 +79,6 @@ Touches: extension/testing/host.ts, extension/worker/, test/.
 Goal: web/NotFound.tsx:25-27 (v0.23.0) draws "Go to the home page" inline, one text line tall, and practices rules/interfaces.md asks for tap targets of at least 44px on a touch screen. sightline keeps its own not-found page until this lands (its link is 44px, client/src/Pages.tsx:910). Found by sightline's app-kit-adoption thread, 2026-10-29.
 Done when: the kit's NotFound home link is at least 44px tall and wide on a touch screen, held by a browser test on a phone viewport in the web fixture.
 
-## drawn-for-visitors · A screen's drawn signal reaches a placeholder the app holds for signed-out visitors
-
-Goal: SignInGate's `signedOut` tree gets the default AppDrawnContext, a no-op (web/sign-in/SignInGate.tsx:44,221 at v0.23.0), so a kit screen that calls useAppDrawn, NotFound included, cannot lift a placeholder an app holds for visitors. sightline reads every screen to visitors and holds its wordmark over them until the screen draws (client/src/SignIn.tsx Visitor, client/src/access.ts useScreenDrawn); with the kit's NotFound bare, a visitor at an unknown address would see the wordmark forever. Either the gate's waitForFirstDraw covers the signed-out tree too, or an app can hand the gate its own drawn function for it. Found by sightline's app-kit-adoption thread, 2026-10-29.
-Done when: a kit screen drawn for a signed-out visitor lifts the placeholder the app shows them, held by a test in the web fixture with a signed-out visitor at an unknown address.
-
 ## built-page-dot-folders · serveBuiltPage answers 404 for Vite's own folder
 
 Goal: with `build: { manifest: true }`, which serveBuiltPage asks for, Vite writes `.vite/manifest.json` into the built folder, and serveBuiltPage serves any file there (web/server.ts:63-72 at v0.23.0), so the record of source paths is public at `/.vite/manifest.json`. It holds no secrets, but nothing a page needs is under `.vite/`. Found by sightline's app-kit-adoption review (researcher), 2026-10-29.
@@ -120,11 +109,6 @@ Touches: web/new-build.ts, web/e2e, README.md.
 Goal: web/NotFound.tsx (v0.23.0) pads its top by 48px (`py: 6`), and an app whose page sets `viewport-fit=cover`, as every Tauri iPhone window onto a hosted site does, draws under the status bar, which is about 59px on a Dynamic Island iPhone, so the heading would sit under the clock. getter wraps the kit's page in a Box with `pt: 'env(safe-area-inset-top)'` (client/src/main.tsx, app-kit-adoption landing) until the kit does it itself. Found by getter's app-kit-adoption thread, 2026-10-29.
 Done when: the kit's NotFound adds `env(safe-area-inset-top)` above its own padding (and the bottom inset below), a test holds the padding, and getter's wrapper can go.
 
-## health-check-takes-app-check · appServer's health route takes the app's own check, so a database that does not answer is a 503
-
-Goal: server/start's `appServer` (v0.25.0) registers `GET /api/health` before the app's routes and always answers 200 `{ ok: true, service, commit }`, so an app cannot keep its own check on top. getter's health route answers 503 `{ ok: false, database: false }` when its database does not answer (server/app.ts:50-53, held by server/app.test.ts), and Railway's deploy check reads it (railway.json `healthcheckPath`), so a deploy whose database is unreachable never goes live. Taking appServer as it is would lose that. An option such as `appServer({ service, check: () => Promise<Record<string, boolean>> })`, answering 503 when any value is false and adding the values to the body, lets getter (and any app on a database) move onto it. Found by getter's app-kit-adoption thread, 2026-10-29.
-Done when: appServer takes the app's check, a test through app.request holds a failing check's 503 with its fields and a passing one's 200 with commit and service, and the README's server section shows it with openDb.
-
 ## server-start-headers · appServer sends the baseline security headers on every answer, the health route's included
 
 Goal: an app on `appServer` that adds Hono's `secureHeaders()` (nosniff, frame denial, referrer policy) gets them on every answer but `GET /api/health`, since the kit registers the health route before the app's own middleware can run, and Hono answers it first. argon-watcher found this on 2026-10-29 moving onto v0.25.1 (its review: the health answer lacks X-Content-Type-Options, X-Frame-Options and Referrer-Policy, while every other answer has them); argon's comment now names the gap. Every app would want the same headers, so the kit can send them itself, or take the app's middleware before its routes.
@@ -146,12 +130,6 @@ Goal: an agent or person sees from the run's own output which page address the i
 
 Done when: a Simulator run prints one `[iphone]` line naming the address it was given, or saying it was given none and that the app then loads its compiled-in default, and a test holds it.
 
-## iphone-apps-to-testing-section · the iPhone apps move to a kit whose run names the testing section
-
-Goal: `bun run iphone` in each iPhone app names the README section "Testing the iPhone app yourself", which needs app-kit v0.33.3 or later. On 2026-11-02 Argon Watcher, Getter, Past the Break and Timescale were on 0.25 and Metamax's iPhone app on 0.33.1. The always-loaded rule already points agents at the section on GitHub, so nothing is broken meanwhile; this makes the pointer show in the run itself, and puts the section in each app's own `node_modules`. Each move is that app's own work, in a thread there, since 0.25 to 0.33 may ask something of the app.
-
-Done when: each of those apps pins app-kit v0.33.3 or later on its main, with its gates passing.
-
 ## vite-env-example · the README's sign-in example compiles under Vite 8
 
 Goal: the README's "An app built on it" example calls `signInFromEnvironment(import.meta.env)`, which fails an app's typecheck under Vite 8 with TS2559 ("Type 'ImportMetaEnv' has no properties in common with type 'PageSignInSettings'"): both settings are optional, so TypeScript treats the type as weak, and Vite's ImportMetaEnv declares neither. assay worked around it with a client/src/vite-env.d.ts declaring VITE_CLERK_PUBLISHABLE_KEY and VITE_SIGN_IN. Either the README shows that declaration beside the example, or the kit ships one an app references, so the example compiles as written.
@@ -165,14 +143,6 @@ A lead, from the steady-tests thread on 2026-12-23: actool hands the work to Xco
 
 Done when: the cause is known from a reproduction (actool under a load like the gates' or beside a second actool), and the test either no longer hangs under that load or stops for a reason it names, with no longer limit as the fix; and the test's ordinary time, 2.3 to 6.3 seconds in eight whole-suite runs on 2026-12-23, is shorter or shown to be Xcode's compiler alone (one lead: start `ibtoold` once for both compiles).
 
-## postgres-tests-do-less-work · test/postgres.test.ts stops timing out on a busy machine because it does less work
-
-Goal: the database tests build real embedded Postgres databases under a fixed time limit, and on a busy machine they run out of it, which stops landings that changed none of their files. On 2026-11-02 the file failed all three times it was run alone at load 250 to 310, a different test timing out each run; a clean copy of main failed in it too; and a landing with 686 of 687 tests passing stopped on the `openTestDb` set-up taking 18.9 seconds against its 15 at load above 400. The time taken is all that is measured so far: where it goes is not traced, so trace it first. `server/postgres/index.ts` makes an empty database once per test process, and its comment says PGlite starts from files in about a tenth of the time, so saving those files once per test run is the first idea to try, untested. `test/land.test.ts` and `test/command.test.ts` also time out at load around 300, on clean main too, cause unknown: this ticket does not settle them, and says what it learned about them.
-Done when: with no time limit raised, `test/postgres.test.ts` passes five runs in a row beside enough CPU-busy processes to hold the load at twice the machine's cores or more, the same runs on the old code fail, and the plan or the commit says how much time the file's set-up took before and after.
-Do not touch: time limits in the tests or bunfig.toml; what `openDb` does for apps.
-Needs: nothing.
-Touches: server/postgres/index.ts, test/postgres.test.ts.
-
 ## plan-landings-check-public · A landing of only plan files still refuses a personal fact
 
 Goal: a landing that changes only `.claude/plans` skips every gate (`scripts/land.ts`, "the gates are skipped"), so nothing checks that the repository, which is public, stays free of personal facts. On 2026-11-02 a plan landed that way with an address `test/public.test.ts` did not allow, which turned that file's two tests red on main for every other thread until another landing allowed the address at 850283f. Running the file as it is would bring its own fault along: its history tests read `git log --all`, so another thread's unlanded local commit (1db5561 on 2026-11-02) stopped a landing that had nothing to do with it. The check on a landing looks at the files and commits that landing adds to main.
@@ -180,14 +150,6 @@ Done when: a test in `test/land.test.ts` shows a plan-only landing holding a hom
 Do not touch: what `test/public.test.ts` counts as a personal fact; the other gates, which plan-only landings keep skipping.
 Needs: nothing.
 Touches: scripts/land.ts, test/public.test.ts, test/land.test.ts.
-
-## swiftc-build-check-runs · The Swift build's status item check fails when it cannot read the SDK version
-
-Goal: `swift/menu-bar/e2e/swiftc-build.sh` line 18 checks that a theme built with the macOS 27 SDK holds the status item session, and it decides whether to check from `xcrun --show-sdk-version`. In the gates of the landing at 21ef40f on 2026-11-02, `xcrun` said it could not look up the SDK, the version came back empty, and the script printed `[: : integer expected`. A test that errors inside an `if` counts as false, so the check did not run, `set -e` did not stop the script, and the gate passed. A check that can be skipped this way says nothing about the theme. Why `xcrun` could not find the SDK on that run is not known, so find that out too.
-Done when: with `xcrun --show-sdk-version` failing or printing nothing, the script exits non-zero and says it could not read the SDK version, shown by a test that runs it with a stand-in `xcrun`; with a real version the check runs as before; and the ticket's landing says why `xcrun` failed in that gate run.
-Do not touch: the macOS 26 SDK build further down the script; Sources/MenuBarTheme.
-Needs: nothing.
-Touches: swift/menu-bar/e2e/swiftc-build.sh, a test in test/.
 
 ## owner-recheck · The owner check asks again after a while instead of remembering each answer until restart
 
@@ -236,46 +198,12 @@ Done when: `ItemLine(text, copy:, tone: .text)` draws in the given tone with arr
 Needs: none.
 Touches: `swift/menu-bar/Sources/MenuBarTheme/Pieces.swift`, the snapshot samples.
 
-## filled-button · the menu bar theme has a filled button for the one step a window asks for
-
-Goal: Fleet's per-Mac window (fleet `apps/menubar/Sources/Window.swift`, struct FilledButton) needed a solid button for its one next step ("Set up m3", "Try again") and the menu bar theme (`swift/menu-bar/Sources/MenuBarTheme`) has none, so Fleet drew its own: the theme's text color as the fill, the background color as the label, the body size at semibold, rounded, in both looks. Add one to the theme in its tokens so Fleet, and any app on the theme, uses the theme's instead, with a snapshot in the theme's own tests in dark and light.
-Done when: MenuBarTheme exports a filled button drawn in dark and light by the theme's snapshot tests, a release tag carries it, and fleet can replace its own FilledButton with it by moving to that tag.
-Touches: `swift/menu-bar/Sources/MenuBarTheme/`, its tests.
-
-## webkit-offline-resume-bug · WebKit is told that resuming an offline audio context in a page that has gone crashes it
-
-Goal: web/playwright-offline-audio.js guards `if (!document.defaultView) return;` because WebKit's `OfflineAudioContext::resumeRendering` has no `isStopped()` check (its `startRendering` and `suspendRendering` have one), so resuming in a torn-down document starts a render that fails `RELEASE_ASSERT(context().isInitialized())` in `OfflineAudioDestinationNode::renderOnAudioThread` and kills the page. The Web Audio spec says `resume()` there should reject with InvalidStateError. No public WebKit bug was found for it on 2026-11-04. web/e2e/offline-audio.e2e.ts "a step the kit runs after its frame is gone never crashes the page, and the page plays again" holds the reproduction: a context in a frame, the frame removed, the kit's held step run.
-Done when: a WebKit bug report with a minimal page that reproduces the crash (no kit needed) is filed, and the guard's comment names the bug's address.
-
-## menu-bar-swiftc-sdk · The menu bar theme's bare swiftc build check finds no Mac SDK and goes on quietly
-
-Goal: in the gates, swift/menu-bar/e2e/swiftc-build.sh prints `xcodebuild: error: SDK "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk" cannot be located`, `xcrun: error: unable to lookup item 'SDKVersion'` and `swiftc-build.sh: line 18: [: : integer expected`, then passes (seen in the offline-audio-slow landing's gates, 2026-11-04). What its line 18 compares is empty, so whatever that check guards is not being checked.
-Done when: the script finds the SDK the way the rest of the gates do, or fails loudly saying which SDK is missing, and its line 18 compares a real value.
-
-## webkit-copy-launch · The first WebKit launch in each test process takes about 3.7 seconds from the kit's fresh Dock-free copy
-
-Goal: web/e2e/offline-audio.e2e.ts launches WebKit through webkitWithoutDockIcon (web/playwright-webkit.js) into a per-process scratch folder, so every Playwright worker makes its own copy, and its first launch took 3.7 s against about 0.16 s afterwards (timed step by step on 2026-11-04; later launches in the same process are fast). With 9 workers that is paid up to 9 times per gate run, and an app's tests pay it the same way.
-Done when: the cause of the slow first launch is known (the copy itself, or macOS checking a newly copied app), and either one copy is shared across test processes or the first launch is no slower than later ones, measured the same way.
-
-## simulator-slimmer · A Simulator app-kit boots runs fewer iOS processes
-
-Goal: on 2026-11-02 three booted Getter Simulators ran about 620 processes between them, and the Mac's load reached about 300. Since v0.36.0 a Simulator `app-kit iphone run sim` boots shuts itself down and at most two run at once, but each one still starts every iOS service a phone runs. Find which services an app check never needs (photo analysis, Siri, search indexing, and the like), turn them off in the Simulator the kit boots, keep the push notification service (apsd) and whatever sign-in and the app itself need, and measure the processes and load of one booted Simulator before and after.
-Done when: one Simulator the kit boots runs measurably fewer processes, with the counts before and after in the commit; `app-kit iphone run sim` still installs and opens an app; the iPhone notifications and sign-in checks still work in it.
-Needs: nothing.
-Touches: tauri/iphone-simulator/, tauri/iphone-run/index.ts.
-
 ## simulator-lock-races · The Simulator places and shut-down times have no race left
 
 Goal: two rare races remain from the v0.36.0 Simulator work, both raised by its review. First, the lock in tauri/state.ts takes over a lock whose holder is dead with a plain write, so two runs that both find the same dead holder can both count places at once and boot a third Simulator for a while. Second, `app-kit iphone-simulator keep` writes the new time without the lock, so a watcher or a waiting run that read the old time just before can shut the Simulator down anyway. Make the takeover exclusive, and have keep and every shut-down for a time that has come decide under the same lock, reading the time again there.
 Done when: a test holds two takeovers of a dead holder's lock and only one wins, and a test holds keep against a watcher at the same moment and the Simulator stays up with the new time; both fail on the code before.
 Needs: nothing.
 Touches: tauri/state.ts, tauri/iphone-simulator/lifetime.ts.
-
-## swiftc-build-no-sdk · the bare swiftc build stops when xcrun names no SDK version, instead of skipping its macOS 27 check
-
-Goal: swift/menu-bar/e2e/swiftc-build.sh checks that a theme built with the macOS 27 SDK holds the status item session (`[ "$(xcrun --show-sdk-version | cut -d. -f1)" -ge 27 ]`). On a Mac whose Command Line Tools cannot find their default SDK, xcrun prints "unable to lookup item 'SDKVersion'", the version is empty, `[` fails with "integer expected", the check reads as false, and the gate passes with it skipped. Seen in scripts/gates.sh output on 2026-11-02, twice. The script should stop with a clear line naming the missing SDK, or find the SDK it builds with another way, so the check never passes by not running.
-
-Done when: swiftc-build.sh with an xcrun that answers no SDK version exits non-zero with a line that says so, held by a test, and the gates still pass on a Mac with a working SDK.
 
 ## amazon-cart-empty-grocery · readCart's handling of an empty grocery cart is known from a recording, not guessed
 
@@ -288,12 +216,6 @@ Done when: `test/amazon-cart.test.ts` reads a scrubbed fixture made from a recor
 Goal: `app-kit mac release` checks the signing identity only by its name (tauri/mac-release/release.ts:120-125, `security find-identity`, and :179-182, `Authority=` in `codesign -dv`). A self-signed certificate of the same name made on another Mac passes both, but the release it signs has a different designated requirement (`codesign -d -r-`), and macOS ties Full Disk Access and other permissions to that requirement: every installed copy that updates to it loses them, silently. Either refuse a release whose designated requirement differs from the last release's (read from the last release's app, or recorded beside latest.json), or have the README's "Releases and updates" say how to export the one certificate to each Mac that releases, and refuse an identity whose certificate hash is not the recorded one. Found reviewing argon-watcher's Mac updates plan, 2026-11-05.
 
 Done when: a release signed by a same-named but different certificate stops before publishing with a message naming both requirements, held by a unit test with recorded `codesign -d -r-` output, and the README says how a second Mac gets the same certificate.
-
-## update-restart-front · The Mac app comes back in front after an update restart, whatever Tauri does
-
-Goal: the window plugin's Cargo.toml (tauri/window/plugin/Cargo.toml:13-14) takes tauri 2.12.5 because its macOS restart goes through LaunchServices and brings the app back in front. Tauri's pull request 16462 (https://github.com/tauri-apps/tauri/pull/16462, merged 2026-11-05, in no release yet) adds `open -g` to that restart, so after an update (tauri/window/plugin/src/updates.rs) the app would come back behind other windows, and the first release with it is taken by every app's `cargo update`. Either bring the window forward on the first launch after an update restart (a marker the update writes before restarting, read at launch, then `show(app)`), or pin tauri below the release that carries the change, with the reason beside the pin. Found reviewing argon-watcher's Mac updates plan, 2026-11-05.
-
-Done when: the window plugin decides "this launch follows an update restart, bringing the window forward" in its log and a Rust test holds that decision, or Cargo.toml pins tauri below the change with a test that fails if the pin is lifted; either way the README's updates paragraph says the app comes back in front.
 
 ## install-without-tarballs · Apps install app-kit without GitHub building a tarball on each install
 
@@ -317,11 +239,6 @@ Done when: a unit test of `startGoogle` with a stand-in Clerk that answers `too_
 Do not touch: the emailed code's words.
 Needs: nothing.
 Touches: authentication/clerk/google.ts, authentication/clerk/email-code.ts, test/clerk.test.ts.
-
-## signed-out-home-slot · The sign-in gate draws an app's signed-out home page at its front address
-
-Goal: apps on the kit now give signed-out visitors a home page at their front address and keep the plain sign-in card everywhere else. Each one does it with its own few lines over SignInGate's `signedOut`: lifeform's client/src/features/auth/SignedOutHome.tsx (`SignedOut` checks `useLocation().pathname === '/'`, landed 2026-11-06), and the home-page threads for getter, timescale and argon are writing the same check. With a `signedOutHome` prop or similar, the gate would decide the address itself, and every app would get the same tested rule: the home page at `/`, the card elsewhere, and the wordmark alone while the provider loads. Each app's page and words stay its own. Left by lifeform's home-page thread, 2026-11-06.
-Done when: an app passes its home page to the gate and drops its own address check; the web fixture's browser test holds that a signed-out visitor at `/` sees the home page, at an inner address sees the sign-in screen, and that a signed-in reload of `/` never shows the home page.
 
 ## store-zip · `app-kit extension publish`: the Chrome Web Store zip and upload, once a second extension publishes
 
@@ -377,12 +294,6 @@ Shape: a `wait` step and a timeline written beside the images, in web/drive.ts, 
 Done when: a steps file with a wait writes a timeline whose flags each fire on a test page made to show them, held by app-kit's tests; Sightline's walk-through runs on app-kit's driver and its scripts/persona-look.ts is gone.
 Do not touch: the persona files and serve commands, which stay each project's own.
 
-## test-git-identity · The Mac release, apps and TestFlight upload tests give git an identity and git itself, as the watcher's do
-
-Goal: since 72e5fd1 the TestFlight watcher's tests hand the git they run an identity (`GIT_IDENTITY_ENV` in test/testflight-stand-in.ts) and git itself first on the path (`pathWithGitItself`, Xcode's developer folder from xcode-select, as Homebrew finds it). Without an identity, a git that writes a ref under an empty home folder makes up an email from the machine's network name, and that lookup through mDNS waited out 5 seconds in stretches on a busy Mac (stack samples of a stalled clone, checkout and fetch all sat in `files_log_ref_write > ident_default_email > getaddrinfo > mdns`); Xcode's /usr/bin/git also runs its license check for every new home folder. Other tests give programs an empty home folder the same way: test/mac-release.test.ts:46 (tauri/mac-release/release.ts:91 runs a fetch, which writes a ref), test/apps.test.ts (the apple-messages thread saw its clones blocked past 5 s on 2026-11-07), and test/testflight-upload.test.ts:53 and :108 (read-only git only, so they pay just the shim). Those tests pin PATH on purpose (`/usr/bin:/bin`), so each takes its own look before git itself goes first on it. Found by the testflight-watch-slow thread, 2026-11-07.
-
-Done when: each of these files runs git with an identity in its environment, held by a test like the watcher's "the watcher's git in these tests has an identity, so writing a ref never looks up the machine's name", and each passes several runs in a row at load above 20 with every test under 15 s.
-
 ## gate-refused-account · The sign-in gate shows a signed-in stranger that their account is not allowed
 
 Goal: `requireOwner` and `requireInvited` from `app-kit/authentication/owner` answer a signed-in person who is not the owner, or not invited, `403 {"error":"This account is not allowed to use <appName>"}`, but the web kit acts only on a 401 (`web/fetch.ts`: a 401 is retried with a fresh token, then the gate shows the sign-in screen saying the session ended). A 403 is thrown as an ApiError that the gate never sees, so that person sits in front of an app whose every request fails. Timescale kept its own owner check, answering 401, for this reason when it moved to v0.47.1 (2026-11-07, timescale pull request #98). The gate should take a 403 with the refused-account answer and show the sign-in screen saying this account is not allowed in, with Sign out and the other way in, in the app's own words, as getter, argon-watcher or any app using requireOwner would want.
@@ -401,31 +312,21 @@ Do not touch: time limits in the tests or bunfig.toml; what `openDb` does for ap
 Needs: nothing.
 Touches: server/postgres/index.ts, test/postgres.test.ts.
 
+The same work, folded in from postgres-tests-do-less-work when it was dropped (2026-12-24):
+
+> ## postgres-tests-do-less-work · test/postgres.test.ts stops timing out on a busy machine because it does less work
+>
+> Goal: the database tests build real embedded Postgres databases under a fixed time limit, and on a busy machine they run out of it, which stops landings that changed none of their files. On 2026-11-02 the file failed all three times it was run alone at load 250 to 310, a different test timing out each run; a clean copy of main failed in it too; and a landing with 686 of 687 tests passing stopped on the `openTestDb` set-up taking 18.9 seconds against its 15 at load above 400. The time taken is all that is measured so far: where it goes is not traced, so trace it first. `server/postgres/index.ts` makes an empty database once per test process, and its comment says PGlite starts from files in about a tenth of the time, so saving those files once per test run is the first idea to try, untested. `test/land.test.ts` and `test/command.test.ts` also time out at load around 300, on clean main too, cause unknown: this ticket does not settle them, and says what it learned about them.
+> Done when: with no time limit raised, `test/postgres.test.ts` passes five runs in a row beside enough CPU-busy processes to hold the load at twice the machine's cores or more, the same runs on the old code fail, and the plan or the commit says how much time the file's set-up took before and after.
+> Do not touch: time limits in the tests or bunfig.toml; what `openDb` does for apps.
+> Needs: nothing.
+> Touches: server/postgres/index.ts, test/postgres.test.ts.
+
 ## console-app-bar-light · The console look's app bar draws its title in the theme's text color in light
 
 Goal: `lookTheme({ name: 'console' })` leaves MUI's AppBar in its default `color="primary"`, so the bar's title and icons take primary's contrast text, white, while the console look paints the bar in `surface` (#f0f0f0 in light). In light the title is white on light grey and cannot be read; in dark it happens to read. The plain look already sets `MuiAppBar: { defaultProps: { elevation: 0, color: 'inherit' } }` (web/theme.ts:106); the console look's MuiAppBar (web/theme.ts:218) sets only styleOverrides. Found by buddy-system's move to v0.47.1 (2026-11-07, pull request 15), which works around it with `<AppBar color="inherit">` in client/src/features/BuddySystemApp.tsx; every console app that takes light mode hits the same.
 Done when: the console look's MuiAppBar has `defaultProps: { elevation: 0, color: 'inherit' }`, the look's e2e draws a console app bar in light and holds its title's color to CONSOLE.light.text, and CHANGES.md tells console apps they may drop their own `color="inherit"`.
 Do not touch: the plain look.
-
-## steady-frames-first-blank · The web fixture's steady-frames test never sees a blank first frame on a busy Mac
-
-Goal: web/e2e/steps.e2e.ts "frames are noted from the first, and a page drawn in one background throughout is steady" stopped the extension-jobs landing on 2026-11-07 (94 of 95 web tests passing, all 1047 unit tests passing), at a machine load around 100: `expectSteady` in web/playwright.js found one frame with nothing drawn (`{ background: "rgb(244, 239, 230)", drawn: false, text: "" }`). Run alone the same evening at load 64, it passed 10 of 10 (`bash scripts/e2e.sh steps.e2e.ts -g "frames are noted from the first" --repeat-each 10`). The branch it stopped touched nothing under web/. The likely cause, untested, is a race between `watchFrames` noting its first frame and the page's first paint, which only a loaded machine widens; whether the fault is in `watchFrames`, in the fixture's first paint, or in what the test calls steady is to be found first, per practices' tests rule (no longer limit, no rerun as the fix).
-
-Done when: the cause is named with evidence (a held first paint or a slowed clock reproduces the blank frame), fixed where it lives, and the reproduction lands as a test that fails on the old code; the test then passes in several parallel runs on a loaded machine.
-
-Do not touch: what `expectSteady` counts as steady for a page that really does draw a blank frame, which apps' tests rely on.
-
-Touches: web/playwright.js, web/e2e/steps.e2e.ts, web/e2e/fixture/.
-
-## harness-stop-worker-handle · The harness's worker stop picks up the worker Chrome starts next
-
-Goal: `stopWorker()` in extension/harness/index.ts (landed with extension-jobs in v0.49.0) stops the extension's service worker through the DevTools protocol and returns, leaving `worker` on the stopped worker's Playwright handle; only `nextWorker()` replaces it. extension/e2e/harness.e2e.ts "a worker stopped in the middle of a run leaves it cut short, and the next run takes the lock" then reads the run record and the worker's console through that handle. It passes today because Playwright 1.64 keeps the same Worker object across a stop and restart and emits no new 'serviceworker' event (Playwright PR 39476, as the extension-reload-alarms thread found), but the branch review of extension-jobs flagged it twice: a Playwright that gives a restarted worker a new handle would leave the test reading a closed one, so it fails at the next upgrade rather than in the change that caused it. Have the harness follow the worker Chrome starts after a stop (from the DevTools protocol's workerVersionUpdated reaching running, or Playwright's own event when it sends one), so `worker` is always the live one, and an extension's own test of a stopped worker needs no handle bookkeeping.
-
-Done when: after `stopWorker()` and the next event that starts the worker, `ext.worker` evaluates in the running worker and its console reaches a listener attached to it, held by a harness test that would fail if the handle went stale; the harness test above passes unchanged.
-
-Do not touch: what `stopWorker()` waits for before it returns (Chrome reporting the worker stopped), which the extension-reload-alarms diagnostic relies on.
-
-Touches: extension/harness/index.ts, extension/e2e/harness.e2e.ts, README's extension section.
 
 ## phone-web-icons · `app-kit icons render --web` draws a phone app's home-screen icons full-bleed, for its maskable icon
 
@@ -481,15 +382,6 @@ Do not touch: the self-reload's rules for when to reload; the gate test "after a
 Needs: the installed Chrome on version 157.
 Touches: README.md, possibly extension/e2e/reload-alarms.ts if Chrome for Testing's downloads change.
 
-## reload-alarms-helper-cleanup-test · A test that the reload-alarms script stops Chrome helpers left without their browser
-Written by: app-kit/extension-reload-alarms
-
-Goal: extension/e2e/reload-alarms.ts runs a headless Chrome for hours, and when a run is killed it leaves a per-run file in the temporary folder so the next run stops what it left. It finds what to stop by process group, stopping a group only when one of its members was started with that run's `--user-data-dir`, which covers Chrome's helper processes left running after the browser's main process is gone. That case was proved once by hand on 2026-11-08 (kill the script and the browser's main process with SIGKILL, then start another run) but has no test, so a change to the cleanup could break it unseen. Pull the leftover-run cleanup into a function a test can call, and test it against stand-in processes (not Chrome) in a group of their own, one of which carries the scratch folder's `--user-data-dir` on its command line.
-Done when: a unit test starts a group of stand-in processes with no group leader left, writes a run file naming them, calls the cleanup and sees every member gone and the run file and scratch folder removed; a second test sees a group whose members do not carry the scratch folder left running; both fail when the command-line check or the group stop is removed.
-Do not touch: what the script measures or how it counts a cycle.
-Needs: none.
-Touches: extension/e2e/reload-alarms.ts, a new test under extension/test/.
-
 ## testflight-extension-recordings · The TestFlight upload's extension tests use Apple's recorded answers for App ID registration and an App Group profile
 Written by: app-kit/share-extension-signing
 
@@ -507,27 +399,6 @@ Goal: Tauri CLI 2.12.1 to 2.12.4 write the export settings with only the app's p
 Done when: with the kit's Tauri CLI floor at a release that includes #15773, the upload puts no xcodebuild on the build's PATH, an extension's profile reaches the export through ExportOptions.plist, which is put back after, and test/testflight-upload.test.ts holds both.
 
 Touches: tauri/testflight/signing.ts, tauri/testflight/upload.ts, test/testflight-upload.test.ts, test/testflight-apple-stand-in.ts.
-
-## apps-test-git-time · The apps round's test that reads an app from origin is not timed on its git commands
-
-Written by: app-kit/mac-menu-look
-
-Goal: test/apps.test.ts "an app is read as it landed on origin: the oldest tag it names, the lock checked against the tag, its kit tickets, each field the round names" makes a bare origin, a seed checkout and a clone, and runs several git commands as subprocesses, all under bun's default 5-second limit for one test. On 2026-11-08 it ran past that limit in a full gates run at a load average of about 100 on 18 cores, and stopped the gates; alone it passes 3 of 3 in about a second. It is the same fault drive-test-browser-time fixed in web/e2e/drive.e2e.ts: a wall-clock limit on subprocess work the test does not control, which the test rules forbid. Like the drive test, it can stop any landing on a busy machine.
-
-Done when: the test's outcome no longer depends on how fast git runs, a reproduction that slows its git commands past 5 seconds fails on the old test and passes on the new, and test/apps.test.ts passes in several parallel runs.
-
-Touches: test/apps.test.ts.
-
-## swift-updater · Swift Mac apps update themselves from a signed release feed
-Written by: buddy-system/suite-app
-
-Project: app-kit.
-Source: buddy-system's suite-app thread, 2026-11-09. buddy-system's accepted plan (.claude/plans/buddies-collaborate.md, "Not this plan") deferred Buddy System's updates until app-kit has a Swift updater, so it is built once here rather than in each app; the desktop app rule asks for Sparkle in Swift apps.
-Goal: what `app-kit mac release` gives a Tauri app, for a Swift menu bar app: one release command that builds, signs with the Developer ID certificate, the hardened runtime and a secure timestamp, notarizes, staples and publishes a signed feed, and a piece in swift/mac-app (on Sparkle) that checks when the app comes forward, at most hourly, offers Update and restart, and gives the menu's Check for Updates… with its result shown in place. The update signing key lives in 1Password, as `app-kit mac key` does for Tauri.
-Done when: a fixture Swift app built with it finds a newer release on a test feed and installs it; the key is in no program's arguments and no file.
-Do not touch: the Tauri updater.
-Needs: nothing.
-Touches: swift/mac-app, command-line (mac release).
 
 ## menu-row-slots · The menu bar theme's compact row takes the rest of a Mac menu item's slots
 Written by: app-kit/row-icons
@@ -567,31 +438,11 @@ Today, on main at 1f40e69: `plainOptions` in web/theme.ts sizes body1, body2, h6
 
 Done when: the plain look sets `caption: { fontSize: rem(PLAIN_SIZES.small), lineHeight: PLAIN_SIZES.lineHeight }`, a browser test on the look fixture (web/e2e/fixture/look.tsx) reads a caption at 12 pixels, and Lifeform drops its own caption size once it takes the release.
 
-## web-push-sent-recording · A real success answer from a push service for Web Push's "sent" fixture
-Written by: app-kit/web-push
-
-Goal: test/fixtures/web-push/sent-synthetic.json is the one push service answer not recorded from a real service: the 201 a push service gives a message it took is written from RFC 8030, since no windowless browser could make a real subscription (Chromium drops a subscribe in its incognito contexts, and no Playwright Firefox was installed). Every gone and failed answer beside it was recorded from Google, Apple and Mozilla on 2026-11-09 with throwaway keys.
-
-Done when: the sent fixture is a recorded answer from a real subscription (Playwright's Firefox, whose Mozilla endpoint needs no account, or a real device), its headers and body as the service sent them with ids replaced, the synthetic one is gone, and test/web-push-server.test.ts reads the recording.
-
-## home-screen-steps · A piece that shows an iPhone person how to add the app to the Home Screen
-Written by: app-kit/web-push
-
-Goal: an iPhone or iPad browser tab gets Web Push only once the app is on the Home Screen and opened from there, and startWebPush's state says `needs-home-screen` for it. The README's "Notifications on the Home Screen" lists the steps, following Apple's iPhone guide for iOS 26 (the Page Menu or Share button by tab layout, Add to Home Screen, Open as Web App, open from the icon and sign in again), and leaves each app to draw them, so every app on the kit would write the same screen.
-
-Done when: app-kit/web holds a quiet in-place piece that shows those steps for the layout the phone uses, shown only while the state is `needs-home-screen`, in the kit's looks, with a browser test at a phone's size, and the README points to it instead of asking apps to draw their own.
-
 ## bundled-page-grant · The window plugin's page grant works for an app whose page is bundled
 Written by: messages-service/messages-service
 
 Goal: `Site::capability()` in tauri/window/plugin/src/lib.rs adds `.remote(format!("{origin}/*"))` for the window's page. For an app whose page is bundled (served as `tauri://localhost`), the origin is opaque and serializes as "null", so the grant becomes `null/*` and Tauri panics at start-up: `tauri-utils-2.10.2/src/acl/resolved.rs:288:31: invalid URL pattern for remote URL null/*: a relative input without a base URL is not valid`. Messages Service 0.1.1 shipped with this and crashed at launch. Messages Service now builds its own grant (`page_capability()` in its src-tauri/src/shell.rs: `.local(true)` with no remote), held by its test `shell::tests::the_windows_grant_resolves_against_the_apps_own_permissions`, which uses `tauri::test::mock_builder()` and fails with the same panic on the kit's grant. The kit should leave out the remote line when the origin is opaque, so the next app with a bundled page does not repeat it. Found building Messages Service, 2026-11-08.
 Done when: a test in the window plugin resolves the grant for a bundled page through `tauri::test::mock_builder()` without a panic, and fails on today's code; Messages Service can then drop its own grant in a later change.
-
-## release-leaves-no-registered-copy · A Mac release leaves no copy of the app registered with macOS
-Written by: messages-service/messages-service
-
-Goal: `app-kit mac release` (tauri/mac-release/release.ts, around line 318) unpacks the update archive into its temporary folder and runs `spctl -a` on the app there. That registers the copy with LaunchServices, and removing the folder afterwards does not unregister it; the build's own copy under `src-tauri/target/release/bundle` is registered the same way. macOS hands an app's link scheme and bundle identifier to whichever copy registered last, so a connect or sign-in link can go to a copy that is gone or stale (the desktop-apps rule against starting an app by scheme says why that bites). After each Messages Service release on 2026-11-08 the leftover registration had to be removed by hand with `lsregister -u`. The release should unregister every copy it made (`lsregister -u <path>` before removing the folder, and the bundle folder's copy) and log that it did.
-Done when: after a release, `lsregister -dump` lists no path under the release's temporary folder or the build's bundle folder for the app's bundle identifier, held by a test of the step that removes the registration.
 
 ## deployment-target-linker · A Mac release says why a macOS 12 or later target breaks the build
 Written by: messages-service/messages-service
@@ -663,13 +514,6 @@ Goal: app-kit's web/e2e/playwright.config.ts throws unless E2E_PORT is set, whic
 
 Done when: an app-kit landing whose Evidence names `e2e web/e2e/<file> "<test>"` has that test rerun and judged by the verifier, held by a test of whichever side changes.
 
-## release-readme-test · A test holds the README's Mac release paragraph on build paths to the release's code
-Written by: app-kit/start-page-release-paths
-
-Goal: README.md "Releases and updates" says what `app-kit mac release` does about this Mac's folder paths: the rules in CARGO_BUILD_RUSTFLAGS, CFLAGS and CXXFLAGS, the shell variables taken out, a folder with a space refused, the search of the archive and frontendDist, exit 4 and the watcher's hold. No test reads it, so a change to tauri/mac-release/build-paths.ts or release.ts can leave it wrong, as the landing verifier noted on 2026-11-11 (start-page-release-paths). The window section's shell and frontendDist line are already held (test/tauri-window.test.ts).
-
-Done when: a unit test holds the paragraph's variable names, its replacement words (~ and app) and its exit code to build-paths.ts's and release.ts's own constants, and fails when either side changes alone.
-
 ## root-instructions-size · App-kit's root instruction file stays small as rules are added
 Written by: app-kit/shorter-instructions
 
@@ -721,13 +565,6 @@ Goal: app-kit/tauri/iphone-dictation (v0.65.1) gives an iPhone app Apple's punct
 
 Done when: tauri/playwright.js exports a step that makes an app's page see the iPhone app with the dictation plugin and answers its commands from a script the test gives, with its .d.ts, a names test against names.ts, a browser test in which a page using AppRecognition shows the scripted punctuated words and a stopped dictation's final words, and a line in the README's iPhone dictation section.
 
-## start-stopped-line · Print a line when the server's clean stop finishes, so a deploy log can prove the drain
-Written by: friends-and-family/railway-settings
-
-Goal: A deploy log shows whether the old server stopped cleanly inside Railway's draining time. Today `listen` in `server/start` prints `SIGTERM: stopping, open requests have 5000ms to finish` and then runs `onStop` and exits with nothing more, and Railway logs nothing about draining or a kill. So a log ending on that line looks the same whether the server closed its database cleanly or was killed mid-stop. friends-and-family's Railway move on 2026-11-15 could prove only that the stop began (3.6s after Railway's SIGTERM) and that `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` was 10, not that the stop finished.
-Done when: `listen` prints one line once `onStop` has settled and before it exits (for example `stopped cleanly in 412ms`), and `stopping failed:` stays as it is; a test with a stand-in `print` shows the line after a SIGTERM; the README's "Stopping" says what the line proves.
-Touches: `server/start/index.ts`, its test, README "Starting the server".
-
 ## railway-readme-5-74 · Correct the README's "Railway's settings" steps for Railway's command line 5.74.0
 Written by: friends-and-family/railway-settings
 
@@ -753,13 +590,6 @@ Goal: Messages Service 0.1.3 shipped with its window unstyled (Times serif, defa
 
 Done when: the README's Tauri section names the setting that keeps style-src as written and why, and the kit ships a Playwright step or test helper that loads an app's built page under its Tauri config's policy as the built app gets it, which fails on the 0.1.3 config and passes on the 0.1.4 one.
 
-## menu-bar-sdk-check · The menu-bar swiftc gate fails out loud when it cannot read the SDK version, instead of skipping its macOS 27 check
-Written by: app-kit/keep-list-record
-
-Goal: swift/menu-bar/e2e/swiftc-build.sh:18 compares `$(xcrun --show-sdk-version | cut -d. -f1)` with 27 to check the theme holds the status item session. On a Mac where xcrun points at a missing SDK path, xcrun prints `xcodebuild: error: SDK "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk" cannot be located`, the test reads an empty string (`[: : integer expected`), the `if` is false and the macOS 27 check is skipped while `scripts/gates.sh` still passes. Seen in the gates of the keep-list-record landing, 2026-11-16. Ask the SDK for its version directly (for example from the SDK path swiftc builds against) and stop when no version comes back.
-
-Done when: the script reads the SDK version that swiftc actually builds with, exits nonzero with a plain line when it cannot read one, and the gates on a Mac with the macOS 27 SDK run the status item session check (its output says which SDK version it checked).
-
 ## stop-line · listen logs when its stop finishes, so a deploy log proves a clean stop
 Written by: argon-watcher/railway-settings
 
@@ -767,11 +597,14 @@ Goal: today `listen` in app-kit/server/start logs `SIGTERM: stopping, open reque
 
 Done when: `listen` prints one line once its stop has run to its end, with the milliseconds since the signal and whether any request was force-closed, a unit test holds both cases (a request that finishes inside the grace and one that does not), and the README's "Stopping" paragraph names the line as the deploy log's proof of a clean stop.
 
-## signal-before-ready · listen installs its SIGTERM and SIGINT handlers before it prints "listening on"
-Written by: reminder-x/railway-settings
+The same work, folded in from start-stopped-line when it was dropped (2026-12-24):
 
-Goal: `listen` in app-kit/server/start prints `listening on <url>` and only then calls `process.on('SIGTERM')` and `process.on('SIGINT')` (server/start/index.ts, the print at line 132, the handlers at 151 on main). Anything that takes the ready line as the sign the server can be stopped cleanly can send its signal into that gap, and Bun's default action kills the process with exit 143, skipping the grace and `onStop`. reminder-x's server/shutdown.test.ts does exactly that ("a server sent SIGTERM stops the alarm clock and exits 0") and failed in GitHub CI with 143 on 2026-11-07 (run 42400704657) and 2026-11-16 (run 43896861794, pull request 47), which now holds reminder-x's Railway settings move. Production is not hit, since Railway's SIGTERM comes long after start, but every app with the same test is flaky until the kit installs the handlers first.
-Done when: `listen` installs both handlers before it prints the ready line; a kit test spawns a server, sends SIGTERM the moment the ready line appears, and gets exit 0 with the stopping line, run enough times in parallel to show the old order failing; the fix ships in a tagged release, and reminder-x's shutdown test passes in CI on that release.
+> ## start-stopped-line · Print a line when the server's clean stop finishes, so a deploy log can prove the drain
+> Written by: friends-and-family/railway-settings
+>
+> Goal: A deploy log shows whether the old server stopped cleanly inside Railway's draining time. Today `listen` in `server/start` prints `SIGTERM: stopping, open requests have 5000ms to finish` and then runs `onStop` and exits with nothing more, and Railway logs nothing about draining or a kill. So a log ending on that line looks the same whether the server closed its database cleanly or was killed mid-stop. friends-and-family's Railway move on 2026-11-15 could prove only that the stop began (3.6s after Railway's SIGTERM) and that `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` was 10, not that the stop finished.
+> Done when: `listen` prints one line once `onStop` has settled and before it exits (for example `stopped cleanly in 412ms`), and `stopping failed:` stays as it is; a test with a stand-in `print` shows the line after a SIGTERM; the README's "Stopping" says what the line proves.
+> Touches: `server/start/index.ts`, its test, README "Starting the server".
 
 ## placeholder-check-wrapper · The error boundary placeholder check sees a placeholder passed through the app's own wrapper
 Written by: app-kit/app-clients
@@ -836,30 +669,26 @@ Goal: v0.69.1 made the window plugin's Mac restart (after an update, or into a n
 
 Done when: the Apple Messages plugin's reopen after Full Disk Access goes through the window plugin's wait-for-quit restart, held by a test with a stand-in opener, and its log says the relaunch waited for the old copy.
 
-## drop-relaunch-helper · Remove the window plugin's own Mac relaunch once Tauri's restart waits for the old copy
-Written by: app-kit/dock-keeps-app
-
-Goal: tauri/window/plugin/src/relaunch.rs (v0.69.1) exists only because Tauri 2.12's Mac `restart` opens the new copy while the old one is still running, which gives the app a second Dock icon (tauri-apps/tauri#16449, open on 2026-11-17; 2.12.6 only adds `-g`). Once a Tauri release fixes that, the helper is a second path to own. Watch the issue; when a release waits for the old copy, move the plugin to it, check the overlap is gone, and remove relaunch.rs with its README lines.
-
-Done when: the window plugin is on a Tauri release whose restart waits for the old process, relaunch.rs and its README paragraph are gone, and a test with a stand-in old process shows the new copy starts only after the old one exits.
-
 ## simulator-trim-more · A test iPhone Simulator boots without Siri, photo analysis and the other services no check uses
 
 Goal: app-kit's quiet step switches off only the wallpaper, widget, Live Activities and navigation services before a test iPhone boots (tauri/iphone-simulator/services.ts, v0.69.3), which took an iPhone 17's erased boot on iOS 27.2 from about 600 CPU-seconds to about 350. simslim's larger set (github.com/MobAI-App/simslim, MIT: Siri, photo analysis, media analysis and similar, minus its never-switch-off list) measured 235 and 224 erased and 132 and 117 kept on the same Mac. Each extra service is one an app's check might use (dictation, the photo picker, share sheets), so each needs a reason it is safe. Measured by the simulator-boot-trim thread, 2026-11-18.
 
 Done when: the larger set (or the part of it no app's check needs) is switched off by the quiet step, an erased and a kept boot are measured against v0.69.3's, and timescale's iPhone check still passes on it.
 
+The same work, folded in from simulator-slimmer when it was dropped (2026-12-24):
+
+> ## simulator-slimmer · A Simulator app-kit boots runs fewer iOS processes
+>
+> Goal: on 2026-11-02 three booted Getter Simulators ran about 620 processes between them, and the Mac's load reached about 300. Since v0.36.0 a Simulator `app-kit iphone run sim` boots shuts itself down and at most two run at once, but each one still starts every iOS service a phone runs. Find which services an app check never needs (photo analysis, Siri, search indexing, and the like), turn them off in the Simulator the kit boots, keep the push notification service (apsd) and whatever sign-in and the app itself need, and measure the processes and load of one booted Simulator before and after.
+> Done when: one Simulator the kit boots runs measurably fewer processes, with the counts before and after in the commit; `app-kit iphone run sim` still installs and opens an app; the iPhone notifications and sign-in checks still work in it.
+> Needs: nothing.
+> Touches: tauri/iphone-simulator/, tauri/iphone-run/index.ts.
+
 ## simulator-keep-widgets · An app that checks its own home-screen widget can keep widgets on in its test iPhone
 
 Goal: since v0.69.3, app-kit's quiet step switches a shut-down test iPhone's widget service (com.apple.chronod) off with its wallpaper, and the switch-off outlives `simctl erase`. An app whose iPhone check looks at its own home-screen widget (timescale's backlog has one) has no way to keep widgets on short of skipping the quiet step, which also loses the silent sound. Found by the simulator-boot-trim thread, 2026-11-18.
 
 Done when: the quiet step takes a way to keep widgets on (and turns them back on in a Simulator the kit switched them off in), with a test, and the README's silent iPhone Simulator section says when an app uses it.
-
-## simulator-switch-off-cleanup · A deleted test iPhone Simulator leaves no switch-off file behind
-
-Goal: app-kit's quiet step (v0.69.3) writes /private/var/tmp/com.apple.CoreSimulator.SimDevice.<udid>/disabled.plist for each shut-down test iPhone, and nothing removes the folder when that Simulator is deleted, so one tiny folder per deleted Simulator stays until macOS clears /private/var/tmp. iOS writes the same folder for any Simulator that booted, so it is mostly Apple's, but the kit's own deletes could remove it. Found by the simulator-boot-trim thread, 2026-11-18.
-
-Done when: wherever app-kit deletes a Simulator, its folder under /private/var/tmp goes with it, held by a test.
 
 ## testflight-declared · iPhone apps declare their own TestFlight uploads, as Mac apps declare their releases
 Written by: app-kit/mac-release-declared
@@ -880,35 +709,17 @@ Written by: app-kit/app-clients
 Goal: testing/playwright-dock.js returns {} when Playwright's browser is not installed or the copy cannot be made, so Playwright starts the ordinary browser, which can come to the front of the owner's screen, with only a console line to say so. The owner's rule is that a check never opens a window on their display. Its removeOrphans also deletes a copy whose Playwright build is gone without asking whether a browser still runs from it, which pulls the files from under a test running in another checkout. Perf Buddy keeps its own copy (apps/server/src/e2e/background-browser.ts, whose cleanup skips a copy `ps -axo command=` shows in use) and moves to the kit's once both are fixed; it reported both in the 2026-11-18 round.
 Done when: on a Mac, withoutDockIcon throws with what to run (the install command, or why the copy failed) where it now returns {}, removeOrphans leaves a copy a running process's command line names, test/playwright-dock.test.ts holds both, and CHANGES says what an app whose tests relied on the fallback sees.
 
-## process-usage-arguments · The process reader can give a process's arguments, so an app can tell Chrome's renderers apart
-Written by: app-kit/app-clients
-
-Goal: server/process-usage reads ps with comm= only (window.ts COLUMNS), so parsePs gives a program's path and never its arguments. Perf Buddy tells Chrome renderers apart by --type=renderer and so keeps its own ps parsing (apps/server/src/process-scan.ts), as its 2026-11-18 upgrade reported. Until the reader can give arguments, the README's process-usage section should say it reads the program only.
-Done when: the README says what the reader leaves out today, and either the reader can return each process's arguments on request with a test that tells a renderer from Chrome's main process, or the ticket records why the kit leaves that to apps.
-
 ## swift-age · A Swift Mac app writes "how long ago" in the kit's words
 Written by: app-kit/app-clients
 
 Goal: the kit's age words ("5m ago", "3h ago", "yesterday", then the date) live only in TypeScript (web/age.ts), so a Swift Mac window writes its own. Buddy System's (mac/Sources/Core/Pages.swift:115) says "Nh ago" for anything under a day and never "yesterday", so its Mac window and its dashboard word the same time differently. It keeps its own until MacApp or MenuBarTheme has the kit's words, as its 2026-11-18 upgrade reported.
 Done when: MacApp (or MenuBarTheme) has an age function with the TypeScript one's words and its rules for midnight and the reader's time zone, a Swift test holds the same cases as test/age.test.ts, and the README's "Mac app" table names it.
 
-## about-credits · AppBuild.showAbout can show a line about what the app carries
-Written by: app-kit/app-clients
-
-Goal: AppBuild.showAbout (swift/mac-app/Sources/MacApp/AppBuild.swift) shows the app's name, version and commit and nothing else, so an app that carries another program keeps its own About. Buddy System's About adds "Carries Disk Buddy <commit>" (mac/Sources/App/main.swift about()) and keeps its own for that, as its 2026-11-18 upgrade reported.
-Done when: showAbout takes an optional credits line or lines, a test of MacApp holds that they appear under the version, and the README's "Mac app" table says how an app passes them.
-
 ## quiet-plain-window · A plain Mac window from the kit drops stray keys without the alert sound
 Written by: app-kit/app-clients
 
 Goal: the kit quiets stray keys (noResponder(for:) on keyDown) only in MenuBarPanel and AppWindow (swift/menu-bar Panel.swift and SideWindow.swift). AppWindow brings the see-through title bar, so an app whose Settings window or web page windows keep the ordinary title bar has no quiet window to take, and every unhandled key plays the alert sound. Buddy System's quiet-plain-windows ticket waits on this, as its 2026-11-18 upgrade reported.
 Done when: MenuBarTheme or MacApp has a plain NSWindow subclass (ordinary title bar) with the same noResponder quiet, a test holds that an unhandled keyDown reaches no beep, and the README says when to take it over AppWindow.
-
-## run-command-caller-group · runCommand can leave a program in its caller's process group, so a crashed daemon's cleanup reaches it
-Written by: app-kit/app-clients
-
-Goal: runCommand (command-line/run.ts) always starts a program detached, in a process group of its own, so its time limit can stop the program and its children together. When the caller is a daemon that crashes without its own stop, the time-limit timer dies with it, and launchd's cleanup of the daemon's group cannot reach the detached program, so a program that has hung (an osascript stuck on Chrome) runs on. Perf Buddy's daemon runs every outside program through runCommand since its 2026-11-18 upgrade, and its owner accepted this as a known limit there.
-Done when: runCommand takes an option to keep the program in the caller's group (for example group: 'caller'), whose time limit still stops the program and its own children by another route, a test holds that a caller killed mid-run leaves no program behind in that mode, and the README's runCommand bullet says when to use it.
 
 ## open-path-patterns · requireCaller's openPaths can name a route pattern, not only an exact path
 Written by: app-kit/app-clients
@@ -968,13 +779,6 @@ Fault, not an idea. `firstPaint` (app-kit/web/first-paint) paints the page's bac
 Goal: A name an app draws before its code stands exactly where, and looks exactly as, the app draws it after, with no CSS the app has to know to add.
 Done when: firstPaint writes the body margin and font smoothing an MUI app's baseline uses (or takes them as options), and a kit test compares a name drawn before the code with the same name drawn by MUI, pixel for pixel.
 
-## saved-copies-forget-all · SavedCopies forgets everything it saved in one call
-Written by: sightline/app-kit-v0-70-2
-
-Idea, not a fault. An app that clears its saved screens (Sightline does when its view settings change, in client/src/useView.ts `forgetSavedScreens`) has to know the local storage keys app-kit's SavedCopies writes and remove them itself, so it breaks quietly if the kit renames a key.
-Goal: An app clears every copy SavedCopies saved with one kit call, knowing none of its keys.
-Done when: app-kit exports a forget-all call beside SavedCopies, a kit test shows it leaves no saved copy behind and touches no other key, and its CHANGES.md entry names it for apps that clear by key today.
-
 ## iphone-swipe-switch · A kit iPhone window can keep WebKit's swipe back off, for a page with its own
 Written by: metamax/app-kit-v0-71-1
 
@@ -1010,28 +814,6 @@ Goal: scripts/kit-features.ts START_PAGE's comment says a shell with a bundled p
 
 Done when: the check tells a shell that opens on a bundled page and goes to the site from it apart from one that opens straight on the site, test/kit-features-entries.test.ts holds a made-up app of each kind, and metamax's phone app reads as not asked.
 
-## test-browser-copies-registered · The kit's browser tests leave about 1,250 registered copies of Chromium and WebKit
-Written by: app-kit/app-copies
-
-A fault, found by app-copies on 2026-11-20. macOS registers every app bundle it finds and never drops a registration, even once the file is gone. The copies of Playwright's browsers the kit makes in a test's temporary folder (the WebKit kept out of the Dock, the WebKit and Chromium the offline-audio test records, the extension's Chromium kept out of the Dock) are each registered, and the test folder's removal leaves the registration behind. On the owner's Mac on 2026-11-20, `lsregister -dump` held 855 registrations under `app-kit-offline-audio-*/webkit`, 229 under `app-kit-extension-dock-*/chromium` and 161 under `app-kit-dock-*/webkit`, in temporary folders that no longer exist. They make every lookup in macOS's list slower and every diagnosis of "which copy opens this link" noisier.
-
-Goal: a test run that makes a copy of a browser leaves no registration of it once its folder is gone.
-
-Done when: the copies are either made where macOS does not register them or forgotten (`lsregister -u <path>`, which works on a missing path) as the copy's folder is removed, held by a test of the step that removes it, and `lsregister -dump` after a full `scripts/gates.sh` run shows no new path under those folder names. tauri/built-apps.ts already holds the delete-then-forget step for built apps.
-
-Touches: web/playwright-webkit.js, testing/playwright-dock.js, web/playwright-offline-audio.js, test/playwright-dock.test.ts, test/playwright-offline-audio.test.ts.
-
-## sweep-other-xcode-folders · The build-folder sweep also deletes Xcode build folders of gone checkouts that are not Tauri apps
-Written by: app-kit/app-copies
-
-An idea, from the app-copies thread on 2026-11-20. Since v0.71.2, `iphone run`, the TestFlight upload and the Mac release each start by deleting Xcode's build folders (`~/Library/Developer/Xcode/DerivedData/`) whose info.plist names a Tauri app's Xcode project in a checkout folder that no longer exists, and have macOS forget the apps in them (tauri/built-apps.ts `sweepGoneCheckouts`). Folders from other projects, such as the kit's Swift packages or an app's own native Xcode project built in a worktree or a temporary folder, are left, since the sweep only trusts the Tauri project path to know which checkout a folder belongs to.
-
-Goal: Xcode's build folders of any project whose folder is gone are deleted, and the apps in them forgotten, so DerivedData holds only live projects' folders.
-
-Done when: the sweep also takes a folder whose info.plist WorkspacePath is any project path that no longer exists, keeps folders with no info.plist (Xcode's shared caches such as ModuleCache.noindex), held by tests in test/built-apps.test.ts, and a sweep on the owner's Mac lists what it would delete before it first runs.
-
-Touches: tauri/built-apps.ts, test/built-apps.test.ts, README.md.
-
 ## start-page-drag · The kit's start page lets a window with no title bar be dragged while it waits for the site
 Written by: timescale/app-kit-v0-70-2
 
@@ -1049,13 +831,6 @@ Done when: a kit test holds the plain-JS schemes equal to CONSOLE and plainColor
 Do not touch: firstPaint's options as they are today; apps that pass their own colors keep working.
 Touches: look/, web/first-paint.js and .d.ts, README.md, test/.
 
-## release-kit-version · The Mac release stops when the app-kit running it is not the one bun.lock names
-Written by: argon-watcher/release-missing-kit
-
-Goal: `app-kit mac release` already runs `bun install --frozen-lockfile` before it builds (tauri/mac-release/release.ts:303), so the build uses the packages bun.lock names. The release's own code, though, is whatever app-kit was installed when the command started. In an app's main checkout, metamax installs packages only after a pull that changes package.json or bun.lock (its commit 6d8fc5f2c, 2026-11-20), so a release started in the seconds between a landing that upgrades app-kit and that install finishing runs the old kit's release logic against the new app. On 2026-11-20 argon-watcher's main checkout had no app-kit at all (its packages dated from Aug 30) and the release failed loudly with `Script not found "app-kit"`; argon's AGENTS.md now says what to run then (c561cf9). The quiet case, an older app-kit present, is what this ticket covers. Found by argon-watcher's release-missing-kit thread, 2026-11-21. An idea, not a fault: nothing has failed this way yet.
-
-Done when: after its install, the release compares its own app-kit version with the one the app's bun.lock names, and when they differ stops before building with one line saying to run the release again; a test holds that line.
-
 ## test-stalls-rest · app-kit's land tests and one-off single-process stalls still pass 2 seconds on a busy Mac
 Written by: app-kit/test-stalls
 
@@ -1069,13 +844,6 @@ Goal: this is a fault, the part of test-stalls that did not land. That thread tr
 The per-test recorder that found the cause wraps Bun.spawn and Bun.spawnSync and logs each test's wall time, own CPU, children and the load. It ran as an extra `--preload` on bare `bun test`, with `--reporter=junit` for the names.
 
 Done when: the land tests take under 2 seconds at a landing's load without a longer limit, a line says where a slow test's time went, the next single-process stall is traced with it and fixed where it lives, and 10 whole-suite runs in a row, run as a landing runs them, pass with no test held to bun's 5-second limit over 2 seconds, each run's load recorded.
-
-## gates-browser-check · The gates say a Playwright browser build is missing before the browser tests, instead of failing all of them
-Written by: app-kit/weekly-releases
-
-Goal: an idea, not a fault. When the shared Playwright cache lacks a browser build the kit's Playwright version needs (on 2026-11-21 it lacked chromium-headless-shell 1248 for Playwright 1.64.1), `scripts/gates.sh` runs the web fixture anyway and all 127 browser tests fail with the same "Executable doesn't exist ... npx playwright install" message, which stopped the weekly-releases landing after its unit tests had passed. The gates could check, before the browser tests, that the builds `node_modules/playwright-core/browsers.json` names for Chromium, its headless shell and WebKit exist, and stop at once with one line naming the missing build and the install command (`bunx playwright install chromium webkit`, as `scripts/e2e.sh` says). Found by the weekly-releases thread.
-
-Done when: a gates run with a missing browser build stops before the browser tests with one line naming the build and the install command, and a test holds that line.
 
 ## kit-features-bypass-comment · The hosted sign-in check's comment names a switch no app has any more
 Written by: app-kit/app-clients
@@ -1101,13 +869,6 @@ Change: name the app by its main checkout's folder (the parent of `git rev-parse
 
 Done when: a test runs `owed.ts` on a linked worktree of a scratch app and its first line names the app's main checkout folder, and the same run on the main checkout prints the same name.
 
-## toolbar-icon-light-mac · The toolbar icon's light-Mac browser cases run on a Mac in Dark mode too
-Written by: app-kit/toolbar-icon-chrome-mode
-
-Goal: extension/e2e/toolbar-icon.e2e.ts runs its site-access cases twice, for a light Mac and a dark Mac, and the dark Mac is Chromium's --force-dark-mode. Chromium has no switch for a light Mac on a dark one, and changing the Mac's appearance during a test is off-limits since it changes the owner's screen, so on a Mac in Dark mode the four light-Mac cases skip by name (macIsDark, read from `defaults read -g AppleInterfaceStyle`). The landing of v0.75.0 (20940d8) ran 5 and skipped 4 for that reason: on a dark Mac a regression that shows only on a light Mac lands unseen. Worth checking first: a Chromium feature or pref that sets the native theme's dark state (as --force-dark-mode does) to light, a headless mode that ignores the system appearance, or running that half on a machine kept in light mode. Found by the toolbar-icon-chrome-mode thread, 2026-11-22.
-
-Done when: on a Mac in Dark mode, `bun test ./extension/e2e/toolbar-icon.e2e.ts` runs all nine cases, the light-Mac ones with Chromium seeing a light system appearance, without changing the Mac's own appearance; or, if no way exists, the test says where the light-Mac half does run and the gates run it there.
-
 ## mac-watch-slow-file · Fault: test/mac-watch.test.ts takes about 33 seconds as a file, against the five-second limit for a unit test file
 Written by: app-kit/gh-token-retry
 
@@ -1128,16 +889,6 @@ Do not touch: time limits in the tests or bunfig.toml; what openDb does for apps
 
 Touches: server/postgres/index.ts, test/postgres.test.ts.
 
-## bun-rejects-loses-exits · Report to Bun that a pending expect().rejects beside concurrent tests loses other tests' child exits
-
-Written by: app-kit/landing-tests-load
-
-Goal: this is a fault in bun 1.4.4 on macOS, worked around in app-kit and not yet reported upstream. In test/land.test.ts, a `test.concurrent` that awaited `expect(landIn(work)).rejects` on a landing still running, beside the file's other concurrent tests each running git, made bun never see the end of git processes those other tests had started: GIT_TRACE2 showed each such git exiting with code 0 in 2 to 9 ms, while bun's `child.exited` and stdout never resolved, and the tests waited out the 5-second limit. Counts: 17 timeouts in 8 runs of the file with the `.rejects` wait, 0 in as many runs with the same failure caught by hand (`.then(() => undefined, (error) => error.message)`), which is what the file does now (comment beside "a main whose package.json is gone..."). A scratch file with no landing code, 30 `test.concurrent` tests each running `git rev-parse HEAD`, `git status --porcelain` and `git cat-file --batch` fed on stdin together, 15 times over, also hung once (69 failures in one round, none in the rounds after), so `.rejects` makes it common but is not the only trigger. The same file's old code and tests had 9 timeouts in one set of runs that never came back in 30 later runs; the bug may explain them, unproven. No other test file now combines `.rejects`, concurrent tests and child processes. Filing the report publishes, so it waits for the owner's yes to its text.
-
-Done when: a minimal reproduction (a pending `.rejects` in one concurrent test, child processes in others) is written, checked against bun's latest release, and, on the owner's yes, filed on bun's issue tracker with the link added here; or the latest bun no longer shows it in 20 runs and this ticket is closed with that count.
-
-Touches: nothing in the kit unless a bun upgrade lets the hand-caught failure go back to `.rejects`.
-
 ## extension-icons-from-mark · `icons render --extension` draws an extension's icons from mark.svg alone
 Written by: amazon-connector/app-kit-v0-48-0
 
@@ -1146,26 +897,12 @@ Done when: `app-kit icons render design/icon --extension extension/icons` writes
 Do not touch: the drawings' sizes and Apple's grid check for the app icon.
 Touches: icons/render.ts, its test, bin/app-kit.ts's usage.
 
-## report-build-time-name · The apps report's body-before-the-name line sees a name only in index.html's source
-Written by: app-kit/first-frame-body-gap
-
-Goal: scripts/kit-features.ts NO_FRAME_BEFORE_THE_NAME (v0.76.0) applies to an app only when a tracked index.html with a root draws a name in `#root:empty::before`, read from the source file. An app that puts the name into the page at build time, as Assay does through its Vite config (brand.ts), reads as not asked, so one built that way that still has a body tag before its root would go unflagged. Assay itself is fine: its index.html has no body tags. NAME_BEFORE_THE_CODE has the same reading. Found by the first-frame-body-gap thread, 2026-11-22.
-
-Done when: the line asks an app whose name before the code comes from its build, test/kit-features-entries.test.ts holds a made-up app that injects the name and keeps a body tag (lacks) and one without it (has), and Assay reads as has.
-
 ## apps-playwright-run-folder · Apps' Playwright runs keep their temporary files in a folder of their own that the next run clears
 Written by: app-kit/browser-test-scratch
 
 Goal: an app's Playwright browser tests, killed partway, stop leaving browser profiles, artifacts and copies in the Mac's system temporary folder. Since 179ebc3 the kit's own browser tests take a per-run folder: web/e2e/playwright.config.ts calls testing/temporary-folder.ts useOwnFolder('/tmp/<project>-tests') in Playwright's main process, its workers inherit TMPDIR, and the next run of either kind sweeps an ended run's folder and has macOS forget any app in it. Apps have no such step: on 2026-11-23 the system temporary folder held about 1,000 playwright_chromiumdev_profile-* and 190 playwright_webkitdev_profile-* folders from killed runs of unknown projects. Giving apps this means a plain JavaScript export (Playwright leaves node_modules to Node), so it is a minor release with an Apps: line.
 
 Done when: an app's Playwright configuration can take the same per-run folder from one kit import, a test kills a run of a made-up app's Playwright configuration partway and sees nothing in the system temporary folder and the folder removed by the next run, and scripts/kit-features.ts lists it for apps with Playwright tests.
-
-## clerk-e2e-run-folder · The Clerk browser test run keeps its temporary files in a folder of its own
-Written by: app-kit/browser-test-scratch
-
-Goal: authentication/clerk/e2e/playwright.config.ts takes the same per-run folder as web/e2e/playwright.config.ts (testing/temporary-folder.ts useOwnFolder in Playwright's main process, landed in 179ebc3), so a killed Clerk run's browser profiles stop collecting in the system temporary folder. It was left out of 179ebc3 because any change under authentication/clerk makes the gates run the Clerk test against the live development instance (1Password and the network), so it should ride along with the next change that touches Clerk anyway.
-
-Done when: the Clerk configuration takes the run's folder in its main process only, and a run of scripts/e2e-clerk.sh leaves no new playwright_* or playwright-* entry in the system temporary folder.
 
 ## tvos-icons · `app-kit icons render` draws an Apple TV app's layered icon and top shelf images
 
@@ -1179,13 +916,6 @@ Written by: app-kit/flaky-browser-tests
 A fault, not an idea. The test "the toolbar icon follows light and dark mode, and a switch while the worker is stopped starts it to set the icon" in extension/e2e/harness.e2e.ts failed once, on a landing of the settings-hang thread on 2026-11-24 on a busy Mac, with no toolbar icon recorded in the 10 seconds after a switch to light ("Received: undefined"). It has failed once in what that thread and the flaky-browser-tests thread saw; it then passed every mode switch in about 40 scratch reload cycles at load 11 to 31, and in 20 runs of the harness and 20 whole-suite runs of scripts/e2e.sh (load 17 to 60). Ruled out: the alarm test's race, where the toolbar icon's hidden page restarted the worker the test had stopped, was fixed at 094c1b9; whether that race also caused this failure is unproven. One lead not tested: the hidden page (extension/worker/color-scheme.js) blocks further checks while a message to the worker is unsettled (`telling`), so a message lost while the worker stops could leave it silent until the page closes. Since 094c1b9 the test's failure names the worker's state, Chromium's extension pages, the mode the hidden page reads and the worker's errors: the next failure's message is the place to start. To reproduce, run the alarm test and the toolbar icon test back to back many times (`bun test ./extension/e2e/harness.e2e.ts`) on the Mac's ordinary load, never a load made on purpose on a Mac other sessions use.
 
 Done when: the cause is found from a failure's message or a forced reproduction, the race is fixed where it lives with a test that fails on the old code, and repeated harness runs pass; or, if it never fails again by the time someone picks this up, the ticket is closed saying so.
-
-## menu-check-forget-step · The Mac release's menu check deletes its app copy through the shared forget step
-Written by: app-kit/browser-copies-registered
-
-Goal: tauri/mac-release/menu-check-entry.ts keeps its own lsregister path (line 295) and forgets the copy it ran with `command(LSREGISTER, ['-u', app])` (line 408), forgetting only the top app it names. The kit's shared step, removeAppsNow in testing/forget-apps.js (v0.76.1), deletes first and then forgets every app at or under the path, nested helper apps included, takes /tmp as /private/tmp, never follows a link, and is what tauri/built-apps.ts and release.ts already use. Two copies of the same rule drift: the menu check's misses any app nested inside the one it ran. Found by browser-copies-registered, 2026-11-25.
-
-Done when: menu-check-entry.ts imports removeAppsNow (and LSREGISTER if it still needs it) instead of its own copy, a unit test with a stand-in lsregister shows the menu check's cleanup deletes the copy and then forgets it and each app inside it, and `git grep lsregister tauri/mac-release` finds no command of its own.
 
 ## text-size-device-name · The Text size row says "Same as the iPad" on an iPad, not "Same as the phone"
 
@@ -1382,6 +1112,13 @@ Written by: app-kit/own-copies-report
 Goal: appServer (server/start/index.ts) answers `GET /api/health` with `{ ok: true, service, commit }` and takes no check of the app's own, so an app whose health route says whether it can serve cannot move onto appServer without losing that. On 2026-11-29 four apps on the kit wrote their own route for this reason: Getter's answers 503 when its database does not answer; Sightline's answers 503 until its latest migration is applied, which Railway waits on before it moves traffic to a new deploy; Reminder X's answers 503 while its scheduler has not ticked; Mosquito's names the deploy its deploy script waits for. The apps report lists each of them under "server started with the kit's appServer", which they cannot take as it stands. An option such as `health: () => Promise<{ ok: boolean, ...details }>` on appServer, answered 503 when not ok, would let them. Found by the own-copies-report thread.
 
 Done when: appServer takes an app's own health check whose answer and status the route sends, the README's "Starting the server" says how, unit tests hold a passing, a failing and a throwing check, and CHANGES.md names the four apps' own routes as what it replaces.
+
+The same work, folded in from health-check-takes-app-check when it was dropped (2026-12-24):
+
+> ## health-check-takes-app-check · appServer's health route takes the app's own check, so a database that does not answer is a 503
+>
+> Goal: server/start's `appServer` (v0.25.0) registers `GET /api/health` before the app's routes and always answers 200 `{ ok: true, service, commit }`, so an app cannot keep its own check on top. getter's health route answers 503 `{ ok: false, database: false }` when its database does not answer (server/app.ts:50-53, held by server/app.test.ts), and Railway's deploy check reads it (railway.json `healthcheckPath`), so a deploy whose database is unreachable never goes live. Taking appServer as it is would lose that. An option such as `appServer({ service, check: () => Promise<Record<string, boolean>> })`, answering 503 when any value is false and adding the values to the body, lets getter (and any app on a database) move onto it. Found by getter's app-kit-adoption thread, 2026-10-29.
+> Done when: appServer takes the app's check, a test through app.request holds a failing check's 503 with its fields and a passing one's 200 with commit and service, and the README's server section shows it with openDb.
 
 ## lockfile-drift-gate · A fault: the gates pass while bun.lock is out of step with package.json
 Written by: app-kit/model-requests
@@ -1764,6 +1501,18 @@ Goal: app-kit drops the workarounds Bun 1.5 makes unneeded, once the Macs run it
 Done when: with the Macs and app-kit's gates on Bun 1.5 or later, the hand-caught failure in test/land.test.ts is back to `.rejects` and the file passes 20 runs, `bun-rejects-loses-exits` is closed with that count, README.md and testing.ts say which Bun versions keep a mocked module, and the slow-tests note says the zero-timeout kill was still there on 1.5.0.
 Needs: the Macs on Bun 1.5 or later (the owner's answer in metamax's bun-upgrade thread).
 Touches: test/land.test.ts, README.md, authentication/clerk/testing.ts, .claude/plans/backlog.md.
+
+The same work, folded in from bun-rejects-loses-exits when it was dropped (2026-12-24):
+
+> ## bun-rejects-loses-exits · Report to Bun that a pending expect().rejects beside concurrent tests loses other tests' child exits
+>
+> Written by: app-kit/landing-tests-load
+>
+> Goal: this is a fault in bun 1.4.4 on macOS, worked around in app-kit and not yet reported upstream. In test/land.test.ts, a `test.concurrent` that awaited `expect(landIn(work)).rejects` on a landing still running, beside the file's other concurrent tests each running git, made bun never see the end of git processes those other tests had started: GIT_TRACE2 showed each such git exiting with code 0 in 2 to 9 ms, while bun's `child.exited` and stdout never resolved, and the tests waited out the 5-second limit. Counts: 17 timeouts in 8 runs of the file with the `.rejects` wait, 0 in as many runs with the same failure caught by hand (`.then(() => undefined, (error) => error.message)`), which is what the file does now (comment beside "a main whose package.json is gone..."). A scratch file with no landing code, 30 `test.concurrent` tests each running `git rev-parse HEAD`, `git status --porcelain` and `git cat-file --batch` fed on stdin together, 15 times over, also hung once (69 failures in one round, none in the rounds after), so `.rejects` makes it common but is not the only trigger. The same file's old code and tests had 9 timeouts in one set of runs that never came back in 30 later runs; the bug may explain them, unproven. No other test file now combines `.rejects`, concurrent tests and child processes. Filing the report publishes, so it waits for the owner's yes to its text.
+>
+> Done when: a minimal reproduction (a pending `.rejects` in one concurrent test, child processes in others) is written, checked against bun's latest release, and, on the owner's yes, filed on bun's issue tracker with the link added here; or the latest bun no longer shows it in 20 runs and this ticket is closed with that count.
+>
+> Touches: nothing in the kit unless a bun upgrade lets the hand-caught failure go back to `.rejects`.
 
 ## press-holds-still · A press-and-measure browser check and an opens-in-place part for every app
 Written by: icarus/psychiatrist-call-5
