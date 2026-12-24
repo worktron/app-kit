@@ -118,3 +118,27 @@ func copyKeepRecords(_ json: Data, capacity: Int) -> KeepRecordCopy {
     let bytes = [UInt8](json) + [0]
     return bytes.count <= capacity ? .fits(bytes) : .needs(bytes.count)
 }
+
+/// Whether the saved records read, so writing one adds to them rather than replacing them: they do from the first unlock
+/// after a restart until the next restart, locked or not. iOS's `isProtectedDataAvailable` is false whenever the phone is
+/// locked, so it alone would call every locked phone "not unlocked since it started".
+func savedRecordsRead(protectedDataAvailable: Bool, marker: UnlockMarker) -> Bool {
+    if protectedDataAvailable { marker.mark() }
+    return protectedDataAvailable || marker.reads
+}
+
+/// A file iOS keeps readable from the first unlock after a restart until the next restart, as it does UserDefaults, so
+/// reading it tells a locked phone that was unlocked since it started from one that was not. The iPhone Health plugin
+/// has its own (tauri/iphone-health/plugin/ios/Sources), since an app builds each plugin alone.
+struct UnlockMarker {
+    let file: URL
+
+    /// Called with the phone unlocked: writes the file unless it is there.
+    func mark() {
+        guard !FileManager.default.fileExists(atPath: file.path) else { return }
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? Data("unlocked".utf8).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    var reads: Bool { FileManager.default.contents(atPath: file.path) != nil }
+}

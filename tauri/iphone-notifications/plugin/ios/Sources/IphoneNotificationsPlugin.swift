@@ -362,6 +362,21 @@ private func waitUntilRemoved(_ ids: Set<String>, until deadline: Date, then: @e
 /// Guards the saved records' read, change and write, since a keep list and the page can land at once.
 private let keepRecordLock = NSLock()
 
+/// Tells a phone that is locked from one not unlocked since it started (KeepRecord.swift).
+private let unlockMarker = UnlockMarker(file: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    .appendingPathComponent("app-kit-iphone-notifications-unlocked"))
+private var unlockObserver: NSObjectProtocol?
+
+/// Mark the phone unlocked now, or at its next unlock, for an app iOS started while it was locked, so a push or a press
+/// that comes once it locks again is recorded. Main thread only.
+private func watchForUnlock() {
+    guard unlockObserver == nil else { return }
+    if UIApplication.shared.isProtectedDataAvailable { unlockMarker.mark() }
+    unlockObserver = NotificationCenter.default.addObserver(forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main) { _ in
+        unlockMarker.mark()
+    }
+}
+
 /// The app's state and whether its saved data can be read, read on the main thread as UIKit requires.
 private func appState() -> (state: String, dataAvailable: Bool) {
     let read = { () -> (String, Bool) in
@@ -372,7 +387,7 @@ private func appState() -> (state: String, dataAvailable: Bool) {
         case .inactive: state = "coming to the front"
         default: state = "in the background"
         }
-        return (state, app.isProtectedDataAvailable)
+        return (state, savedRecordsRead(protectedDataAvailable: app.isProtectedDataAvailable, marker: unlockMarker))
     }
     return Thread.isMainThread ? read() : DispatchQueue.main.sync(execute: read)
 }
@@ -725,10 +740,10 @@ func initPlugin() -> Plugin {
     // didFinishLaunchingWithOptions completes). The notification center's delegate needs no AppDelegate, and must be
     // set before launch finishes for iOS to hand over a tap that launched the app.
     takeNotificationDelegate("plugin start")
-    if Thread.isMainThread {
+    let onMain = {
         setUpBackgroundPush("plugin start")
-    } else {
-        DispatchQueue.main.async { setUpBackgroundPush("plugin start") }
+        watchForUnlock()
     }
+    if Thread.isMainThread { onMain() } else { DispatchQueue.main.async(execute: onMain) }
     return IphoneNotificationsPlugin()
 }

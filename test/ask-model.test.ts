@@ -277,6 +277,41 @@ describe('the daily limit', () => {
     expect(calls).toEqual([]);
   });
 
+  // Every comparison with NaN is false, so a limit worked out from a missing setting once meant no limit at all.
+  for (const dailyDollars of [Number.NaN, Number.POSITIVE_INFINITY, -1]) {
+    test(`a dailyDollars of ${dailyDollars} is a bad setting, never no limit`, async () => {
+      const { client, bodies } = recordingClient();
+      const { options, spend, lines } = setup({ env: HOSTED, client, dailyDollars });
+      Object.assign(spend, { day: '2026-11-29', dollars: 900 });
+      const error = await noAnswer(askModel(question, options));
+      expect(error.reason).toBe('not-set-up');
+      expect(error.message).toBe(`Claude is not set up on this server: dailyDollars is ${dailyDollars}, not a number of dollars.`);
+      expect(bodies).toEqual([]);
+      expect(lines[0]).toContain('no answer, not-set-up');
+    });
+  }
+
+  for (const maxTokens of [Number.NaN, -5000, 0, 1.5]) {
+    test(`a maxTokens of ${maxTokens} is refused before anything is held against the day`, async () => {
+      const { client, bodies } = recordingClient();
+      const { options, spend } = setup({ env: HOSTED, client, dailyDollars: 1 });
+      Object.assign(spend, { day: '2026-11-29', dollars: 0.5 });
+      const error = await noAnswer(askModel({ ...question, maxTokens }, options));
+      expect(error.reason).toBe('failed');
+      expect(error.message).toBe(`Claude is not asked: maxTokens is ${maxTokens}, not a whole number of tokens above zero.`);
+      expect(bodies).toEqual([]);
+      // One bad question once turned the day's total into NaN, and every later one ran past the limit.
+      expect(spend).toEqual({ day: '2026-11-29', dollars: 0.5 });
+    });
+  }
+
+  test('a dailyDollars of 0 is a limit, and stops every question', async () => {
+    const { client, bodies } = recordingClient();
+    const { options } = setup({ env: HOSTED, client, dailyDollars: 0 });
+    expect((await noAnswer(askModel(question, options))).reason).toBe('over-limit');
+    expect(bodies).toEqual([]);
+  });
+
   test("counts each call's real cost once it ends, and starts again on a new day", async () => {
     const { client } = recordingClient(message({ usage: { input_tokens: 1_000_000, output_tokens: 0 } }));
     let now = new Date('2026-11-29T23:59:00Z');

@@ -152,11 +152,13 @@ function untilTomorrow(now: Date): string {
 }
 
 function dailyLimit(options: AskOptions, env: Record<string, string | undefined>): number | { why: string } {
-  if (options.dailyDollars !== undefined) return options.dailyDollars;
+  // Every comparison with NaN is false, so a limit that is not a number would limit nothing.
+  const usable = (dollars: number) => Number.isFinite(dollars) && dollars >= 0;
+  if (options.dailyDollars !== undefined) return usable(options.dailyDollars) ? options.dailyDollars : { why: `dailyDollars is ${options.dailyDollars}, not a number of dollars` };
   const setting = env.ASK_MODEL_DAILY_DOLLARS?.trim();
   if (!setting) return DAILY_DOLLARS;
   const dollars = Number(setting);
-  return Number.isFinite(dollars) && dollars >= 0 ? dollars : { why: `ASK_MODEL_DAILY_DOLLARS is '${setting}', not a number of dollars` };
+  return usable(dollars) ? dollars : { why: `ASK_MODEL_DAILY_DOLLARS is '${setting}', not a number of dollars` };
 }
 
 /** Where the sign-in's account lives, for the log line, with the home folder written as ~. */
@@ -200,6 +202,11 @@ export async function askModel(question: Question, options: AskOptions = {}): Pr
   }
   const limit = dailyLimit(options, env);
   if (typeof limit !== 'number') return refuse('not-set-up', `Claude is not set up on this server: ${limit.why}.`);
+
+  // The most a call could cost is worked out from it, so a bad one would undo the day's limit for every call after it.
+  if (!Number.isInteger(question.maxTokens) || question.maxTokens <= 0) {
+    return refuse('failed', `Claude is not asked: maxTokens is ${question.maxTokens}, not a whole number of tokens above zero.`);
+  }
 
   const model = MODELS[question.model ?? 'best'];
   const effort = question.effort ?? 'medium';

@@ -197,4 +197,16 @@ let failed = KeepRecord(at: 10, source: buttonSource, state: "in the background"
 expect("a press that never reached the site is recorded with why", decodeKeepRecords(encodeKeepRecords([failed])) == [failed]
        && String(decoding: encodeKeepRecords([failed]), as: UTF8.self).contains(#""error":"no answer in 20 seconds""#))
 
+// A phone that is only locked, as most are when a notification's button is pressed or a keep list arrives, once kept no
+// record of either, as if it had never been unlocked. The marker's file stands in a folder of this run's own; the file
+// iOS makes unreadable until the first unlock is one that cannot be opened here.
+let markerFolder = FileManager.default.temporaryDirectory.appendingPathComponent("app-kit-unlock-marker-\(ProcessInfo.processInfo.processIdentifier)")
+let marker = UnlockMarker(file: markerFolder.appendingPathComponent("made/unlocked"))
+expect("a phone locked since before its first unlock writes no record over the ones it cannot read", !savedRecordsRead(protectedDataAvailable: false, marker: marker))
+expect("an unlocked phone keeps the record", savedRecordsRead(protectedDataAvailable: true, marker: marker))
+expect("a phone locked after its first unlock keeps the record", savedRecordsRead(protectedDataAvailable: false, marker: marker))
+try? FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: marker.file.path)
+expect("a phone restarted and not yet unlocked, whose marker is there and does not open, keeps none", !savedRecordsRead(protectedDataAvailable: false, marker: marker))
+try? FileManager.default.removeItem(at: markerFolder)
+
 exit(failures == 0 ? 0 : 1)

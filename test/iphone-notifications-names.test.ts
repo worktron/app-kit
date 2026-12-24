@@ -124,7 +124,18 @@ test('each keep list and each page keep call saves its record before iOS or the 
   const page = swift.match(/func keepNotificationsDirect[\s\S]*?\n\}/)![0];
   expect(page.indexOf('saveKeepRecord(')).toBeGreaterThan(-1);
   expect(page.indexOf('saveKeepRecord(')).toBeLessThan(page.indexOf('sem.signal()'));
-  expect(swift).toContain('isProtectedDataAvailable');
+});
+
+// False on every locked phone, so on its own it once dropped the record of each push and press a locked phone took.
+test('whether the phone is unlocked now never decides alone if a record is kept: the marker of its first unlock is asked, and written at the start, at each unlock and at each event', () => {
+  const uses = swift.split('\n').filter((line) => line.includes('isProtectedDataAvailable')).map((line) => line.trim());
+  expect(uses).toEqual([
+    'if UIApplication.shared.isProtectedDataAvailable { unlockMarker.mark() }',
+    'return (state, savedRecordsRead(protectedDataAvailable: app.isProtectedDataAvailable, marker: unlockMarker))',
+  ]);
+  expect(swift).toMatch(/protectedDataDidBecomeAvailableNotification[^\n]*\n\s+unlockMarker\.mark\(\)/);
+  expect(swift.match(/func initPlugin[\s\S]*?\n\}/)![0]).toContain('watchForUnlock()');
+  expect(recordSwift).toMatch(/if protectedDataAvailable \{ marker\.mark\(\) \}/);
 });
 
 test('the Swift reads a press’s answer under the key the server writes, and records it under the source and time the page names', () => {
