@@ -1602,3 +1602,14 @@ An app names each sort of undoable act a kind. The server's clock finishes acts 
 - **Reproduce:** record an act of a kind, make a second `undo` over the same database without that kind, move the act's end into the past and run `finishEnded`: it answers 0, the row stays, and nothing is printed.
 
 Done when: records past their time of a kind the build does not know are named in the server's log with the kind and how many, once per start rather than at every run, the README says what an app does when it renames a kind, and a test in the undo server's tests fails without it.
+
+## claude-ignores-stop · Fault: a Claude Code process that ignores the stop signal holds one of ask-model's two places for good
+Written by: app-kit/failures-say-so
+
+`app-kit/server/ask-model` on the owner's Mac asks through a `claude` process, two at a time. When a question runs past its limit, `spawnRunner` (`server/ask-model/sign-in.ts`) sends one ordinary stop signal and then waits for the process's output to end, with nothing after it. A process that ignores the signal, or a child of its that keeps the output open, never ends that wait: the question gets no answer and its place is never given back. Two of them and every later question waits.
+
+- **Seen:** by reading the code in the quality audit of 2026-12-24, and again on v0.106.0. Not seen happening: no count of how often.
+- **Ruled out:** a process that stops when asked, which is the usual case, gives its place back.
+- **Reproduce:** run `spawnRunner` with a command that ignores SIGTERM and sleeps, such as `sh -c 'trap "" TERM; sleep 60'`, and a short limit: it does not return at the limit.
+
+Done when: a process still running a few seconds after the stop signal is ended by force with what it started, the question answers that it was stopped with no answer, and a test with a command that ignores the signal fails without it.
