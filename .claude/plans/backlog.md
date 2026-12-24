@@ -1565,3 +1565,12 @@ What was tried: counting from the finger's place at the last look plus how far t
 It no longer fails the browser tests: web/e2e/pull-past-top.e2e.ts "one drag from below the top that runs on past it opens them" goes on past the top only once the page is there.
 
 Done when: the loss is measured on an iPhone (the Simulator at least); if it is more than a few points there, the hook counts from where the page reached its top, a unit test in test/pull-past-top.test.tsx whose moves come late holds it, and no pull counts more than the finger went past the top; if it is not, the hook's comment says so and this is closed.
+
+## drive-pick-option · web drive picks a choice from a drop-down list
+Written by: collider/walk-fourth
+
+`app-kit web drive` (v0.105.0) has no step that picks from a native drop-down (`<select>`). `fill` on it fails with "Element is not an <input>, <textarea> or [contenteditable] element", and clicking the option by role and name times out after 30 s, since a closed list's options are never visible and the menu a computer draws is outside the page. Collider's panel now asks its main question through two such lists, so a made-up owner walking it could not have asked anything. Collider worked around it on 2026-12-24 in its initScript (.claude/personas/file-picker.js): a click on a drop-down lists its choices as buttons, and a click on one sets the value and sends a bubbling change event. Every app with a native drop-down will need the same. drive-choose-file is the same gap for files.
+
+Shape: a step in web/drive.ts beside `fill`, such as { "choose": { "role": "combobox", "name": "Column" }, "value": "Orders" }, on Playwright's selectOption by the choice's label; and, for a persona who should see the choices before picking, the open list in the screen `read` prints and draws. The worker plans whether both are needed.
+
+Done when: a steps file picks a choice from a native drop-down by its label, in web/e2e/drive.e2e.ts, a choice that isn't there fails the step naming the ones that are, the README's step list names it, and collider's stand-in for drop-downs can be deleted.
