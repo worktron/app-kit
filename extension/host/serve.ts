@@ -9,7 +9,7 @@ import { createServer, type Socket } from 'node:net'
 import { dirname } from 'node:path'
 import { frame, Unframer } from './native'
 import type { CallerLine } from './protocol'
-import { Relay, type RelayOptions } from './relay'
+import { nameOf, Relay, type RelayOptions } from './relay'
 
 const MAX_LINE = 64 * 1024
 
@@ -69,7 +69,14 @@ export async function serveHost({ socketPath, logPath, ...relayOptions }: HostOp
     }
     if (!message || typeof message.id !== 'string' || typeof message.type !== 'string') return
     const { id, ...request } = message
-    const reply = request.type === 'status' ? await relay.status() : await relay.request(request)
+    let reply: object
+    try {
+      reply = request.type === 'status' ? await relay.status() : await relay.request(request)
+    } catch (error) {
+      // An app's `refuse` that threw: the request was never checked, so it is not passed on, and only its caller hears.
+      log(`${new Date().toISOString()} ${request.type} error: the host threw ${nameOf(error)}`)
+      reply = { error: `The host could not handle this request: ${error instanceof Error ? error.message : String(error)}` }
+    }
     if (!socket.destroyed) socket.write(`${JSON.stringify({ ...reply, id })}\n`)
   }
 

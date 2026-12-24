@@ -78,6 +78,34 @@ test('status names the connected extension, and the log has its hello and each r
   expect(log).toContain('echo answered')
 })
 
+// One request's error once ended the process, so every other caller heard that Chrome is not running the extension.
+test("an error thrown in the app's own refuse or describe reaches that caller alone, and the host serves on", async () => {
+  const throwing = await startHostAsChrome({
+    command: [process.execPath, join(import.meta.dir, 'hosts/throwing-host.ts')],
+    env: { KIT_HOST_DIR: dir },
+    logPath: join(dir, 'throwing.log'),
+    state: { version: '9.9.9', commit: null },
+    answer: (message) => ({ echoed: message.text }),
+  })
+  const at = join(dir, 'throwing.sock')
+  try {
+    // Not checked, so not passed on.
+    expect(await ask(at, { type: 'refuse-throws' })).toEqual({ error: 'The host could not handle this request: no rule for private words' })
+    expect(throwing.seen.some((message) => message.type === 'refuse-throws')).toBe(false)
+    // The extension has already acted by the time its line is written, so its answer still goes back.
+    expect(await ask(at, { type: 'describe-throws', text: 'done' })).toEqual({ echoed: 'done' })
+    expect(await ask(at, { type: 'echo', text: 'still here' })).toEqual({ echoed: 'still here' })
+    const log = readFileSync(join(dir, 'throwing.log'), 'utf8')
+    expect(log).toContain('refuse-throws error: the host threw TypeError')
+    expect(log).toContain('describe-throws answered; describe threw TypeError')
+    expect(log).toContain('echo described')
+    // What an error says can hold the request's own words, which stay out of the log.
+    expect(log).not.toContain('private words')
+  } finally {
+    await throwing.stop()
+  }
+})
+
 test('with no host listening, a caller hears that Chrome is not connected, in the words it chose', async () => {
   const missing = join(dir, 'nowhere.sock')
   await expect(ask(missing, { type: 'echo' })).rejects.toBeInstanceOf(NotConnected)

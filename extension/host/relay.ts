@@ -2,6 +2,9 @@ import { ANSWER_TIMEOUT_MS, STATUS_TIMEOUT_MS, type HostStatus, type WorkerState
 
 type Pending = { resolve: (reply: Record<string, unknown>) => void; timer: ReturnType<typeof setTimeout> }
 
+/** An error's kind, for the log: what it says can hold the request's own words, which the log leaves out. */
+export const nameOf = (error: unknown): string => (error instanceof Error ? error.name : typeof error)
+
 /** A caller's request without its id: its type and whatever the extension needs. */
 export type Request = { type: string } & Record<string, unknown>
 
@@ -52,8 +55,17 @@ export class Relay {
   async request(request: Request): Promise<Record<string, unknown>> {
     const reason = this.refuse(request)
     const outcome = reason !== null ? { refused: reason } : await this.ask(request, this.timeoutMs)
-    this.log(`${new Date().toISOString()} ${this.describe(request, outcome)}`)
+    this.log(`${new Date().toISOString()} ${this.lineFor(request, outcome)}`)
     return outcome
+  }
+
+  /** The app's line for a request, or a plain one when `describe` throws: the extension has acted, so its answer still goes back. */
+  private lineFor(request: Request, outcome: Record<string, unknown>): string {
+    try {
+      return this.describe(request, outcome)
+    } catch (error) {
+      return `${request.type} ${'error' in outcome ? 'error' : 'refused' in outcome ? 'refused' : 'answered'}; describe threw ${nameOf(error)}`
+    }
   }
 
   /** Sends one message to the extension and waits for its reply with the same id. */
