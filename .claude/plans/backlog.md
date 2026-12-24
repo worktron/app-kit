@@ -1591,3 +1591,14 @@ An hour later the watcher built 434 (f8a038c, a backlog edit later) and uploaded
 - **Reproduce:** not known. Logs: `~/.local/state/app-kit/testflight/getter/build-433.log` and `build-434.log`.
 
 Done when: a TestFlight build that fails at signing prints, in its own log, the signing settings the target held and whether the named profile was in Xcode's folder at that moment, so the next one names its cause; and once the cause is known, it is fixed with a test.
+
+## undo-renamed-kind · Fault: an undo record whose kind the app renamed is never finished, and nothing says so
+Written by: app-kit/failures-say-so
+
+An app names each sort of undoable act a kind. The server's clock finishes acts whose time is up, and asks only for the kinds the running build knows (`web/undo/server.ts`, `finishEnded`, `inArray(undoActs.kind, known)`). An app that renames or drops a kind and deploys while acts of the old one are open leaves those records in the table for good: their last step (the real deletion, say) never runs, and no line in the server's log names them.
+
+- **Seen:** by reading the code in the quality audit of 2026-12-24, and again on v0.106.0. Not seen in an app: no count of how often.
+- **Ruled out:** an act undone in time is removed whatever its kind, by the delete at the end of the same function.
+- **Reproduce:** record an act of a kind, make a second `undo` over the same database without that kind, move the act's end into the past and run `finishEnded`: it answers 0, the row stays, and nothing is printed.
+
+Done when: records past their time of a kind the build does not know are named in the server's log with the kind and how many, once per start rather than at every run, the README says what an app does when it renames a kind, and a test in the undo server's tests fails without it.
