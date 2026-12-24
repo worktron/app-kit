@@ -1574,3 +1574,20 @@ Written by: collider/walk-fourth
 Shape: a step in web/drive.ts beside `fill`, such as { "choose": { "role": "combobox", "name": "Column" }, "value": "Orders" }, on Playwright's selectOption by the choice's label; and, for a persona who should see the choices before picking, the open list in the screen `read` prints and draws. The worker plans whether both are needed.
 
 Done when: a steps file picks a choice from a native drop-down by its label, in web/e2e/drive.e2e.ts, a choice that isn't there fails the step naming the ones that are, the README's step list names it, and collider's stand-in for drop-downs can be deleted.
+
+## testflight-profile-not-seen · Fault: a TestFlight build failed at signing though its profile was installed and valid
+Written by: getter/app-kit-v0-105-0
+
+The watcher's upload of Getter's build 433 (getter db04bb7, 2026-12-24 1:17 PM) stopped two minutes in, at Xcode's GatherProvisioningInputs step:
+
+> error: "getter_iOS" requires a provisioning profile with the Associated Domains feature. Select a provisioning profile in the Signing & Capabilities editor.
+
+An hour later the watcher built 434 (f8a038c, a backlog edit later) and uploaded it, signed with the same profile. So nothing had to be fixed by hand, and the new version reached TestFlight about 75 minutes late.
+
+- **How often:** once. It is the only log with this error among the `build-*.log` files under `~/.local/state/app-kit/testflight/` on this Mac on 2026-12-24. The watcher ran the kit's v0.100.0.
+- **Ruled out:** the profile. `2d3bd68c-84f7-449a-9fc4-a6ef6f1d399a` ("app-kit com.worktron.getter 2026-11-04T20:10:15") was in Xcode's profile folder, written at the start of that build, valid until 2027-11-03, with `com.apple.developer.associated-domains`. It signed builds 426 and 434.
+- **Ruled out:** app-kit v0.105.0 in the app. `tauri/testflight` is the same in v0.104.0 and v0.105.0, and Timescale's build 357, with the same feature, uploaded on 2026-12-23.
+- **Cause unknown.** The message is the one Xcode gives when the target names no profile, but the failed log does not show the target's signing settings, and the upload puts the project file back afterwards. The Mac's load average was 73 a minute after the failure; nothing ties that to the error.
+- **Reproduce:** not known. Logs: `~/.local/state/app-kit/testflight/getter/build-433.log` and `build-434.log`.
+
+Done when: a TestFlight build that fails at signing prints, in its own log, the signing settings the target held and whether the named profile was in Xcode's folder at that moment, so the next one names its cause; and once the cause is known, it is fixed with a test.
