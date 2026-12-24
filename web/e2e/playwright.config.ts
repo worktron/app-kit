@@ -5,7 +5,7 @@ import { testsFolder, useOwnFolder } from '../../testing/temporary-folder.ts';
 // The run keeps its temporary files, its tests' copies of WebKit and its browsers' profiles, in a folder of its own beside
 // the unit tests', /tmp/app-kit-tests/<this process's pid>, never in the system temporary folder: a run killed partway
 // reaches none of its cleanups, and the next run of either kind removes the folder and has macOS forget the copies
-// (test/browser-test-killed.test.ts). Only Playwright's main process takes it, before it starts any worker or the
+// (web/e2e/browser-run-killed.e2e.ts). Only Playwright's main process takes it, before it starts any worker or the
 // server; they inherit its TMPDIR, and each worker loads this file again with TEST_WORKER_INDEX already set.
 if (!process.env.TEST_WORKER_INDEX) useOwnFolder(testsFolder(join(import.meta.dirname, '../..')));
 

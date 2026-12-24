@@ -1,4 +1,4 @@
-// A browser test as the Dock and offline audio tests are, killed partway by test/browser-test-killed.test.ts: it makes
+// A browser test as the Dock and offline audio tests are, killed partway by web/e2e/browser-run-killed.e2e.ts: it makes
 // its scratch folder in the temporary folder with an app in it, says where on a line of its own, and waits.
 import { test } from '@playwright/test';
 import { mkdirSync, mkdtempSync } from 'node:fs';

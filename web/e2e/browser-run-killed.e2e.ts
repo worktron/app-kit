@@ -2,24 +2,28 @@
 // Dock and offline audio tests' copies of WebKit stayed in the system temporary folder for good, registered with macOS
 // (2026-11-23). The run keeps its temporary files in a folder of its own beside the unit tests', which the next run
 // removes, forgetting any app in it. Here the kit's browser test configuration runs one test that makes a scratch
-// folder with an app in it, the run is killed, and the next run is started.
-import { afterAll, expect, test } from 'bun:test';
+// folder with an app in it, the run is killed, and the next run is started. A browser test itself, though it opens no
+// page: where browser runs take turns on a busy Mac, one started by a unit test waits for its turn inside that test's
+// time limit (it stopped a landing, 2026-12-23), and one started by a browser run goes in on that run's turn.
+import { expect, test } from '@playwright/test';
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { testsFolder } from '../testing/temporary-folder';
+import { testsFolder } from '../../testing/temporary-folder.ts';
 
-const root = join(import.meta.dir, '..');
+const root = join(import.meta.dirname, '../..');
 const playwright = join(root, 'node_modules/.bin/playwright');
-const fixture = join(import.meta.dir, 'fixtures/killed-browser-run');
+const fixture = join(root, 'test/fixtures/killed-browser-run');
 const runs = testsFolder(root);
 // What the run is given as its system temporary folder.
 const given = mkdtempSync(join(tmpdir(), 'killed-run-given-'));
-const env = { ...process.env, TMPDIR: given, E2E_PORT: '1' };
+// Started as a run of its own, not as one of this run's workers, which take no folder.
+const { TEST_WORKER_INDEX: _worker, TEST_PARALLEL_INDEX: _parallel, ...outside } = process.env;
+const env = { ...outside, TMPDIR: given, E2E_PORT: '1' };
 let runner: ChildProcess | undefined;
 const left: string[] = [];
-afterAll(() => {
+test.afterAll(() => {
   // A test stopped before it killed the run.
   if (runner?.pid && runner.exitCode === null && runner.signalCode === null) process.kill(-runner.pid, 'SIGKILL');
   for (const folder of [given, ...left]) rmSync(folder, { recursive: true, force: true });
@@ -40,7 +44,6 @@ function scratchFolder(run: ChildProcess): Promise<string> {
   });
 }
 
-// Two Playwright starts, each compiling its configuration, which takes some seconds on a busy Mac.
 test('a browser run killed partway leaves nothing in the system temporary folder, and the next run removes what it left', async () => {
   // In its own process group, as a run started from a terminal is, so the kill takes its workers too.
   const run = spawn(playwright, ['test', '--config', 'playwright.config.ts'], { cwd: fixture, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -64,4 +67,4 @@ test('a browser run killed partway leaves nothing in the system temporary folder
   if (next.pid) left.push(join(runs, String(next.pid)));
   expect(next.status, next.stderr).toBe(0);
   expect(existsSync(runFolder)).toBe(false);
-}, 60_000);
+});
