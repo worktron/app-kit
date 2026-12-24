@@ -6,7 +6,8 @@
 import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
 import { act, cleanup, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { NewBuildLine, UPDATE_LINE_HEIGHT } from '../web/lines';
-import { SignInGate, type UpdateLineSetting } from '../web/sign-in/SignInGate';
+import { SIGN_OUT_FAILED, SignInGate, useSignOut, type UpdateLineSetting } from '../web/sign-in/SignInGate';
+import { standInSignIn } from '../authentication/stand-in';
 import { nameApp } from '../web/title';
 import { forgetNewBuild, holdNewBuild, lookForNewBuild } from '../web/new-build';
 import {
@@ -293,6 +294,47 @@ test("with no scheme given the gate, an update that restarts the app is said wit
     expect(String((errors.mock.calls as unknown[][])[0]?.[0])).toContain("updateLine has no scheme");
   } finally {
     console.error = realError;
+  }
+});
+
+test("a sign-out that did not work takes the update line's place, one line at a time, and the update line is back after it", async () => {
+  nameApp('Atlas');
+  inTheApp();
+  page[UPDATE_FLAG] = 'available';
+  document.body.style.paddingBottom = '12px';
+  function App() {
+    const signOut = useSignOut();
+    return <button onClick={() => signOut?.()}>Sign out</button>;
+  }
+  // The first sign-out fails, and the one after it works; both let go of the person.
+  let tries = 0;
+  const standIn = standInSignIn({ person: { id: 'p1', email: 'ana@example.com' } });
+  const useSession = () => ({
+    ...standIn.useSession(),
+    signOut: async () => {
+      standIn.endSession();
+      if (tries++ === 0) throw new Error('refused');
+    },
+  });
+  try {
+    render(
+      <SignInGate provider={{ ...standIn, useSession }} placeholder={<p>Atlas</p>} signedOut={<h1>Sign in</h1>} updateLine={{ scheme: 'com.example.app' }}>
+        <App />
+      </SignInGate>,
+    );
+    expect(screen.getByRole('status').textContent).toContain('Atlas has an update.');
+    await act(async () => screen.getByRole('button', { name: 'Sign out' }).click());
+    // getByRole fails on two.
+    expect(screen.getByRole('status').textContent).toContain(SIGN_OUT_FAILED);
+    expect(document.documentElement.style.getPropertyValue(UPDATE_LINE_HEIGHT)).toMatch(/px$/);
+    expect(document.body.style.paddingBottom).toBe(`calc(12px + var(${UPDATE_LINE_HEIGHT}))`);
+    await act(async () => screen.getByRole('button', { name: 'Try again' }).click());
+    expect(screen.getByRole('heading').textContent).toBe('Sign in');
+    expect(screen.getByRole('status').textContent).toContain('Atlas has an update.');
+    expect(document.body.style.paddingBottom).toBe(`calc(12px + var(${UPDATE_LINE_HEIGHT}))`);
+  } finally {
+    cleanup();
+    document.body.style.paddingBottom = '';
   }
 });
 

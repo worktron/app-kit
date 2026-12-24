@@ -48,8 +48,11 @@ const held = new URLSearchParams(window.location.search).has('held');
 if (new URLSearchParams(window.location.search).has('renews')) sessionStorage.setItem('fixture.renews', '1');
 const renewsAfterSignIn = sessionStorage.getItem('fixture.renews') === '1';
 
+// Opened with ?sign-out-fails, the provider refuses every sign-out until the page loads without it.
+const signOutFails = new URLSearchParams(window.location.search).has('sign-out-fails') ? 'refused' : undefined;
+
 // Who is signed in lasts across page loads in this tab, as a provider's cookie would.
-const provider = standInSignIn({ store: sessionStorage, accounts: signUp ? ['ana@example.com'] : undefined, loaded: !held, renewsAfterSignIn });
+const provider = standInSignIn({ store: sessionStorage, accounts: signUp ? ['ana@example.com'] : undefined, loaded: !held, renewsAfterSignIn, signOutFails });
 
 /** In the Mac app's window, as the fake shell's `macApp` makes it: Google refuses the window, so the browser signs it in. */
 const inMacWindow = () => isTauriApp() && !isIphoneApp();

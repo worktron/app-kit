@@ -71,7 +71,10 @@ export interface ProviderSession {
    * that trip when the sign-in asked for it, and says whether the page is leaving. A provider with no such trip says false.
    */
   renewAfterSignIn(): boolean;
-  /** Ends the session and stays on this page: no page load. */
+  /**
+   * Ends the session and stays on this page: no page load. Rejects when the person may still be signed in, whatever the
+   * provider did with its own copy of the session, and works when called again after that.
+   */
   signOut(): Promise<void>;
 }
 

@@ -1,8 +1,7 @@
 import { Button } from '@mui/material';
-import type { Theme } from '@mui/material/styles';
 import { useEffect } from 'react';
 import { isAppWindow } from '../../web/installed-app';
-import { newBuildMessage, PinnedLine, usePlacedLineDraws } from '../../web/lines';
+import { band, newBuildMessage, PinnedLine, usePlacedLineDraws } from '../../web/lines';
 import { newBuildHeld, unsavedInput, useNewBuild } from '../../web/new-build';
 import { appUpdated, dismissAppUpdated, restartLink, updateAsks, updateLink, useAppUpdate, useAppUpdated, useNewerBuildInstalled } from './index';
 import { MAY_RESTART, type MAY_RESTART_ANSWERS } from './names';
@@ -88,26 +87,6 @@ export function restartsTheApp(update: Update): boolean {
 }
 
 /**
- * The line for an update that restarts the app: the quiet line's shape on a band across the window, a faint tint of the
- * theme's primary color with a hairline of it along its top edge, and its words at full strength. The tint lies over the
- * page's own background, so rows scrolling under the pinned band never show through it. The color is read through the
- * theme's CSS variables when it has them, as the kit's own looks do, so the band follows the light or dark scheme the
- * filled button follows.
- */
-const band = (theme: Theme) => {
-  const colors = (theme.vars ?? theme).palette;
-  const tint = theme.alpha(colors.primary.main, 0.16);
-  return {
-    color: 'text.primary',
-    pt: 0.75,
-    paddingBottom: 'calc(6px + env(safe-area-inset-bottom, 0px))',
-    bgcolor: colors.background.default,
-    backgroundImage: `linear-gradient(${tint}, ${tint})`,
-    borderTop: `1px solid ${theme.alpha(colors.primary.main, 0.45)}`,
-  };
-};
-
-/**
  * Takes `update`: a deploy opens `updateLink(scheme)` in a window whose Update asks the releases first (`updateAsks`),
  * which installs a release they name and otherwise reloads the page, and elsewhere reloads the page; a release found or
  * failed opens `updateLink(scheme)`, which installs it and restarts the app into it; a newer build installed opens
@@ -147,14 +126,15 @@ export function UpdateLine({ appName, scheme, reloadsItself = true }: { appName:
  * The update line as drawn, by the gate or by a placed `UpdateLine`. With no `scheme`, as an app with no Mac window
  * passes to the gate, an update that restarts the app has no way to be taken from the page, so the line says so in its
  * words alone and the console names the setting to fix; a deploy still offers Update, which only reloads the page.
+ * `hidden` draws nothing and goes on looking for updates, while the gate's own line stands in the same place.
  */
-export function DrawnUpdateLine({ appName, scheme, reloadsItself }: { appName: string; scheme: string | null; reloadsItself: boolean }) {
+export function DrawnUpdateLine({ appName, scheme, reloadsItself, hidden = false }: { appName: string; scheme: string | null; reloadsItself: boolean; hidden?: boolean }) {
   const update = useUpdate({ reloadsItself });
   const stranded = update !== null && update !== 'deploy' && update !== 'updated' && scheme === null;
   useEffect(() => {
     if (stranded) console.error(`[app-kit] the Mac window offers an update (${update}), but the sign-in gate's updateLine has no scheme, so the update line has no Update button. Give updateLine the app's link scheme.`);
   }, [stranded, update]);
-  if (!update) return null;
+  if (!update || hidden) return null;
   const { message, action } = updateMessage(appName, update, isAppWindow());
   const strong = restartsTheApp(update);
   return (

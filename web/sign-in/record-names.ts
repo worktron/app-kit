@@ -40,6 +40,8 @@ export const STEPS = {
   'back-unfinished': 'came back from Google or Microsoft without signing in',
   'signed-in': 'signed in',
   'signed-out': 'signed out',
+  'not-loaded': 'says sign-in could not load',
+  'sign-out-failed': 'says signing out did not work',
   renewing: "leaves to renew the sign-in provider's cookie",
   // The desktop app's window.
   'asked-browser': 'opened the browser to sign in',

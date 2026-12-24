@@ -1,6 +1,6 @@
 import { Box, Button } from '@mui/material';
 import type { SxProps, Theme } from '@mui/material/styles';
-import { createContext, useContext, useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react';
+import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { useServerReachable } from './connection';
 import { isAppWindow } from './installed-app';
@@ -82,6 +82,59 @@ export function PinnedLine({ sx, children }: { sx?: SxProps<Theme>; children: Re
       {children}
     </Box>,
     document.body,
+  );
+}
+
+/**
+ * The look of a line for a step waiting on the person, as an update that restarts the app or a sign-out that did not
+ * work: the quiet line's shape on a band across the window, a faint tint of the theme's primary color with a hairline of
+ * it along its top edge, and its words at full strength. The tint lies over the page's own background, so rows scrolling
+ * under the pinned band never show through it. The color is read through the theme's CSS variables when it has them, as
+ * the kit's own looks do, so the band follows the light or dark scheme the filled button follows.
+ */
+export const band = (theme: Theme) => {
+  const colors = (theme.vars ?? theme).palette;
+  const tint = theme.alpha(colors.primary.main, 0.16);
+  return {
+    color: 'text.primary',
+    pt: 0.75,
+    paddingBottom: 'calc(6px + env(safe-area-inset-bottom, 0px))',
+    bgcolor: colors.background.default,
+    backgroundImage: `linear-gradient(${tint}, ${tint})`,
+    borderTop: `1px solid ${theme.alpha(colors.primary.main, 0.45)}`,
+  };
+};
+
+/** What the sign-in gate says when it cannot go on, and what the person can do. The last action is the filled one. */
+export interface SignInProblem {
+  message: string;
+  /** `run` settles once it is known whether it helped; until then no button takes another press. */
+  actions: { label: string; run: () => Promise<void> }[];
+}
+
+/** The sign-in gate's line for a `SignInProblem`, in the update line's place, over the placeholder. */
+export function SignInProblemLine({ message, actions }: SignInProblem) {
+  const [running, setRunning] = useState(false);
+  return (
+    <PinnedLine sx={band}>
+      {message}
+      {actions.map(({ label, run }, index) => (
+        <Button
+          key={label}
+          size="small"
+          variant={index === actions.length - 1 ? 'contained' : 'text'}
+          disableElevation
+          disabled={running}
+          sx={{ flexShrink: 0, '@media (pointer: coarse)': { minHeight: 44 } }}
+          onClick={() => {
+            setRunning(true);
+            void run().finally(() => setRunning(false));
+          }}
+        >
+          {label}
+        </Button>
+      ))}
+    </PinnedLine>
   );
 }
 

@@ -107,6 +107,60 @@ test("Google costs only the provider's own trip, and lands on the asked address"
   await expect(page.getByRole('button', { name: /Continue as/ })).toHaveCount(0);
 });
 
+// The gate's line at both widths: whole, inside the window, with buttons a finger can press, and the name under it unmoved.
+for (const { size, viewport, hasTouch } of [
+  { size: 'phone', viewport: { width: 390, height: 844 }, hasTouch: true },
+  { size: 'desktop', viewport: { width: 1280, height: 800 }, hasTouch: false },
+]) {
+  test.describe(`at ${size} size`, () => {
+    test.use({ viewport, hasTouch, isMobile: hasTouch });
+
+    /** The line, whole and inside the window, over a page that does not spill sideways. */
+    async function expectWhole(page: Page, says: string) {
+      const line = page.getByRole('status');
+      await expect(line).toContainText(says);
+      const box = (await line.boundingBox())!;
+      expect(box.y + box.height).toBeCloseTo(viewport.height, 0);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(viewport.width);
+      for (const button of await line.getByRole('button').all()) {
+        const { x, y, width, height } = (await button.boundingBox())!;
+        expect(x).toBeGreaterThanOrEqual(0);
+        expect(x + width).toBeLessThanOrEqual(viewport.width);
+        expect(y).toBeGreaterThanOrEqual(box.y);
+        if (hasTouch) expect(height).toBeGreaterThanOrEqual(44);
+      }
+    }
+
+    test('a sign-in that never loads says so under the name, which stays where it was, and Try again loads the page once the server answers', async ({ page }) => {
+      await page.clock.install();
+      await serve(page);
+      await page.goto('/?held');
+      const name = page.getByRole('progressbar');
+      const before = await name.boundingBox();
+      await page.clock.fastForward(21_000);
+      await expectWhole(page, 'Sign-in could not load. Check your connection and try again.');
+      expect(await name.boundingBox()).toEqual(before);
+      await page.screenshot({ path: test.info().outputPath('not-loaded.png') });
+      const count = countLoads(page);
+      await page.getByRole('button', { name: 'Try again' }).click();
+      await expect.poll(() => count.loads).toBe(1);
+    });
+
+    test('a sign-out that fails says so, and Back to the app has the person signed in still', async ({ page }) => {
+      await serve(page);
+      await page.goto('/?sign-out-fails');
+      await signInByCode(page, 'ana@example.com');
+      await expect(page.getByRole('link', { name: 'Dentist on Tuesday' })).toBeVisible();
+      await signOut(page);
+      await expectWhole(page, 'Signing out did not work. You may still be signed in.');
+      await expect(heading(page)).toHaveCount(0);
+      await page.screenshot({ path: test.info().outputPath('sign-out-failed.png') });
+      await page.getByRole('button', { name: 'Back to the app' }).click();
+      await expect(page.getByRole('link', { name: 'Dentist on Tuesday' })).toBeVisible();
+    });
+  });
+}
+
 test('a session the server refuses brings sign-in up over the current address, and signing in again returns there', async ({ page }) => {
   await page.clock.install();
   const server = await serve(page);

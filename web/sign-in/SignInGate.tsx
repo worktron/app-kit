@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { DrawnUpdateLine } from '../../tauri/window/lines';
-import { GateUpdateLine } from '../lines';
+import { asksServer } from '../connection';
+import { GateUpdateLine, SignInProblemLine, type SignInProblem } from '../lines';
 import { namedApp } from '../title';
 import { announceSignedOut, setCurrentSession } from './current';
 import type { IphoneSignIn } from './iphone-sign-in';
@@ -30,10 +31,14 @@ export const GOOGLE_CALLBACK_PATH = '/sso-callback';
 export const GOOGLE_UNFINISHED = 'Signing in with Google did not finish. Try again, or use an emailed code.';
 export const MICROSOFT_UNFINISHED = 'Signing in with Microsoft did not finish. Try again, or use an emailed code.';
 export const SESSION_ENDED = 'Your session ended. Sign in again to carry on where you were.';
-/** What a sign-in pressed in an open app says when the provider has not loaded within `PROVIDER_LOAD_WAIT_MS`. */
+/** What the gate says when the provider has not loaded within `PROVIDER_LOAD_WAIT_MS`: over the placeholder, or to a sign-in pressed in an open app. */
 export const SIGN_IN_NOT_LOADED = 'Sign-in could not load. Check your connection and try again.';
-/** How long a sign-in pressed in an open app before the provider has loaded waits for it. */
+/** What the gate says over the placeholder when a sign-out failed, or had no answer within `PROVIDER_LOAD_WAIT_MS`. */
+export const SIGN_OUT_FAILED = 'Signing out did not work. You may still be signed in.';
+/** How long the gate waits for the provider, to load or to sign someone out, before it says so. */
 export const PROVIDER_LOAD_WAIT_MS = 20_000;
+/** How long the server has to answer before a page load the person pressed for. */
+const SERVER_ANSWER_WAIT_MS = 10_000;
 
 /**
  * The attribute the gate puts on `<html>` saying what it shows: `placeholder`, `sign-in` (the app's sign-in screen),
@@ -169,12 +174,12 @@ export interface SignInGateProps {
 export type UpdateLineSetting = { scheme: string | null; reloadsItself?: boolean } | 'own';
 
 /** The update line the gate draws, with the app's name from `nameApp`, or the page's title when it was never called. */
-function GateLine({ scheme, reloadsItself = true }: { scheme: string | null; reloadsItself?: boolean }) {
+function GateLine({ scheme, reloadsItself = true, hidden }: { scheme: string | null; reloadsItself?: boolean; hidden: boolean }) {
   const named = namedApp();
   useEffect(() => {
     if (!named) console.error('[app-kit] the update line names the app with nameApp, which was never called; it uses the page title instead.');
   }, [named]);
-  return <DrawnUpdateLine appName={named || document.title} scheme={scheme} reloadsItself={reloadsItself} />;
+  return <DrawnUpdateLine appName={named || document.title} scheme={scheme} reloadsItself={reloadsItself} hidden={hidden} />;
 }
 
 /**
@@ -184,20 +189,40 @@ function GateLine({ scheme, reloadsItself = true }: { scheme: string | null; rel
  */
 export function SignInGate({ provider, updateLine, ...props }: SignInGateProps) {
   const Root = provider?.Root;
+  // Drawn here rather than in the gate, so it and the update line, which stand in one place, change over in one draw.
+  const [problem, setProblem] = useState<SignInProblem | null>(null);
   return (
     <>
       <GateUpdateLine.Provider value={updateLine === 'own' ? 'own' : 'kit'}>
         {provider && Root ? (
           <Root>
-            <Gate provider={provider} updateLine={updateLine} {...props} />
+            <Gate provider={provider} updateLine={updateLine} onProblem={setProblem} {...props} />
           </Root>
         ) : (
           props.children
         )}
       </GateUpdateLine.Provider>
-      {updateLine !== 'own' && <GateLine {...updateLine} />}
+      {updateLine !== 'own' && <GateLine {...updateLine} hidden={problem !== null} />}
+      {problem && <SignInProblemLine {...problem} />}
     </>
   );
+}
+
+/** Loads the page again once the server answers; with no answer the page stays, with what it says. */
+async function loadAgain(): Promise<void> {
+  const answered = await asksServer({ signal: AbortSignal.timeout(SERVER_ANSWER_WAIT_MS) });
+  if (answered) window.location.reload();
+  else console.warn('[app-kit sign-in] the server did not answer, so the page is not loaded again');
+}
+
+/** A sign-out under way, kept until the provider says it is done, through every Try again. */
+interface SignOutAsked {
+  forget: boolean;
+  /** What the gate forgot as it asked, put back when the sign-out fails. */
+  account: string | null;
+  accountWith: SignInWith;
+  tries: number;
+  ended: boolean;
 }
 
 /** The provider by the name people know it by, for the console. */
@@ -218,12 +243,16 @@ function Gate({
   open = false,
   callbackPath = GOOGLE_CALLBACK_PATH,
   iphoneSignIn,
+  onProblem,
   children,
-}: SignInGateProps & { provider: SignInProvider }) {
+}: SignInGateProps & { provider: SignInProvider; onProblem: (problem: SignInProblem | null) => void }) {
   const session = provider.useSession();
   const { loaded, person } = session;
   const { GoogleReturn } = provider;
-  const [signingOut, setSigningOut] = useState(false);
+  // A sign-out the provider has not said is done: its answer decides, never who the session says is signed in, since
+  // Clerk drops the person before it asks its server and leaves them dropped when that fails.
+  const [signingOut, setSigningOut] = useState<'waiting' | 'failed' | null>(null);
+  const [notLoaded, setNotLoaded] = useState(false);
   // Whether this is the page Apple's sheet or a desktop app's browser opened to sign the app in, asked as it loads.
   const [signsAppIn] = useState(() => (iphoneSignIn?.asked() ?? null) !== null);
   // Whether this page has shown the sign-in screen, and so holds the placeholder up until the app is drawn rather than
@@ -283,15 +312,53 @@ function Gate({
   }, []);
 
   // The person's own Sign out forgets the account; a session the server ended keeps it, so signing back in is one tap.
-  // Forgotten before the provider answers, since the sign-in screen reads it as it draws.
-  const endSession = useCallback((forget: boolean) => {
-    if (forget) forgetAccount();
-    rememberSignedIn(false);
+  // Forgotten before the provider answers, so a page closed meanwhile names nobody, and put back if the sign-out fails.
+  const signOutAsked = useRef<SignOutAsked | null>(null);
+  const trySignOut = useCallback(async () => {
+    const asked = signOutAsked.current;
+    if (!asked || asked.ended) return;
+    const attempt = ++asked.tries;
+    const forgetPerson = () => {
+      if (asked.forget) forgetAccount();
+      rememberSignedIn(false);
+    };
+    forgetPerson();
     // Signing out starts a record, so the log has the sign-out and the screens after it.
     ensureSignInRecord();
-    setSigningOut(true);
-    latest.current.signOut().catch(() => setSigningOut(false));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const noAnswer = new Promise<string>((resolve) => {
+      timer = setTimeout(() => resolve(`no answer in ${PROVIDER_LOAD_WAIT_MS / 1000} s`), PROVIDER_LOAD_WAIT_MS);
+    });
+    // However late it comes, a sign-out that worked shows the sign-in screen.
+    const answer = latest.current.signOut().then(
+      () => {
+        if (!asked.ended) {
+          asked.ended = true;
+          forgetPerson();
+          setSigningOut(null);
+        }
+        return null;
+      },
+      (error: unknown) => `${error instanceof Error ? error.message : String(error)}`,
+    );
+    const failure = await Promise.race([answer, noAnswer]);
+    clearTimeout(timer);
+    if (failure === null || asked.ended || attempt !== asked.tries) return;
+    console.warn(`[app-kit sign-in] signing out did not work: ${failure}`);
+    if (asked.account !== null) {
+      rememberAccount(asked.account);
+      rememberAccountWith(asked.accountWith);
+    }
+    rememberSignedIn(true);
+    recordSignInStep('sign-out-failed');
+    setSigningOut('failed');
   }, []);
+  const endSession = useCallback((forget: boolean) => {
+    if (signOutAsked.current && !signOutAsked.current.ended) return;
+    signOutAsked.current = { forget, account: lastAccount(), accountWith: lastAccountWith(), tries: 0, ended: false };
+    setSigningOut('waiting');
+    void trySignOut();
+  }, [trySignOut]);
   const signOut = useCallback(() => endSession(true), [endSession]);
 
   // In a layout effect, which runs before any passive one: an app's first requests come from its own effects, and
@@ -301,8 +368,9 @@ function Gate({
       token: (options) => (tokenWaits() ? latest.current.token(options) : Promise.resolve(null)),
       tokenNow: () => (tokenWaits() ? latest.current.tokenNow() : null),
       refused: () => {
-        // Already signed out, as when a second request in flight is refused after the first: the sign-in screen is up.
-        if (!latest.current.person) return;
+        // Already signed out, as when a second request in flight is refused after the first: the sign-in screen is up. Or
+        // signing out, which shows how it went.
+        if (!latest.current.person || (signOutAsked.current && !signOutAsked.current.ended)) return;
         setNotice(SESSION_ENDED);
         if (openNow.current) setSignInAsked(true);
         endSession(false);
@@ -317,7 +385,7 @@ function Gate({
   const personId = person?.id ?? null;
   const email = person?.email ?? null;
   useEffect(() => {
-    if (!loaded) return;
+    if (!loaded || signingOut) return;
     rememberSignedIn(personId !== null);
     if (personId !== null) {
       if (wasSignedOut.current) signedInAt.current = Date.now();
@@ -339,12 +407,11 @@ function Gate({
       // holds the placeholder up again until the app has drawn. What the page kept for the person goes.
       announceSignedOut();
       setCameThroughSignIn(true);
-      setSigningOut(false);
       // An open gate's signed-out app is another app, drawn by itself; it may have drawn already, before the provider loaded.
       if (!openNow.current) setDrawnFor(null);
     }
     wasSignedOut.current = personId === null;
-  }, [loaded, personId, email]);
+  }, [loaded, personId, email, signingOut]);
 
   // Read again on each sign-in screen, since a sign-in on this page may have changed it.
   const remembered = personId === null ? lastAccount() : null;
@@ -464,6 +531,8 @@ function Gate({
   // The wordmark alone: where the signed-out page draws it, or, `returning`, the picture for a browser signed in last
   // time, which the sign-in record names apart.
   let shownReturning = false;
+  // Whether that wordmark stands only because the provider has not loaded.
+  let waitsToLoad = false;
   const wordmark = (returning: boolean): [GateShows, ReactNode] => {
     shownReturning = returning;
     return ['placeholder', returning ? whileReturning : placeholder];
@@ -501,6 +570,7 @@ function Gate({
       // An open gate draws the app at once for a browser that was not signed in last time, but not on a page where the
       // gate itself has a step to run once the provider is in: the return from Google, and the page Apple's sheet opens.
       if (open && lastSignedIn() !== true && !returningFromGoogle && !iphoneSignIn?.asked()) return openApp();
+      waitsToLoad = true;
       return wordmark(!cameThroughSignIn);
     }
 
@@ -552,6 +622,33 @@ function Gate({
     ];
   })();
 
+  // A provider that never loads says so, over the same wordmark; one that loads after all takes the line away.
+  useEffect(() => {
+    if (!waitsToLoad) return;
+    const timer = setTimeout(() => {
+      console.warn(`[app-kit sign-in] the provider had not loaded ${PROVIDER_LOAD_WAIT_MS / 1000} s after the page asked for it: told the person to try again`);
+      ensureSignInRecord();
+      recordSignInStep('not-loaded');
+      setNotLoaded(true);
+    }, PROVIDER_LOAD_WAIT_MS);
+    return () => {
+      clearTimeout(timer);
+      setNotLoaded(false);
+    };
+  }, [waitsToLoad]);
+  const signOutFailed = signingOut === 'failed';
+  const loadFailed = notLoaded && waitsToLoad;
+  useLayoutEffect(() => {
+    if (signOutFailed) {
+      // The provider has already let go of the person on this page, so the app comes back only with a page load.
+      onProblem({ message: SIGN_OUT_FAILED, actions: [{ label: 'Back to the app', run: loadAgain }, { label: 'Try again', run: trySignOut }] });
+    } else if (loadFailed) {
+      // Loaded again because a provider's script is asked for once a page.
+      onProblem({ message: SIGN_IN_NOT_LOADED, actions: [{ label: 'Try again', run: loadAgain }] });
+    } else return;
+    return () => onProblem(null);
+  }, [signOutFailed, loadFailed, onProblem, trySignOut]);
+
   // What the gate shows, for tests that hold the steps between a tap and the app to the wordmark.
   useLayoutEffect(() => {
     document.documentElement.setAttribute(GATE_SHOWS_ATTRIBUTE, shows);
@@ -562,7 +659,7 @@ function Gate({
   // Signing in or out, recorded before the screen it brings, and before the app's screen ends the record.
   const recordedSignedIn = useRef<boolean | null>(null);
   useLayoutEffect(() => {
-    if (!loaded) return;
+    if (!loaded || signingOut) return;
     const signedIn = personId !== null;
     if (recordedSignedIn.current !== null && recordedSignedIn.current !== signedIn) {
       // A session that ended without Sign out, as the server ending it, starts a record too.
@@ -570,7 +667,7 @@ function Gate({
       recordSignInStep(signedIn ? 'signed-in' : 'signed-out');
     }
     recordedSignedIn.current = signedIn;
-  }, [loaded, personId]);
+  }, [loaded, personId, signingOut]);
   const returningPicture = shows === 'placeholder' && shownReturning;
   useLayoutEffect(() => {
     recordSignInStep(returningPicture ? 'placeholder-returning' : shows);

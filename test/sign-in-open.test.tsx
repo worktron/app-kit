@@ -9,6 +9,7 @@ import {
   PROVIDER_LOAD_WAIT_MS,
   SESSION_ENDED,
   SIGN_IN_NOT_LOADED,
+  SIGN_OUT_FAILED,
   SignInGate,
   useAppDrawn,
   usePerson,
@@ -271,6 +272,14 @@ test('a sign-in pressed while the provider never loads says so after the wait', 
   } finally {
     globalThis.setTimeout = realSetTimeout;
   }
+});
+
+test('a sign-out that fails says so over the placeholder, and the signed-out app never shows', async () => {
+  draw(standInSignIn({ person: ana, signOutFails: 'refused' }));
+  await press('Sign out');
+  expect(screen.getByRole('status').textContent).toContain(SIGN_OUT_FAILED);
+  expect(shows()).toBe('placeholder');
+  expect(heading()).toBeNull();
 });
 
 /** iPhone sign-in as the gate takes it, with the sheet held open until the test closes it. */

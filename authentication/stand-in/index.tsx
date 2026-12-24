@@ -63,6 +63,11 @@ export interface StandInOptions {
    */
   renewsAfterSignIn?: boolean;
   leaveForRenewal?: () => void;
+  /**
+   * Every sign-out fails: `refused` by the provider, or with `no-answer` from it. As with Clerk, the page has let go of
+   * the person first, and the person is signed in again on the next page load.
+   */
+  signOutFails?: 'refused' | 'no-answer';
 }
 
 /** A sign-in provider with no network, for tests of the kit and of apps built on it. */
@@ -74,6 +79,7 @@ export function standInSignIn({
   accounts,
   renewsAfterSignIn = false,
   leaveForRenewal = () => window.location.reload(),
+  signOutFails,
 }: StandInOptions = {}): StandInSignIn {
   const stored = store?.getItem(PERSON_KEY);
   let state = { loaded, renewing: false, person: stored ? (JSON.parse(stored) as SignedInPerson) : stored === '' ? null : person };
@@ -90,6 +96,11 @@ export function standInSignIn({
   const set = (next: Partial<typeof state>) => {
     state = { ...state, ...next };
     if ('person' in next) store?.setItem(PERSON_KEY, state.person ? JSON.stringify(state.person) : '');
+    for (const listener of listeners) listener();
+  };
+  /** The page lets go of the person, whom the provider still has: not written to the store the next page load reads. */
+  const letGo = (loaded: boolean) => {
+    state = { ...state, person: null, loaded };
     for (const listener of listeners) listener();
   };
   const subscribe = (listener: () => void) => {
@@ -163,6 +174,13 @@ export function standInSignIn({
     },
     signOut: async () => {
       calls.signOut++;
+      if (signOutFails) {
+        letGo(false);
+        if (signOutFails === 'no-answer') return new Promise<void>(() => {});
+        await Promise.resolve();
+        letGo(true);
+        throw new Error('the stand-in was told to refuse the sign-out');
+      }
       set({ person: null });
     },
   };

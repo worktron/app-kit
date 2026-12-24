@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { checkEmailCode, cleanCode, googleAccountParams, messageFor, sendEmailCode, SIGN_UP_UNFINISHED, type EmailCodeSignIn, type EmailCodeSignUp } from '../authentication/clerk/email-code';
 import { clerkMove, clerkReason, finishGoogleReturn, startGoogle, startProvider, unfinishedReason, whileGoogleReturns, type GoogleStartSignIn, type RedirectClerk } from '../authentication/clerk/google';
+import { signOutOfClerk } from '../authentication/clerk/sign-out';
 import { signInWithTicket, type TicketSignIn } from '../authentication/clerk/ticket';
 import { TICKET_FAILED } from '../web/sign-in/provider';
 import recorded from './fixtures/clerk-sign-up.json';
@@ -379,5 +380,59 @@ describe('sign-up by emailed code', () => {
     for (const code of ['sign_up_mode_restricted', 'sign_up_restricted_waitlist', 'not_allowed_access']) {
       expect(messageFor(apiError(code), NEW)).toBe(`This app is not taking new accounts for ${NEW}.`);
     }
+  });
+});
+
+describe('signing out of Clerk', () => {
+  /** Clerk holding one session, whose sign-out does `then` to its list, as each case did against its development instance. */
+  function fakeClerk(then: (sessions: string[]) => void) {
+    const calls: string[] = [];
+    const sessions = ['sess_1'];
+    return {
+      calls,
+      sessions,
+      client: {
+        signedInSessions: sessions,
+        reload: async () => {
+          calls.push('reload');
+          sessions.splice(0, sessions.length, 'sess_1');
+        },
+      },
+      signOut: async () => {
+        calls.push('signOut');
+        // With an empty list Clerk answers at once and asks its server nothing.
+        if (sessions.length > 0) then(sessions);
+      },
+    };
+  }
+
+  test('a sign-out that worked resolves', async () => {
+    const clerk = fakeClerk((sessions) => sessions.splice(0));
+    await signOutOfClerk(clerk, () => true);
+    expect(clerk.calls).toEqual(['signOut']);
+  });
+
+  test('a sign-out Clerk calls done with the session still in its list is a failure', async () => {
+    await expect(signOutOfClerk(fakeClerk(() => {}), () => true)).rejects.toThrow('still holds the session');
+  });
+
+  test('with no connection Clerk is not asked, so it still knows the session for the next try', async () => {
+    const clerk = fakeClerk((sessions) => sessions.splice(0));
+    await expect(signOutOfClerk(clerk, () => false)).rejects.toThrow('no connection');
+    expect(clerk.calls).toEqual([]);
+  });
+
+  test('a connection lost in the middle is a failure, and the next try reads the sessions again before it signs out', async () => {
+    const clerk = fakeClerk((sessions) => sessions.splice(0));
+    const online = [true, false];
+    await expect(signOutOfClerk(clerk, () => online.shift()!)).rejects.toThrow('connection was lost');
+    await signOutOfClerk(clerk, () => true);
+    expect(clerk.calls).toEqual(['signOut', 'reload', 'signOut']);
+    expect(clerk.sessions).toEqual([]);
+  });
+
+  test("Clerk's own error reaches the gate", async () => {
+    const clerk = { ...fakeClerk(() => {}), signOut: async () => Promise.reject(new Error('500')) };
+    await expect(signOutOfClerk(clerk, () => true)).rejects.toThrow('500');
   });
 });

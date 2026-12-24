@@ -66,11 +66,19 @@ export function markReachable(): void {
 
 /** Looks at the server once; any answer of its own means it is back. */
 async function probe(): Promise<void> {
+  if (await asksServer()) markReachable();
+}
+
+/**
+ * Whether the server answers now, asked once. Asked before a page load the person pressed for, so a page with no
+ * connection stays up instead of giving way to the browser's own page saying so.
+ */
+export async function asksServer(init: RequestInit = {}): Promise<boolean> {
   try {
-    const res = await fetch(probePath, { cache: 'no-store' });
-    if (!isProxyFailure(res.status)) markReachable();
+    const res = await fetch(probePath, { ...init, cache: 'no-store' });
+    return !isProxyFailure(res.status);
   } catch {
-    // Still down: the next look is already set.
+    return false;
   }
 }
 

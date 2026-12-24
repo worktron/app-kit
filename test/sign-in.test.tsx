@@ -3,8 +3,22 @@ import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { useEffect, useLayoutEffect, useState } from 'react';
 import { request } from '../web/fetch';
 import { resetConnection } from '../web/connection';
-import { accountFor, GOOGLE_CALLBACK_PATH, GOOGLE_UNFINISHED, SESSION_ENDED, SignInGate, useAppDrawn, usePerson, useSignIn, useSignOut } from '../web/sign-in/SignInGate';
-import { googleCallback, lastAccount, rememberAccount, rememberReturn, rememberSignedIn, takeReturn } from '../web/sign-in/remembered';
+import {
+  accountFor,
+  GATE_SHOWS_ATTRIBUTE,
+  GOOGLE_CALLBACK_PATH,
+  GOOGLE_UNFINISHED,
+  PROVIDER_LOAD_WAIT_MS,
+  SESSION_ENDED,
+  SIGN_IN_NOT_LOADED,
+  SIGN_OUT_FAILED,
+  SignInGate,
+  useAppDrawn,
+  usePerson,
+  useSignIn,
+  useSignOut,
+} from '../web/sign-in/SignInGate';
+import { googleCallback, lastAccount, lastAccountWith, lastSignedIn, rememberAccount, rememberAccountWith, rememberReturn, rememberSignedIn, takeReturn } from '../web/sign-in/remembered';
 import { STAND_IN_CODE, standInSignIn, type StandInSignIn } from '../authentication/stand-in';
 import { noAccountFor } from '../web/sign-in/provider';
 
@@ -312,6 +326,188 @@ test('outside the gate there is no Sign out, so the app draws none', () => {
   }
   render(<Bar />);
   expect(screen.getByText('no sign-in here')).toBeTruthy();
+});
+
+/** Counts the page's own loads, in place of making them. */
+function countReloads() {
+  const reload = mock(() => {});
+  Object.defineProperty(window.location, 'reload', { value: reload, configurable: true });
+  return reload;
+}
+const serverAnswers = (answers: () => Promise<Response>) => (globalThis.fetch = mock(answers) as unknown as typeof fetch);
+
+/** Holds every wait of `PROVIDER_LOAD_WAIT_MS` until the test runs it out, and leaves other timers alone. */
+function holdProviderWait() {
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  const waits = new Map<number, () => void>();
+  let made = 0;
+  globalThis.setTimeout = ((run: () => void, ms: number) => {
+    if (ms !== PROVIDER_LOAD_WAIT_MS) return realSetTimeout(run, ms);
+    waits.set(--made, run);
+    return made;
+  }) as unknown as typeof setTimeout;
+  globalThis.clearTimeout = ((timer: number) => (waits.delete(timer) ? undefined : realClearTimeout(timer))) as typeof clearTimeout;
+  return {
+    runOut: () =>
+      act(async () => {
+        const due = [...waits.values()];
+        waits.clear();
+        for (const run of due) run();
+      }),
+    restore: () => {
+      globalThis.setTimeout = realSetTimeout;
+      globalThis.clearTimeout = realClearTimeout;
+    },
+  };
+}
+
+describe('a provider that never loads', () => {
+  let wait: ReturnType<typeof holdProviderWait>;
+  beforeEach(() => (wait = holdProviderWait()));
+  afterEach(() => wait.restore());
+
+  test('a provider that never loads says so and offers a retry, which loads the page only once the server answers', async () => {
+    const reload = countReloads();
+    draw(standInSignIn({ loaded: false }));
+    expect(screen.queryByRole('status')).toBeNull();
+    await wait.runOut();
+    const line = screen.getByRole('status');
+    expect(line.textContent).toBe(`${SIGN_IN_NOT_LOADED}Try again`);
+    // The placeholder stands as it did.
+    expect(screen.getByRole('progressbar')).toBeTruthy();
+    expect(document.documentElement.getAttribute(GATE_SHOWS_ATTRIBUTE)).toBe('placeholder');
+
+    serverAnswers(async () => Promise.reject(new TypeError('no connection')));
+    await press('Try again');
+    expect(reload).not.toHaveBeenCalled();
+    expect(screen.getByRole('status').textContent).toContain(SIGN_IN_NOT_LOADED);
+
+    serverAnswers(async () => new Response(''));
+    await press('Try again');
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  test('a provider that loads late clears the line', async () => {
+    const provider = standInSignIn({ loaded: false });
+    draw(provider);
+    await wait.runOut();
+    expect(screen.getByRole('status')).toBeTruthy();
+    act(() => provider.finishLoading());
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(heading()).toBe('Sign in');
+  });
+});
+
+describe('a sign-out that does not work', () => {
+  const ana = { id: 'p1', email: 'ana@example.com' };
+  let wait: ReturnType<typeof holdProviderWait>;
+  beforeEach(() => (wait = holdProviderWait()));
+  afterEach(() => wait.restore());
+
+  let stopWatching = () => {};
+  afterEach(() => stopWatching());
+
+  /** Every heading the page drew, so one shown for a moment is seen too. */
+  function headingsDrawn() {
+    const drawn: string[] = [];
+    const watch = new MutationObserver(() => {
+      const now = document.querySelector('h1')?.textContent;
+      if (now && drawn.at(-1) !== now) drawn.push(now);
+    });
+    watch.observe(document.body, { childList: true, subtree: true, characterData: true });
+    stopWatching = () => watch.disconnect();
+    return drawn;
+  }
+
+  /** The stand-in, whose sign-outs end as the test says, each letting go of the person first, as Clerk's do. */
+  function signOutsHeld() {
+    const provider = standInSignIn({ person: ana });
+    const outs: { done: () => void; fail: () => void }[] = [];
+    const useSession: StandInSignIn['useSession'] = () => ({
+      ...provider.useSession(),
+      signOut: () =>
+        new Promise((resolve, reject) => {
+          provider.endSession();
+          outs.push({ done: resolve, fail: () => reject(new Error('refused')) });
+        }),
+    });
+    return { provider: { ...provider, useSession }, outs };
+  }
+
+  test('a sign-out that fails says so, keeps the account and never shows the sign-in screen', async () => {
+    const drawn = headingsDrawn();
+    const reload = countReloads();
+    const provider = standInSignIn({ person: ana, signOutFails: 'refused' });
+    draw(provider);
+    rememberAccountWith('microsoft');
+    await press('Sign out');
+    const line = screen.getByRole('status');
+    expect(line.textContent).toBe(`${SIGN_OUT_FAILED}Back to the appTry again`);
+    expect(screen.getByRole('progressbar')).toBeTruthy();
+    expect(lastAccount()).toBe('ana@example.com');
+    expect(lastAccountWith()).toBe('microsoft');
+    expect(lastSignedIn()).toBe(true);
+
+    await press('Try again');
+    expect(provider.calls.signOut).toBe(2);
+    expect(screen.getByRole('status').textContent).toContain(SIGN_OUT_FAILED);
+    expect(lastAccount()).toBe('ana@example.com');
+
+    serverAnswers(async () => Promise.reject(new TypeError('no connection')));
+    await press('Back to the app');
+    expect(reload).not.toHaveBeenCalled();
+    serverAnswers(async () => new Response(''));
+    await press('Back to the app');
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(drawn).not.toContain('Sign in');
+  });
+
+  test('a sign-out that never answers says so', async () => {
+    const drawn = headingsDrawn();
+    draw(standInSignIn({ person: ana, signOutFails: 'no-answer' }));
+    await press('Sign out');
+    expect(screen.queryByRole('status')).toBeNull();
+    await wait.runOut();
+    expect(screen.getByRole('status').textContent).toContain(SIGN_OUT_FAILED);
+    expect(lastAccount()).toBe('ana@example.com');
+    expect(drawn).not.toContain('Sign in');
+  });
+
+  test('a sign-out that succeeds late goes to the sign-in screen and forgets the account, whatever a later try says', async () => {
+    const { provider, outs } = signOutsHeld();
+    draw(provider);
+    await press('Sign out');
+    // The person is gone from the page, and the sign-in screen still waits for the answer.
+    expect(screen.queryByRole('heading')).toBeNull();
+    await wait.runOut();
+    expect(screen.getByRole('status').textContent).toContain(SIGN_OUT_FAILED);
+    await press('Try again');
+    // While that try has no answer, no button takes another press.
+    expect(screen.getByRole('button', { name: 'Try again' }).hasAttribute('disabled')).toBe(true);
+    expect(outs).toHaveLength(2);
+
+    await act(async () => outs[0]!.done());
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(heading()).toBe('Sign in');
+    expect(lastAccount()).toBeNull();
+    await act(async () => outs[1]!.fail());
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(heading()).toBe('Sign in');
+    expect(lastAccount()).toBeNull();
+  });
+
+  test('a session the server ended whose sign-out fails says the same, once', async () => {
+    const drawn = headingsDrawn();
+    globalThis.fetch = mock(async () => new Response('', { status: 401 })) as unknown as typeof fetch;
+    const provider = standInSignIn({ person: ana, signOutFails: 'refused' });
+    draw(provider);
+    await press('Load tasks');
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain(SIGN_OUT_FAILED));
+    await act(async () => void (await request('/api/events').catch(() => undefined)));
+    expect(provider.calls.signOut).toBe(1);
+    expect(drawn).not.toContain('Sign in');
+  });
 });
 
 describe('sign-up by emailed code', () => {

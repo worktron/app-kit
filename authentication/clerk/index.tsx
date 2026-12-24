@@ -5,6 +5,7 @@ import { standInSignIn } from '../stand-in';
 import { checkEmailCode, messageFor, sendEmailCode } from './email-code';
 import { clerkMove, finishGoogleReturn, startProvider } from './google';
 import { pageRenewal, type PageRenewal } from './renew';
+import { signOutOfClerk } from './sign-out';
 import { signInWithTicket } from './ticket';
 import { tokenStillGood } from './token-now';
 
@@ -145,8 +146,7 @@ export function useClerkSession(): ProviderSession {
     },
     renewing,
     renewAfterSignIn: () => renewal.afterSignIn(clerk),
-    // Given a function to run instead, Clerk stays on this page rather than loading another once the session has ended.
-    signOut: () => clerk.signOut(() => {}),
+    signOut: () => signOutOfClerk(clerk),
   };
 }
 

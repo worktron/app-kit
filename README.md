@@ -100,6 +100,15 @@ The gate draws the one line about updates itself, on every screen, its sign-in s
 
 Inside a gate, a `<UpdateLine>` or `<NewBuildLine>` the app still places draws nothing, so the two never show together; outside any gate, as in an app with no sign-in, the placed one draws, pinned the same way. A page exactly the window's height with a box scrolling inside, rather than a page that scrolls as a whole, sets that height to `calc(100dvh - var(--app-kit-update-line, 0px))` (`UPDATE_LINE_HEIGHT` names the variable), so the box ends above the line and the window itself never scrolls.
 
+#### When sign-in cannot load, or a sign-out does not work
+
+The gate says so itself, in the update line's place and as the same band, over the placeholder, which stays as it was. The app does nothing for either, and the update line is back once the gate's own is gone.
+
+- **Sign-in could not load.** The provider has not loaded after `PROVIDER_LOAD_WAIT_MS` (20 seconds), as with no connection or its script blocked: "Sign-in could not load. Check your connection and try again." with Try again. If it loads after all, the line goes and the page carries on. An open gate that has already drawn the app says it to a sign-in the person presses, as below, and draws no line.
+- **A sign-out did not work.** The provider refused it, could not be reached or gave no answer in the same 20 seconds: "Signing out did not work. You may still be signed in." with Back to the app and Try again. The sign-in screen shows only once the provider says the person is signed out, so it never stands in front of a session that is still there; until then the placeholder does. The account stays remembered for Continue as. A sign-out whose answer comes late still ends on the sign-in screen, and a session the server ended is treated the same.
+
+Try again for a sign-in, and Back to the app, load the page again, and ask the server first (`configureConnection`'s `probePath`): with no answer the line stays, rather than giving way to the browser's own page saying there is no connection. An app's test sees either with the stand-in: `standInSignIn({ loaded: false })`, and `standInSignIn({ signOutFails: 'refused' })` or `'no-answer'`.
+
 #### Microsoft beside Google
 
 `useSignIn()` has `microsoft('remembered')`, `microsoft('choose')` and `microsoft({ account })` beside Google's, for work, school and personal Microsoft accounts alike, and `lastAccountWith`, `'google'` or `'microsoft'`, the provider `lastAccount` signed in with, so Continue as goes back to it: `signIn[signIn.lastAccountWith]('remembered')`. An account remembered before the kit knew Microsoft, or signed in with an emailed code, reads as Google's. Microsoft comes back to the same `/sso-callback`, and the gate says `MICROSOFT_UNFINISHED` when its return did not finish. Microsoft fills a named account in on its own page (`login_hint`), so Continue as may still show that page where Google would go straight through; Use a different account asks for its list (`prompt=select_account`), which Clerk passes on as it does for Google. Microsoft recommends the system browser or Apple's sheet over an app's own web view too, so the Mac app's hand-off to the browser and the iPhone's sheet take it as they take Google (Desktop sign-in, iPhone sign-in, below). Setting it up in Clerk: Sign-in when hosted, below.
@@ -157,7 +166,7 @@ Sign out is last, under a line, in the menu's plain text color. In a Tauri windo
 
 #### The sign-in record
 
-Every sign-in leaves a record in the app's server log, one line for each screen it showed and each thing it did, so a sign-in that felt wrong can be read back afterwards: which screens came, in what order, how long each stayed. The gate records what it shows (its `data-sign-in-gate` value), and what it does: leaving for Google or Microsoft, an emailed code, a return that did not finish, signed in, signed out, and the provider's cookie renewal. Desktop sign-in's window and its browser page record their steps too, and so does the iPhone's sheet. A Google sign-in of the Mac app reads like this, the window and the browser tab under one id:
+Every sign-in leaves a record in the app's server log, one line for each screen it showed and each thing it did, so a sign-in that felt wrong can be read back afterwards: which screens came, in what order, how long each stayed. The gate records what it shows (its `data-sign-in-gate` value), and what it does: leaving for Google or Microsoft, an emailed code, a return that did not finish, signed in, signed out, a sign-in that could not load, a sign-out that did not work, and the provider's cookie renewal. Desktop sign-in's window and its browser page record their steps too, and so does the iPhone's sheet. A Google sign-in of the Mac app reads like this, the window and the browser tab under one id:
 
 ```
 [sign-in] 578d1ab5843b 10:01:39.566 Mac window #1: shows the app's sign-in screen
@@ -1198,6 +1207,8 @@ The host:
 import { serveHost } from 'app-kit/extension/host'
 await serveHost({ socketPath, logPath, refuse: (request) => (allowed(request) ? null : 'never sent') })
 ```
+
+An error thrown in `refuse` is answered to that caller and nothing is passed on; one thrown in `describe` leaves the answer as it is and the log a plain line. The log names the error's kind, never its words, and the host serves the next request.
 
 A caller writes one JSON line with an `id` and a `type` to the socket and reads one line back with the same `id`; `ask(socketPath, line)` does both. The type `status` is the host's own. The socket belongs in the tool's Application Support folder (`applicationSupport(name)`); keep its path under 104 bytes, since Bun reaches a longer one but a Node or Python caller on macOS cannot. What arrives on the socket is whatever a caller wrote, unchecked: `refuse` gets it as plain JSON and checks the fields it reads.
 

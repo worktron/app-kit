@@ -255,6 +255,20 @@ test("the iPhone's sign-in through Apple's sheet records the sheet opening and h
   expect(new Set((await sent()).map((step) => step.id)).size).toBe(1);
 });
 
+test('a sign-out that fails is in the record as that, never as signed out', async () => {
+  function App() {
+    const signOut = useSignOut();
+    return <button onClick={() => signOut?.()}>Sign out</button>;
+  }
+  render(
+    <SignInGate updateLine="own" provider={standInSignIn({ person: { id: 'p1', email: 'ana@example.com' }, signOutFails: 'refused' })} placeholder={<div />} signedOut={<h1>Sign in</h1>}>
+      <App />
+    </SignInGate>,
+  );
+  await act(async () => screen.getByRole('button', { name: 'Sign out' }).click());
+  expect(await steps()).toEqual(['app', 'placeholder', 'sign-out-failed']);
+});
+
 test('Sign out starts a record, so the log has the sign-out and the sign-in screen after it', async () => {
   function App() {
     const signOut = useSignOut();
@@ -273,7 +287,8 @@ test('Sign out starts a record, so the log has the sign-out and the sign-in scre
   expect(await steps()).toEqual([]);
   await act(async () => screen.getByRole('button', { name: 'Sign out' }).click());
   await waitFor(() => expect(screen.getByRole('heading').textContent).toBe('Sign in'));
-  expect(await steps()).toEqual(['app', 'signed-out', 'placeholder', 'sign-in']);
+  // Signed out once the provider says so, never before.
+  expect(await steps()).toEqual(['app', 'placeholder', 'signed-out', 'sign-in']);
 });
 
 test("an app's own screen goes in the record by its name, and a name in any other shape is dropped, saying so", async () => {
