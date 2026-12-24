@@ -320,6 +320,10 @@ for (const [name, { launch, launchRecorded }] of Object.entries(BROWSERS)) {
         });
         await page.getByRole('button', { name: 'Play' }).click();
         await expect.poll(() => page.evaluate(() => window.contexts[0]!.state)).toBe('running');
+        // And the test still hears the app's sound.
+        const played = await page.evaluate(() => window.play(window.contexts[0]!));
+        expect(played.peak).toBeGreaterThan(0.1);
+        expect(played.ended).toBe(true);
       } finally {
         await browser.close();
       }

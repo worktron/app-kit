@@ -485,6 +485,9 @@ test("an app that makes an AudioContext of its own to play sound is told where, 
   // Past the Break's shape, two files that each make one, one of them in Safari's older name.
   const chime = "function ring() {\n  const context = new AudioContext()\n  context.createOscillator().connect(context.destination)\n}\n";
   expect(await verdict(SILENT, { 'src/ui/chime.ts': chime, 'src/ui/sea.ts': 'const context = new window.webkitAudioContext({ sampleRate: 44100 });\n' })).toEqual({ lacks: 'its own in src/ui/chime.ts, src/ui/sea.ts' });
+  expect(await verdict(SILENT, { 'src/old.ts': 'const context = new (window.AudioContext || window.webkitAudioContext)();\n' })).toEqual({ lacks: 'its own in src/old.ts' });
+  // A recorder with a chime beside it, in one file.
+  expect(await verdict(SILENT, { 'src/call.ts': `const audio = new AudioContext();\naudio.createMediaStreamSource(microphone);\n${chime}` })).toEqual({ lacks: 'its own in src/call.ts' });
   // On the kit's, nothing is left to show.
   expect(await verdict(SILENT, { 'src/sound.ts': "import { newAudioContext } from 'app-kit/web/sound';\nconst context = newAudioContext();\n" })).toBe('not asked');
   // A microphone's recorder, sound worked out in memory, and a test.

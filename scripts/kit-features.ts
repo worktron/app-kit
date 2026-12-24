@@ -759,13 +759,15 @@ const APPLE_TV: Feature = {
 
 // An app that plays sound through an AudioContext of its own, which is heard on the Mac whenever a thread's script opens
 // the app in a hidden browser with no step to silence it, as Caticorn's chimes were. The kit's newAudioContext plays into
-// memory there. Named with where its own is made, for its thread to switch. A file that takes the microphone or another
-// stream into Web Audio, as Icarus's recorder does, is passed over: the context that plays into memory has no nodes for one.
-const OWN_CONTEXT = 'new[[:space:]]+(window\\.)?(webkit)?AudioContext([^[:alnum:]_]|$)'
+// memory there. Named with where its own is made, for its thread to switch. A file whose one context takes the microphone or
+// another stream, as Icarus's recorder does, is passed over, since the context that plays into memory has no nodes for one;
+// a file that makes a second beside it is named, since that one may play.
+const OWN_CONTEXT = 'new([[:space:]]+|[[:space:]]*\\([[:space:]]*)(window\\.)?(webkit)?AudioContext([^[:alnum:]_]|$)'
 const TAKES_A_STREAM = 'createMedia(Stream|Element)|MediaStreamAudio(Source|Destination)Node'
 const ownContexts = (app: Landed) => {
   const streams = new Set(app.grep(TAKES_A_STREAM, SHIPPED))
-  return app.grep(OWN_CONTEXT, SHIPPED).filter((path) => !streams.has(path))
+  const made = new RegExp(ereToRegExp(OWN_CONTEXT).source, 'g')
+  return app.grep(OWN_CONTEXT, SHIPPED).filter((path) => !streams.has(path) || [...app.show(path).matchAll(made)].length > 1)
 }
 const SILENT_WHEN_SCRIPTED: Feature = {
   feature: 'sound that stays silent while a script drives the app',

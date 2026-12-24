@@ -12,17 +12,18 @@ let silent: typeof AudioContext | undefined;
  * place: its sounds start, run and end in their usual time, and no speaker opens.
  */
 export function newAudioContext(options?: AudioContextOptions): AudioContext {
-  if (!navigator.webdriver || isOffline(AudioContext)) return new AudioContext(options);
+  if (!navigator.webdriver || playsIntoMemory()) return new AudioContext(options);
   if (!silent) {
     // It starts on its own, as an app's window lets it. Refusing outside a tap, as offlineAudio's startsOnTap does, would
     // give the script an error a browser never gives: there, resume() before the first tap waits.
     silent = offlineAudioContext({ startsOnTap: false });
-    // Never the speakers instead.
-    if (!silent) throw new Error('A script drives this browser, and it has no OfflineAudioContext to play into memory with.');
+    // Every browser with an AudioContext has the offline engine. A page without it is a unit test's simulated one, such as
+    // happy-dom, which says a script drives it, and its AudioContext is the test's own stand-in.
+    if (!silent) return new AudioContext(options);
     console.info('[app-kit sound] a script drives this browser (navigator.webdriver), so sound plays into memory and no speaker opens');
   }
   return new silent(options);
 }
 
 /** Whether the page's AudioContext already plays into memory: a test's offlineAudio put it there, with options of its own. */
-const isOffline = (made: typeof AudioContext) => typeof OfflineAudioContext !== 'undefined' && made.prototype instanceof OfflineAudioContext;
+const playsIntoMemory = () => typeof OfflineAudioContext !== 'undefined' && AudioContext.prototype instanceof OfflineAudioContext;
