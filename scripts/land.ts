@@ -14,7 +14,9 @@
 //   5. rebase on the pinned commit, then, on a detached head so a stopped run never leaves it on the branch, commit
 //      the new version, the README's install lines and the Urgency and Apps lines under the version in CHANGES.md,
 //      which each app reads from its own version up when it is next worked on
-//   6. the gates, then one push of main and the tag, never forced, so it only moves main forward and adds no commit:
+//   6. the gates, which run for minutes in a checkout anyone may write in: an edit or a commit made meanwhile is kept, and
+//      stops the landing here, since the gates did not check it. Then one push of main and the tag, of the commit the
+//      gates checked, never forced, so it only moves main forward and adds no commit:
 //      every commit keeps Worktron as author and committer. Refused because another landing moved main: start again,
 //      up to three tries
 //   7. push the branch
@@ -36,7 +38,7 @@
 // the work; 7 started by itself and not landing by itself (a `land-main: not-alone: <why>` line), nothing pushed, so the
 // thread asks the owner to land as usual.
 
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { olderThan, type Unread } from './apps.ts'
 import { metamaxAlone, type Alone, type AloneAnswer } from './land-alone.ts'
@@ -223,6 +225,38 @@ export async function land({ cwd, runGates = runGatesScript, tries = 3, log = ()
   const stop = (reason: string): Outcome => ({ landed: false, reason })
   const notAlone = (reason: string): Outcome => ({ landed: false, reason, stop: 'not-alone' })
 
+  /** The checkout's commit, and the tracked files changed in it, by one git. */
+  const here = async () => {
+    const lines = (await must('status', '--porcelain=v2', '--branch', '--untracked-files=no')).split('\n')
+    const at = lines.find((line) => line.startsWith('# branch.oid '))?.slice('# branch.oid '.length)
+    if (!at) throw new Error('git status named no commit')
+    // A changed file's line has 8 fields before its path, a renamed one's 9, with its old path after a tab, a conflict's 10.
+    const fields = { 1: 8, 2: 9, u: 10 } as Record<string, number>
+    return { at, changed: lines.filter((line) => line[0] in fields).map((line) => line.split(' ').slice(fields[line[0]]).join(' ').split('\t')[0]) }
+  }
+  /**
+   * Puts the checkout back on the branch at `to`, keeping whatever anyone wrote here meanwhile: git carries an edit along
+   * and refuses, touching nothing, when it would overwrite one. Then, or when someone committed on top of `own`, the
+   * landing's own last commit, the checkout stays as it is, only the branch goes back, and the answer says how to keep
+   * the work; null when nothing is left to say. Never a forced checkout, which deleted every such edit.
+   */
+  const putBack = async (branch: string, to: string, own: string): Promise<string | null> => {
+    const at = await must('rev-parse', 'HEAD')
+    // Someone's commit is one that is not in the landing's own and holds other files, so an amended message is not one.
+    const theirs = at !== own && !(await git('merge-base', '--is-ancestor', at, own)).ok && !(await git('diff', '--quiet', own, at)).ok
+    let refused = ''
+    if (!theirs) {
+      const done = await git('checkout', '-q', '-B', branch, to)
+      if (done.ok) return null
+      refused = done.err
+    }
+    await must('checkout', '-q', '--detach')
+    await must('update-ref', `refs/heads/${branch}`, to)
+    if (theirs) return `the commit ${at.slice(0, 7)} was made here meanwhile and did not land; it is checked out here, and ${branch} is at ${to.slice(0, 7)} without it: to add it there, git checkout ${branch} && git cherry-pick ${own}..${at}`
+    const files = [...refused.matchAll(/^\t(.+)$/gm)].map((match) => match[1])
+    return `${files.join(', ') || 'a file'} changed here meanwhile, and going back to ${branch} would overwrite it, so the checkout stays as it is, with ${branch} at ${to.slice(0, 7)}; keep the edits with git checkout -b ${branch}-edits, commit them there, then git checkout ${branch}${files.length ? '' : ` (git said: ${refused})`}`
+  }
+
   // One rev-parse answers where a rebase would keep its folders, the branch's commit and the branch's name (HEAD when
   // detached); the status runs beside it. The checks still stop in this order.
   const [[rebaseMerge, rebaseApply, original, head], status] = await Promise.all([
@@ -294,6 +328,7 @@ export async function land({ cwd, runGates = runGatesScript, tries = 3, log = ()
     if (!(await git('rebase', '-q', pin)).ok) {
       const conflicts = (await git('diff', '--name-only', '--diff-filter=U')).out.split('\n').filter(Boolean)
       await git('rebase', '--abort')
+      if (!conflicts.length && (await here()).changed.length) return stop('there are uncommitted changes, made since the landing began; commit them first')
       return stop(`${branch} conflicts with main in ${conflicts.join(', ') || 'files git did not name'}; rebase onto origin/main, settle them, and land again`)
     }
     if (alone) {
@@ -301,57 +336,87 @@ export async function land({ cwd, runGates = runGatesScript, tries = 3, log = ()
       // may amend the commit, never the files. A no puts the branch back where it started, as every stop does.
       // A step that throws puts the branch back too, before the error goes on.
       log('landing by itself, if its review and check say yes; else nothing is pushed and the owner is asked')
+      const rebased = await must('rev-parse', 'HEAD')
       let said: AloneAnswer
       try {
         said = await alone.review(pin)
         if (said.ok) said = await alone.check(pin, original)
       } catch (error) {
-        await must('checkout', '-q', '-f', '-B', branch, original)
+        const left = await putBack(branch, original, rebased)
+        if (left) log(left)
         throw error
       }
+      // The review may amend the commit's message, never its files, so other files are a commit it did not read.
+      if (said.ok && !(await git('diff', '--quiet', rebased, 'HEAD')).ok) said = { ok: false, stop: 'not-alone', why: 'a commit was made here while the review ran, so it was not read' }
       if (!said.ok) {
-        await must('checkout', '-q', '-f', '-B', branch, original)
-        return { landed: false, reason: said.why, stop: said.stop }
+        const left = await putBack(branch, original, rebased)
+        return { landed: false, reason: left ? `${said.why}; ${left}` : said.why, stop: said.stop }
       }
     }
 
     let landedAt: string | undefined
+    // The landing's own last commit, which the gates check and the push sends, whatever is committed here meanwhile.
+    let own: string
     const release = async (): Promise<Outcome | 'again'> => {
       let version: string | undefined
       if (kind !== 'none') {
         // Only the version's text changes, so package.json keeps its formatting. Not bun pm version: it starts another
         // Bun, and run where no package.json is, it bumps the first one in a folder above.
         version = nextVersion(mainVersion, kind)
-        const packageFile = join(cwd, 'package.json')
-        writeFileSync(packageFile, readFileSync(packageFile, 'utf8').replace(`"version": "${mainVersion}"`, `"version": "${version}"`))
-        if ((JSON.parse(readFileSync(packageFile, 'utf8')) as { version: string }).version !== version) throw new Error(`package.json has no "version": "${mainVersion}" line to change`)
-        const readme = join(cwd, 'README.md')
-        if (existsSync(readme)) writeFileSync(readme, readFileSync(readme, 'utf8').replaceAll(/app-kit#v\d+\.\d+\.\d+/g, `app-kit#v${version}`))
-        if (forApps.lines.length) {
-          const changes = join(cwd, 'CHANGES.md')
-          writeFileSync(changes, withChanges(existsSync(changes) ? readFileSync(changes, 'utf8') : null, version, urgency ?? 'rides along', forApps.lines))
-          await must('add', 'CHANGES.md')
+        const next = version
+        const wrote: { file: string; before: string | null; after: string }[] = []
+        const rewrite = (file: string, change: (text: string | null) => string) => {
+          const path = join(cwd, file)
+          const before = existsSync(path) ? readFileSync(path, 'utf8') : null
+          const after = change(before)
+          writeFileSync(path, after)
+          wrote.push({ file, before, after })
         }
-        await must('commit', '-q', '-a', '-m', `Version ${version}\n\n${TRAILER}`)
+        try {
+          rewrite('package.json', (text) => (text ?? '').replace(`"version": "${mainVersion}"`, `"version": "${next}"`))
+          if ((JSON.parse(wrote[0].after) as { version: string }).version !== version) throw new Error(`package.json has no "version": "${mainVersion}" line to change`)
+          if (existsSync(join(cwd, 'README.md'))) rewrite('README.md', (text) => (text ?? '').replaceAll(/app-kit#v\d+\.\d+\.\d+/g, `app-kit#v${next}`))
+          if (forApps.lines.length) {
+            rewrite('CHANGES.md', (text) => withChanges(text, next, urgency ?? 'rides along', forApps.lines))
+            await must('add', 'CHANGES.md')
+          }
+          // Its own files by name, never every changed file, so nobody's edit goes out in a release.
+          await must('commit', '-q', '-m', `Version ${version}\n\n${TRAILER}`, '--', ...wrote.map(({ file }) => file))
+        } catch (error) {
+          // Takes back only what it wrote and nobody has changed since, so the branch can go back.
+          await git('reset', '-q', '--', ...wrote.map(({ file }) => file))
+          for (const { file, before, after } of wrote) {
+            const path = join(cwd, file)
+            if (!existsSync(path) || readFileSync(path, 'utf8') !== after) continue
+            if (before === null) rmSync(path)
+            else writeFileSync(path, before)
+          }
+          throw error
+        }
+        own = await must('rev-parse', 'HEAD')
         log(`version ${mainVersion} becomes ${version}, with the README's install lines${forApps.lines.length ? ` and ${forApps.lines.length} Apps line${forApps.lines.length === 1 ? '' : 's'} in CHANGES.md` : ''}`)
       }
 
       if (plansOnly) {
         log('the gates are skipped: only plan files change')
-      } else if (!(await runGates(cwd))) {
-        return stop(`the gates failed on ${branch} rebased onto main; ${branch} is back as it was, so fix it and land again`)
       } else {
+        const passed = await runGates(cwd)
+        const now = await here()
+        const edited = now.changed.length ? `${now.changed.join(', ')} changed here while the gates ran` : ''
+        if (!passed) return stop(`the gates failed on ${branch} rebased onto main${edited && `, though ${edited}, so they may have failed on that`}; ${branch} is back as it was, so fix it and land again`)
+        if (edited) return stop(`${edited}, so what they checked is not what is here now; nothing landed and the edits are kept: commit them and land again`)
+        if (now.at !== own) return stop(`the checkout moved to ${now.at.slice(0, 7)} while the gates ran, which they did not check; nothing landed`)
         log('the gates passed')
       }
 
       // Main and the tag move in one push that GitHub takes whole or not at all, so a refused tag never leaves main
       // released without it.
-      const head = await must('rev-parse', 'HEAD')
+      const head = own
       if (alone) {
         const said = await alone.push(pin)
         if (!said.ok) return { landed: false, reason: said.why, stop: said.stop }
       }
-      const pushed = await git('push', '-q', '--atomic', 'origin', 'HEAD:refs/heads/main', ...(version ? [`HEAD:refs/tags/v${version}`] : []))
+      const pushed = await git('push', '-q', '--atomic', 'origin', `${head}:refs/heads/main`, ...(version ? [`${head}:refs/tags/v${version}`] : []))
       if (!pushed.ok) {
         const remoteMain = (await must('ls-remote', 'origin', 'refs/heads/main')).split(/\s/)[0]
         if (remoteMain === pin) return stop(`the push of main failed and main did not move: ${pushed.err}`)
@@ -369,22 +434,29 @@ export async function land({ cwd, runGates = runGatesScript, tries = 3, log = ()
         const missing = await alone.landed(head)
         log(missing ?? `landed by itself as ${head.slice(0, 7)}`)
       }
-      if (!(await git('push', '-q', '--force-with-lease', 'origin', `HEAD:refs/heads/${branch}`)).ok) log(`the branch ${branch} was not pushed to GitHub; main and the tag are`)
+      if (!(await git('push', '-q', '--force-with-lease', 'origin', `${head}:refs/heads/${branch}`)).ok) log(`the branch ${branch} was not pushed to GitHub; main and the tag are`)
       return { landed: true, sha: head, version, urgency, apps: forApps.lines }
     }
 
     // The version commit is made on a detached head, and every way out puts the branch back: at the landed commit, or
     // at the commit it held before this run, so a stopped run leaves the branch as it was and its copy on GitHub
-    // still matching.
+    // still matching. An edit made since the first look, as while a review ran, stops it before it writes anything.
     await must('checkout', '-q', '--detach')
+    const start = await here()
+    own = start.at
     let outcome: Outcome | 'again'
     try {
-      outcome = await release()
+      outcome = start.changed.length ? stop(`there are uncommitted changes in ${start.changed.join(', ')}, made since the landing began; commit them first`) : await release()
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
       outcome = stop(landedAt ? `main moved to ${landedAt.slice(0, 7)} and ${branch} is there, but ${reason}; the next landing pushes the missing tag first` : reason)
     }
-    await must('checkout', '-q', '-f', '-B', branch, landedAt ?? original)
+    const left = await putBack(branch, landedAt ?? original, own)
+    if (left && outcome === 'again') return stop(`another landing moved main first; ${left}`)
+    if (left && outcome !== 'again') {
+      if (outcome.landed) log(left)
+      else outcome.reason += `; ${left}`
+    }
     if (outcome !== 'again') {
       // Main and the tag are pushed, so reading the apps never stops the landing: a failure is said, not thrown.
       if (outcome.landed && outcome.version && outcome.urgency === 'now' && appsFolder) {

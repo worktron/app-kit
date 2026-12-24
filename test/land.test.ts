@@ -763,6 +763,143 @@ test.concurrent("metamax's steps: a review after main moved that writes no summa
   }
 });
 
+// What anyone writes in the checkout while a landing runs: a landing takes minutes, and it once put the branch back with a
+// forced checkout, which deleted every edit made meanwhile without a word.
+for (const passes of [true, false]) {
+  test.concurrent(`edits made while the gates run are still there after gates that ${passes ? 'pass' : 'fail'}, and nothing lands`, async () => {
+    const { work } = await scratch();
+    await branch(work, 'change', release('A change', 'patch'));
+    const [main, before] = await Promise.all([mainOnGitHub(work), headOf(work)]);
+    const { outcome } = await landIn(work, {
+      runGates: async () => {
+        writeFileSync(join(work, 'change.txt'), 'edited while the gates ran\n');
+        writeFileSync(join(work, 'new.txt'), 'a new file\n');
+        return passes;
+      },
+    });
+    expect(outcome).toEqual({ landed: false, reason: expect.stringContaining('change.txt changed here while the gates ran') });
+    expect(readFileSync(join(work, 'change.txt'), 'utf8')).toBe('edited while the gates ran\n');
+    expect(readFileSync(join(work, 'new.txt'), 'utf8')).toBe('a new file\n');
+    expect(await mainOnGitHub(work)).toBe(main);
+    // Nothing stood in the way, so the branch is checked out as it was, with the edits on it and nothing else.
+    expect(await headOf(work)).toEqual(before);
+    expect(await gitIn(work)('status', '--porcelain')).toBe('M change.txt\n?? new.txt');
+  });
+}
+
+test.concurrent('an edit the branch cannot take back leaves the checkout as it is, says how to keep it, and puts the branch itself back', async () => {
+  const { work, git } = await scratch();
+  await branch(work, 'change', release('A change', 'patch'));
+  const { sha: before } = await headOf(work);
+  // README.md is one the version commit changes, so the branch's own copy of it differs from the one edited.
+  const { outcome } = await landIn(work, {
+    runGates: async () => {
+      appendFileSync(join(work, 'README.md'), 'my new line\n');
+      return false;
+    },
+  });
+  if (outcome.landed) throw new Error('nothing should land');
+  expect(outcome.reason).toContain('README.md');
+  expect(outcome.reason).toContain('git checkout -b change-edits');
+  expect(readFileSync(join(work, 'README.md'), 'utf8')).toBe('bun add github:worktron/app-kit#v0.5.1\nmy new line\n');
+  expect(await git('rev-parse', 'refs/heads/change')).toBe(before);
+  // The words it gives work as they stand.
+  await git('checkout', '-q', '-b', 'change-edits');
+  await git('commit', '-q', '-a', '-m', 'My edits');
+  await git('checkout', '-q', 'change');
+  expect(await headOf(work)).toEqual({ branch: 'change', sha: before });
+});
+
+test.concurrent('a commit made while the gates run is not released, is named, and is left checked out', async () => {
+  const { work, git } = await scratch();
+  await branch(work, 'change', release('A change', 'patch'));
+  const [main, { sha: before }] = await Promise.all([mainOnGitHub(work), headOf(work)]);
+  let made = '';
+  const { outcome } = await landIn(work, {
+    runGates: async () => {
+      await commit(work, release('A fix no gate ran on', 'none'), 'fix.txt');
+      made = await git('rev-parse', 'HEAD');
+      return true;
+    },
+  });
+  if (outcome.landed) throw new Error('nothing should land');
+  expect(outcome.reason).toContain(made.slice(0, 7));
+  expect(await headOf(work)).toEqual({ branch: 'HEAD', sha: made });
+  const refs = await refsOnGitHub(work);
+  expect(refs['refs/heads/main']).toBe(main);
+  expect(Object.keys(tagsOf(refs))).toEqual(['v0.5.0']);
+  expect(await git('rev-parse', 'refs/heads/change')).toBe(before);
+  // The words it gives bring the commit to the branch, and the version commit stays behind.
+  const words = outcome.reason.match(/git checkout change && git cherry-pick (\S+)/);
+  await git('checkout', '-q', 'change');
+  await git('cherry-pick', words![1]!);
+  expect(await git('log', '--format=%s', `${before}..change`)).toBe('A fix no gate ran on');
+});
+
+test.concurrent('an edit made after the landing began and before it writes the version stops it there, and is in no release', async () => {
+  const { work } = await scratch();
+  await branch(work, 'change', release('A change', 'patch'));
+  const [main, before] = await Promise.all([mainOnGitHub(work), headOf(work)]);
+  let gates = 0;
+  const { outcome } = await landIn(work, {
+    // Said right before the rebase, as the last word before the landing changes anything.
+    log: (line) => {
+      if (line.startsWith('change: apps take it')) writeFileSync(join(work, 'README.md'), 'an edit\n');
+    },
+    runGates: async () => {
+      gates++;
+      return true;
+    },
+  });
+  expect(outcome).toEqual({ landed: false, reason: expect.stringContaining('uncommitted changes') });
+  expect(gates).toBe(0);
+  expect(readFileSync(join(work, 'README.md'), 'utf8')).toBe('an edit\n');
+  expect(await mainOnGitHub(work)).toBe(main);
+  expect(await headOf(work)).toEqual(before);
+});
+
+test.concurrent('an edit and a commit made as the push runs are kept, and only what the gates checked lands', async () => {
+  const { work, git } = await scratch();
+  await branch(work, 'change', release('A change', 'none'));
+  let made = '';
+  const yes: AloneAnswer = { ok: true };
+  // A landing by itself asks once more after the gates' own check, right before the push: the last moment here.
+  const alone: Alone = {
+    review: async () => yes,
+    check: async () => yes,
+    push: async () => {
+      await commit(work, release('Too late for this landing', 'none'), 'late.txt');
+      made = await git('rev-parse', 'HEAD');
+      writeFileSync(join(work, 'change.txt'), 'an edit\n');
+      return yes;
+    },
+    landed: async () => null,
+    done: () => {},
+  };
+  const { outcome, lines } = await landIn(work, { alone });
+  if (!outcome.landed) throw new Error(outcome.reason);
+  expect(outcome.sha).toBe(await git('rev-parse', `${made}~1`));
+  expect(await mainOnGitHub(work)).toBe(outcome.sha);
+  expect(await headOf(work)).toEqual({ branch: 'HEAD', sha: made });
+  expect(readFileSync(join(work, 'change.txt'), 'utf8')).toBe('an edit\n');
+  expect(lines.some((line) => line.includes(made.slice(0, 7)))).toBe(true);
+});
+
+test.concurrent("a landing that cannot write its version takes back its own writes and leaves the branch as it was", async () => {
+  const { work, git } = await scratch();
+  await branch(work, 'change', release('A change', 'minor'));
+  const before = await headOf(work);
+  // A commit hook that says no stands in for any failure between writing the version and committing it.
+  const hook = join(work, '.git/hooks/pre-commit');
+  writeFileSync(hook, '#!/bin/sh\nexit 1\n');
+  chmodSync(hook, 0o755);
+  const { outcome } = await landIn(work);
+  expect(outcome).toMatchObject({ landed: false });
+  expect(await headOf(work)).toEqual(before);
+  expect(await git('status', '--porcelain')).toBe('');
+  expect(existsSync(join(work, 'CHANGES.md'))).toBe(false);
+});
+
 test('REVIEW.md lists the landing and the gates as changes that land only with a go, read as metamax reads the list', () => {
   const text = readFileSync(join(import.meta.dir, '../REVIEW.md'), 'utf8');
   const section = text.split(/^#{1,6}\s+/m).find((part) => /land only with a go/i.test(part.split('\n')[0])) ?? '';
