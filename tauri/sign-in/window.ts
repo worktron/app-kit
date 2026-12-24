@@ -172,7 +172,7 @@ export type DesktopSignInWindow = { state: 'waiting' } | { state: 'signing-in' }
  * In the desktop app's window: signs in with each link the browser hands over. The first is taken; any that come while
  * it is being taken, as from a second click on the browser's Open the app, are dropped. Signed in already, a link is
  * dropped rather than held, so it is never tried after a later sign-out. The app draws what the state says: its
- * wordmark with one line while signing in, never its sign-in screen, and that screen with the message after a failure.
+ * wordmark alone while signing in, never its sign-in screen, and that screen with the message after a failure.
  * On an iPhone the sign-in gate does all of this when given `iphoneSignInForGate`; an app that gives it calls this
  * nowhere, since only one listener takes the hand-back.
  */
