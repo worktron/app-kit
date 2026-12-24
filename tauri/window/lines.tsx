@@ -3,6 +3,7 @@ import { useEffect } from 'react';
 import { isAppWindow } from '../../web/installed-app';
 import { band, newBuildMessage, PinnedLine, usePlacedLineDraws } from '../../web/lines';
 import { newBuildHeld, unsavedInput, useNewBuild } from '../../web/new-build';
+import { useSignInProblem } from '../../web/sign-in/problem';
 import { appUpdated, dismissAppUpdated, restartLink, updateAsks, updateLink, useAppUpdate, useAppUpdated, useNewerBuildInstalled } from './index';
 import { MAY_RESTART, type MAY_RESTART_ANSWERS } from './names';
 
@@ -32,7 +33,8 @@ export function mayRestart({ reloadsItself = true }: { reloadsItself?: boolean }
 /**
  * Which update the app has, or null when it has none. Outside the Mac window only a newer deploy is ever found.
  * `reloadsItself` is `useNewBuild`'s option of that name, which holds only while a deploy is the one update, and
- * false also keeps the Mac app from restarting by itself into a release it installed (`mayRestart`).
+ * false also keeps the Mac app from restarting by itself into a release it installed (`mayRestart`). Null while the
+ * sign-in gate's own line, that sign-in could not load or a sign-out did not work, stands in the update line's place.
  */
 export function useUpdate({ reloadsItself = true }: { reloadsItself?: boolean } = {}): Update | null {
   const release = useAppUpdate();
@@ -41,12 +43,14 @@ export function useUpdate({ reloadsItself = true }: { reloadsItself?: boolean } 
   // otherwise, which loads the newest page anyway.
   const deploy = useNewBuild({ reloadsItself: reloadsItself && !release && !restart });
   const updated = useAppUpdated();
+  const signInProblem = useSignInProblem();
   // The window asks the page before it restarts into an update it installed by itself; a page without the answer is
   // never restarted by itself.
   useEffect(() => {
     const page = window as unknown as Record<string, unknown>;
     page[MAY_RESTART] = () => mayRestart({ reloadsItself });
   }, [reloadsItself]);
+  if (signInProblem) return null;
   if (release === 'installing') return 'installing';
   if (restart) return 'restart';
   if (release) return release;
@@ -126,15 +130,14 @@ export function UpdateLine({ appName, scheme, reloadsItself = true }: { appName:
  * The update line as drawn, by the gate or by a placed `UpdateLine`. With no `scheme`, as an app with no Mac window
  * passes to the gate, an update that restarts the app has no way to be taken from the page, so the line says so in its
  * words alone and the console names the setting to fix; a deploy still offers Update, which only reloads the page.
- * `hidden` draws nothing and goes on looking for updates, while the gate's own line stands in the same place.
  */
-export function DrawnUpdateLine({ appName, scheme, reloadsItself, hidden = false }: { appName: string; scheme: string | null; reloadsItself: boolean; hidden?: boolean }) {
+export function DrawnUpdateLine({ appName, scheme, reloadsItself }: { appName: string; scheme: string | null; reloadsItself: boolean }) {
   const update = useUpdate({ reloadsItself });
   const stranded = update !== null && update !== 'deploy' && update !== 'updated' && scheme === null;
   useEffect(() => {
     if (stranded) console.error(`[app-kit] the Mac window offers an update (${update}), but the sign-in gate's updateLine has no scheme, so the update line has no Update button. Give updateLine the app's link scheme.`);
   }, [stranded, update]);
-  if (!update || hidden) return null;
+  if (!update) return null;
   const { message, action } = updateMessage(appName, update, isAppWindow());
   const strong = restartsTheApp(update);
   return (

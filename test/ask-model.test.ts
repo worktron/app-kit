@@ -302,6 +302,12 @@ describe('the daily limit', () => {
       expect(bodies).toEqual([]);
       // One bad question once turned the day's total into NaN, and every later one ran past the limit.
       expect(spend).toEqual({ day: '2026-11-29', dollars: 0.5 });
+      // So the next question is asked, and one past the limit is still stopped.
+      await askModel(question, options);
+      expect(bodies).toHaveLength(1);
+      spend.dollars = 1;
+      expect((await noAnswer(askModel(question, options))).reason).toBe('over-limit');
+      expect(bodies).toHaveLength(1);
     });
   }
 

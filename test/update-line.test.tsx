@@ -6,7 +6,7 @@
 import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
 import { act, cleanup, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { NewBuildLine, UPDATE_LINE_HEIGHT } from '../web/lines';
-import { SIGN_OUT_FAILED, SignInGate, useSignOut, type UpdateLineSetting } from '../web/sign-in/SignInGate';
+import { PROVIDER_LOAD_WAIT_MS, SIGN_IN_NOT_LOADED, SIGN_OUT_FAILED, SignInGate, useSignOut, type UpdateLineSetting } from '../web/sign-in/SignInGate';
 import { standInSignIn } from '../authentication/stand-in';
 import { nameApp } from '../web/title';
 import { forgetNewBuild, holdNewBuild, lookForNewBuild } from '../web/new-build';
@@ -294,6 +294,37 @@ test("with no scheme given the gate, an update that restarts the app is said wit
     expect(String((errors.mock.calls as unknown[][])[0]?.[0])).toContain("updateLine has no scheme");
   } finally {
     console.error = realError;
+  }
+});
+
+test("a sign-in that never loads takes the place of an app's own update line too, drawn outside the gate", async () => {
+  nameApp('Atlas');
+  inTheApp();
+  page[UPDATE_FLAG] = 'available';
+  function OwnLine() {
+    const update = useUpdate();
+    return update ? <p role="status">{updateMessage('Atlas', update, true).message}</p> : null;
+  }
+  const realSetTimeout = globalThis.setTimeout;
+  let runOut = () => {};
+  globalThis.setTimeout = ((run: () => void, ms: number) => (ms === PROVIDER_LOAD_WAIT_MS ? ((runOut = run), 0) : realSetTimeout(run, ms))) as typeof setTimeout;
+  const provider = standInSignIn({ loaded: false });
+  try {
+    render(
+      <>
+        <SignInGate provider={provider} placeholder={<p>Atlas</p>} signedOut={<h1>Sign in</h1>} updateLine="own">
+          <p>The app</p>
+        </SignInGate>
+        <OwnLine />
+      </>,
+    );
+    expect(screen.getByRole('status').textContent).toBe('Atlas has an update.');
+    await act(async () => runOut());
+    expect(screen.getByRole('status').textContent).toContain(SIGN_IN_NOT_LOADED);
+    act(() => provider.finishLoading());
+    expect(screen.getByRole('status').textContent).toBe('Atlas has an update.');
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
   }
 });
 

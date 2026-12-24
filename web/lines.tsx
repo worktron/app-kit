@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import { useServerReachable } from './connection';
 import { isAppWindow } from './installed-app';
 import { useNewBuild } from './new-build';
+import { useSignInProblem } from './sign-in/problem';
 
 /** The look of the quiet lines under an app's bar, shared with the Mac app's update line (tauri/window/lines.tsx). */
 export const line = { display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 1, px: 2, py: 0.5, typography: 'body2', color: 'text.secondary' } as const;
@@ -105,16 +106,12 @@ export const band = (theme: Theme) => {
   };
 };
 
-/** What the sign-in gate says when it cannot go on, and what the person can do. The last action is the filled one. */
-export interface SignInProblem {
-  message: string;
-  /** `run` settles once it is known whether it helped; until then no button takes another press. */
-  actions: { label: string; run: () => Promise<void> }[];
-}
-
-/** The sign-in gate's line for a `SignInProblem`, in the update line's place, over the placeholder. */
-export function SignInProblemLine({ message, actions }: SignInProblem) {
+/** The sign-in gate's line for its `SignInProblem`, in the update line's place, over the placeholder. */
+export function SignInProblemLine() {
+  const problem = useSignInProblem();
   const [running, setRunning] = useState(false);
+  if (!problem) return null;
+  const { message, actions } = problem;
   return (
     <PinnedLine sx={band}>
       {message}

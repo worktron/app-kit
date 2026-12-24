@@ -1,10 +1,11 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { DrawnUpdateLine } from '../../tauri/window/lines';
 import { asksServer } from '../connection';
-import { GateUpdateLine, SignInProblemLine, type SignInProblem } from '../lines';
+import { GateUpdateLine, SignInProblemLine } from '../lines';
 import { namedApp } from '../title';
 import { announceSignedOut, setCurrentSession } from './current';
 import type { IphoneSignIn } from './iphone-sign-in';
+import { setSignInProblem } from './problem';
 import { ensureSignInRecord, recordSignInStep, signInRecordEnds } from './record';
 import type { Outcome, ProviderSession, SignedInPerson, SignInProvider, SignInWith } from './provider';
 import {
@@ -174,12 +175,12 @@ export interface SignInGateProps {
 export type UpdateLineSetting = { scheme: string | null; reloadsItself?: boolean } | 'own';
 
 /** The update line the gate draws, with the app's name from `nameApp`, or the page's title when it was never called. */
-function GateLine({ scheme, reloadsItself = true, hidden }: { scheme: string | null; reloadsItself?: boolean; hidden: boolean }) {
+function GateLine({ scheme, reloadsItself = true }: { scheme: string | null; reloadsItself?: boolean }) {
   const named = namedApp();
   useEffect(() => {
     if (!named) console.error('[app-kit] the update line names the app with nameApp, which was never called; it uses the page title instead.');
   }, [named]);
-  return <DrawnUpdateLine appName={named || document.title} scheme={scheme} reloadsItself={reloadsItself} hidden={hidden} />;
+  return <DrawnUpdateLine appName={named || document.title} scheme={scheme} reloadsItself={reloadsItself} />;
 }
 
 /**
@@ -189,21 +190,19 @@ function GateLine({ scheme, reloadsItself = true, hidden }: { scheme: string | n
  */
 export function SignInGate({ provider, updateLine, ...props }: SignInGateProps) {
   const Root = provider?.Root;
-  // Drawn here rather than in the gate, so it and the update line, which stand in one place, change over in one draw.
-  const [problem, setProblem] = useState<SignInProblem | null>(null);
   return (
     <>
       <GateUpdateLine.Provider value={updateLine === 'own' ? 'own' : 'kit'}>
         {provider && Root ? (
           <Root>
-            <Gate provider={provider} updateLine={updateLine} onProblem={setProblem} {...props} />
+            <Gate provider={provider} updateLine={updateLine} {...props} />
           </Root>
         ) : (
           props.children
         )}
       </GateUpdateLine.Provider>
-      {updateLine !== 'own' && <GateLine {...updateLine} hidden={problem !== null} />}
-      {problem && <SignInProblemLine {...problem} />}
+      {updateLine !== 'own' && <GateLine {...updateLine} />}
+      {provider && <SignInProblemLine />}
     </>
   );
 }
@@ -243,9 +242,8 @@ function Gate({
   open = false,
   callbackPath = GOOGLE_CALLBACK_PATH,
   iphoneSignIn,
-  onProblem,
   children,
-}: SignInGateProps & { provider: SignInProvider; onProblem: (problem: SignInProblem | null) => void }) {
+}: SignInGateProps & { provider: SignInProvider }) {
   const session = provider.useSession();
   const { loaded, person } = session;
   const { GoogleReturn } = provider;
@@ -641,13 +639,13 @@ function Gate({
   useLayoutEffect(() => {
     if (signOutFailed) {
       // The provider has already let go of the person on this page, so the app comes back only with a page load.
-      onProblem({ message: SIGN_OUT_FAILED, actions: [{ label: 'Back to the app', run: loadAgain }, { label: 'Try again', run: trySignOut }] });
+      setSignInProblem({ message: SIGN_OUT_FAILED, actions: [{ label: 'Back to the app', run: loadAgain }, { label: 'Try again', run: trySignOut }] });
     } else if (loadFailed) {
       // Loaded again because a provider's script is asked for once a page.
-      onProblem({ message: SIGN_IN_NOT_LOADED, actions: [{ label: 'Try again', run: loadAgain }] });
+      setSignInProblem({ message: SIGN_IN_NOT_LOADED, actions: [{ label: 'Try again', run: loadAgain }] });
     } else return;
-    return () => onProblem(null);
-  }, [signOutFailed, loadFailed, onProblem, trySignOut]);
+    return () => setSignInProblem(null);
+  }, [signOutFailed, loadFailed, trySignOut]);
 
   // What the gate shows, for tests that hold the steps between a tap and the app to the wordmark.
   useLayoutEffect(() => {

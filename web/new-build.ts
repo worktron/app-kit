@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { onPageReturn } from './page-return';
+import { useSignInProblem } from './sign-in/problem';
 
 /** The least time between two looks at the index page, counted from when the page loaded. */
 export const BUILD_CHECK_MS = 60_000;
@@ -107,9 +108,11 @@ export function lookForNewBuild() {
  * loads it by itself where nobody loses anything, unless `reloadsItself` is false: for an app whose view holds
  * something only in memory that a reload would lose, so only the person's Reload loads it. The app's navigate loads it
  * at a move to another screen through loadWaitingBuild, and holdNewBuild holds back every load the kit starts itself.
+ * False while the sign-in gate's own line stands where an update line does.
  */
 export function useNewBuild({ reloadsItself = true }: { reloadsItself?: boolean } = {}): boolean {
   const [newBuild, setNewBuild] = useState(false);
+  const signInProblem = useSignInProblem();
 
   useEffect(() => {
     const running = runningEntry();
@@ -139,7 +142,7 @@ export function useNewBuild({ reloadsItself = true }: { reloadsItself?: boolean 
   }, []);
 
   useReloadWhileAway(newBuild && reloadsItself);
-  return newBuild;
+  return newBuild && !signInProblem;
 }
 
 /** Fields a person types into: every input but those that are clicked or chosen, every textarea, and editable text. */

@@ -593,6 +593,33 @@ test.concurrent('by itself, a none change is reviewed and checked before the gat
   expect(Object.keys(await tagsOnGitHub(work))).toEqual(['v0.5.0']);
 });
 
+test.concurrent('by itself, a commit made while the review reads lands nowhere, since the review did not read it, and is kept', async () => {
+  const { work, git } = await scratch();
+  await branch(work, 'change', release('A change apps never notice', 'none'));
+  await moveMain(work, 'elsewhere.txt', "Another thread's file\n");
+  const [main, { sha: before }] = await Promise.all([mainOnGitHub(work), headOf(work)]);
+  const { alone, steps, runGates } = aloneStub(work);
+  const review = alone.review;
+  let made = '';
+  alone.review = async (pin) => {
+    await commit(work, release('A fix no review read', 'none'), 'fix.txt');
+    made = await git('rev-parse', 'HEAD');
+    return review(pin);
+  };
+  const { outcome } = await landIn(work, { alone, runGates });
+  if (outcome.landed) throw new Error('nothing should land');
+  expect(outcome.stop).toBe('not-alone');
+  expect(outcome.reason).toContain('a commit was made here while the review ran, so it was not read');
+  expect(steps.map((step) => step.split(' ')[0])).toEqual(['review', 'check']);
+  expect(await mainOnGitHub(work)).toBe(main);
+  expect(await headOf(work)).toEqual({ branch: 'HEAD', sha: made });
+  expect(await git('rev-parse', 'refs/heads/change')).toBe(before);
+  const words = outcome.reason.match(/git checkout change && git cherry-pick (\S+)/);
+  await git('checkout', '-q', 'change');
+  await git('cherry-pick', words![1]!);
+  expect(await git('log', '--format=%s', `${before}..change`)).toBe('A fix no review read');
+});
+
 test.concurrent("by itself, the check's no pushes nothing, puts the branch back, and stops as not landing by itself", async () => {
   const { work, git } = await scratch();
   await branch(work, 'change', release('A change apps never notice', 'none'));
@@ -834,6 +861,18 @@ test.concurrent('a commit made while the gates run is not released, is named, an
   await git('checkout', '-q', 'change');
   await git('cherry-pick', words![1]!);
   expect(await git('log', '--format=%s', `${before}..change`)).toBe('A fix no gate ran on');
+});
+
+test.concurrent('the branch checked out again while the gates run stops the landing, and leaves the branch checked out with no commit called new', async () => {
+  const { work, git } = await scratch();
+  await branch(work, 'change', release('A change', 'patch'));
+  await moveMain(work, 'elsewhere.txt', "Another thread's file\n");
+  const [main, before] = await Promise.all([mainOnGitHub(work), headOf(work)]);
+  const { outcome } = await landIn(work, { runGates: async () => (await git('checkout', '-q', 'change'), true) });
+  if (outcome.landed) throw new Error('nothing should land');
+  expect(outcome.reason).not.toContain('cherry-pick');
+  expect(await headOf(work)).toEqual(before);
+  expect(await mainOnGitHub(work)).toBe(main);
 });
 
 test.concurrent('an edit made after the landing began and before it writes the version stops it there, and is in no release', async () => {
