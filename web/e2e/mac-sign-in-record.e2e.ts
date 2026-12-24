@@ -7,8 +7,8 @@ import { fakeTauri, handOverSignIn, windowAsksForSignIn } from '../../tauri/play
 // the browser; the browser tab, in a profile of its own as the default browser is, goes to Google, comes back and hands
 // the sign-in over on its click; the window signs in with it, leaves once for the provider's cookie renewal, as Clerk's
 // does in WebKit, and draws the app, with one picture from the hand-back to the app. Google is the stand-in's trip to
-// its return. The server's code and status routes are answered here, as the other desktop sign-in tests answer them;
-// the record goes to the fixture's own server.
+// its return. The app's API and the server's desktop sign-in routes are answered here; the record goes to the fixture's
+// own server.
 
 const APP = 'The app at /';
 /** The Mac app's web view, and the Mac's default browser, as their user agents say; Playwright's own says Windows. */
@@ -41,19 +41,39 @@ async function printed(page: Page, id: string): Promise<string[]> {
 /** A line without its id and time: where, the page's count, and what it showed or did. */
 const withoutTime = (line: string) => line.replace(/^\[sign-in\] [0-9a-f]{12} \d\d:\d\d:\d\d\.\d{3} /, '');
 
+/**
+ * Answers the page's own requests to these paths, in the page. Playwright's own interception, which one route turns on
+ * for every request of the page, now and then drops a request sent as the page leaves, and each page here sends steps of
+ * its record as it leaves. So the page keeps no route, the fake shell's own included.
+ */
+async function answerInPage(page: Page, answers: Record<string, (body: { code?: string }) => unknown>) {
+  await page.unrouteAll();
+  await page.exposeFunction('answerFromTest', (path: string, body: string | null) => answers[path]!(body ? JSON.parse(body) : {}));
+  await page.addInitScript((paths) => {
+    const send = globalThis.fetch;
+    const { answerFromTest } = globalThis as unknown as { answerFromTest: (path: string, body: string | null) => Promise<unknown> };
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      const { pathname } = new URL(request.url);
+      return paths.includes(pathname) ? Response.json(await answerFromTest(pathname, (await request.text()) || null)) : send(input, init);
+    }) as typeof fetch;
+  }, Object.keys(answers));
+}
+
 test('a Google sign-in of the Mac app leaves one record in the server log: each screen the window and the tab showed, in order, with times, under one id', async ({ browser }) => {
   const windowProfile = await browser.newContext({ userAgent: MAC_WINDOW });
   const window = await windowProfile.newPage();
   await fakeTauri(window, { macApp: true });
-  await window.route((url) => url.pathname === '/api/items', (route) => route.fulfill({ json: { items: [] } }));
   let taken = false;
-  await window.route(
-    (url) => url.pathname === '/api/desktop-sign-in/taken',
-    (route) => {
+  await answerInPage(window, {
+    '/api/items': () => ({ items: [] }),
+    // The link carries the ticket itself where the code goes, as the fake shell has it.
+    '/api/desktop-sign-in/redeem': ({ code }) => ({ ticket: code }),
+    '/api/desktop-sign-in/taken': () => {
       taken = true;
-      return route.fulfill({ status: 204 });
+      return {};
     },
-  );
+  });
   await window.goto('/?renews');
   await expect(window.getByRole('heading', { name: 'Sign in' })).toBeVisible();
   const nonce = await windowAsksForSignIn(window, () => window.getByRole('button', { name: 'Continue with Google' }).click());
@@ -64,8 +84,10 @@ test('a Google sign-in of the Mac app leaves one record in the server log: each 
   const tab = await browserProfile.newPage();
   // The server's code for the window's fingerprint, which the fake shell's redeem answers with as the ticket.
   const ticket = standInTicket('chosen@example.com');
-  await tab.route((url) => url.pathname === '/api/desktop-sign-in/code', (route) => route.fulfill({ json: { code: ticket } }));
-  await tab.route((url) => url.pathname === '/api/desktop-sign-in/status', (route) => route.fulfill({ json: { taken } }));
+  await answerInPage(tab, {
+    '/api/desktop-sign-in/code': () => ({ code: ticket }),
+    '/api/desktop-sign-in/status': () => ({ taken }),
+  });
   const address = new URL(opened);
   await tab.goto(address.pathname + address.search);
   await tab.getByRole('button', { name: 'Sign in to the app' }).click();

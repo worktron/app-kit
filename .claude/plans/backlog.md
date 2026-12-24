@@ -161,6 +161,7 @@ Found by: assay/onto-app-kit, 2026-11-02, moving assay onto v0.33.4.
 ## actool-hang · The icons test's Xcode compile hangs past its limit when the machine is busy
 
 Goal: test/icons.test.ts "the icon sets it fills compile in Xcode for the Mac and the iPhone" runs `xcrun actool --compile` on the icon sets it draws, with a 120 second limit. In the first landing of testflight-icon-check (2026-11-02, load average near 100) the Mac compile ran the whole 120 seconds and was stopped (code -1, nothing printed), so the gates went red and the landing stopped; alone it passes in 4.4 seconds. Why actool hangs is unknown: it may wait on Xcode's shared asset catalog service, which several builds at once contend for. Found by the testflight-icon-check thread.
+A lead, from the steady-tests thread on 2026-12-23: actool hands the work to Xcode's `ibtoold`, and most of a slow compile is that program starting. Two compiles started at once each started an `ibtoold` of their own, and the second took 5.7 seconds. In four whole-suite runs the same day, at load 36 to 65, the test took 5.6 to 12.3 seconds and never hung.
 
 Done when: the cause is known from a reproduction (actool under a load like the gates' or beside a second actool), and the test either no longer hangs under that load or stops for a reason it names, with no longer limit as the fix.
 
@@ -1069,18 +1070,6 @@ The per-test recorder that found the cause wraps Bun.spawn and Bun.spawnSync and
 
 Done when: the land tests take under 2 seconds at a landing's load without a longer limit, a line says where a slow test's time went, the next single-process stall is traced with it and fixed where it lives, and 10 whole-suite runs in a row, run as a landing runs them, pass with no test held to bun's 5-second limit over 2 seconds, each run's load recorded.
 
-## flaky-web-browser-tests · Two web browser tests fail now and then, stopping landings that never touched the web code
-Written by: app-kit/test-stalls
-
-Goal: this is a fault. While test-stalls landed (2026-11-21), the web browser suite (scripts/e2e.sh, which scripts/gates.sh runs) went red in 3 of 6 runs, each time with one test and never the same run, though the change touched no web code:
-
-- **web/e2e/first-frame.e2e.ts "WebKit: opening signed out starts on the name, with no mark and no empty frame".** It failed in two landings' gates in a row, on main at 4f627bf with no web code changed since the try before, where it passed. The failure is `expectSteady` in web/playwright.js: "frames noted; was watchFrames called before the page loaded?", Expected > 0, Received 0, so WebKit noted no frames at all across the held reload. It then passed 10 of 10 alone (`bash scripts/e2e.sh first-frame.e2e.ts --repeat-each=10 -g "WebKit: opening signed out"`) and 3 of 3 in whole-suite runs. Related tickets: webkit-held-paint (WebKit paints no frame while scripts are held) and steady-frames-first-blank.
-- **web/e2e/offline-audio.e2e.ts "with startsOnTap a context starts only on a tap until it has started once, and reports each state" (Chromium).** It failed once in 3 whole-suite runs of `bash scripts/e2e.sh`, at 1.7 s. That run's failure text was not kept.
-
-Both failure counts come from the test-stalls landing logs and three whole-suite runs made through heavy-run.sh, at load about 15 to 50. Neither cause is known.
-
-Done when: each test's failure is reproduced, its race traced and fixed where it lives, never by a retry or a longer limit, and the web browser suite passes 20 whole-suite runs in a row on a busy Mac.
-
 ## gates-browser-check · The gates say a Playwright browser build is missing before the browser tests, instead of failing all of them
 Written by: app-kit/weekly-releases
 
@@ -1094,13 +1083,6 @@ Written by: app-kit/app-clients
 Goal: the comment above the hosted sign-in check in `scripts/kit-features.ts` gives a reason that is true today, so a reader deciding whether the check still earns its place is not sent looking for a switch that is gone.
 Today: the comment says an app whose server decides for itself whether sign-in is on, "as Getter's and Sightline's DEV_BYPASS_AUTH switch does", can come up open on Railway. On 2026-11-21 neither Getter's nor Sightline's main has `DEV_BYPASS_AUTH` (`git grep` on origin/main finds nothing); both moved to the kit's sign-in during the apps round.
 Done when: the comment states the risk without naming an app that no longer has it (or names one that does, checked on its main), and the change lands as `Release: none`.
-
-## slow-unit-tests · Fault: four app-kit unit test files hold tests that sit at or past bun's 5-second limit, so a busy Mac can fail a landing on them
-Written by: app-kit/test-stalls-load
-
-Goal: this is a fault, not an idea. Five whole-suite runs on 2026-11-22 (bun test --reporter=junit, load 48 to 137, all 1445 passing) timed tests outside the landing, Postgres and process-list files fixed in v0.72.3. test/command-line.test.ts "a program in a stopped group that ignores the polite signal is forced to stop after the grace period" took 5.04 to 5.17 s in all five runs, which is a wait on the grace period itself, so read whether the test waits for time rather than for the fact. test/icons.test.ts "the icon sets it fills compile in Xcode for the Mac and the iPhone" took 3.3 to 5.6 s. test/testflight-upload.test.ts has about twenty tests from 1.9 to 5.7 s, the slowest "the key folder is removed when altool refuses, and after an upload" (5.67 s), "PATH finds rustc in the cargo folder, which a background job's PATH lacks" (5.15 s) and "an App Store icon with see-through pixels, or none at all, is refused before anything is built" (2.4 to 4.7 s). The kit feature checks and test/mac-watch.test.ts reach 2.2 to 2.3 s. None failed in those runs or in the v0.72.3 landing's gates. These numbers come from per-test times in the junit reports; nothing yet says where each test's time goes. The way the landing tests were cut (count the processes a test starts with GIT_TRACE2_EVENT or a process count, copy prepared state instead of rebuilding it, and run the slow full form of a command once) is in test/land.test.ts's header. Raising a timeout or blaming load is not a fix. Found by the test-stalls-load thread, 2026-11-22.
-
-Done when: each of those tests runs under 2 seconds in several whole-suite runs in a row at the Mac's ordinary load (40 or more), or its time is proven to be the thing it tests and bounded well under 5 seconds, and the change lands on app-kit's main.
 
 ## slow-test-recorder · A recorder that says where a slow unit test's time went: its wall time, its own processor time, the processes it started and the Mac's load
 Written by: app-kit/test-stalls-load
@@ -1129,7 +1111,8 @@ Done when: on a Mac in Dark mode, `bun test ./extension/e2e/toolbar-icon.e2e.ts`
 ## mac-watch-slow-file · Fault: test/mac-watch.test.ts takes about 33 seconds as a file, against the five-second limit for a unit test file
 Written by: app-kit/gh-token-retry
 
-Goal: this is a fault, not an idea. The practices' test rules hold a unit test file under five seconds; test/mac-watch.test.ts ran its 33 tests in 32.7 s and 34.2 s on 2026-11-22 (bun test test/mac-watch.test.ts, twice, at the Mac's ordinary load from other sessions), and it ran as long on the code before v0.75.1, whose two new gh token tests take about 1 to 2 s of it. Its header says why: each test runs real git a dozen or more times over file:// repositories, a fresh clone per test from a copied seed, and it sets a 15-second default per test. No single test is near the limit (the slow-unit-tests ticket's junit runs put its slowest at 2.2 to 2.3 s), so it fails no landing today; the cost is the time every gates run spends on it. Where its time goes is not measured: start by counting the git processes each test starts (GIT_TRACE2_EVENT, as test/land.test.ts's header describes) and see whether a prepared clone can be copied instead of cloned and fetched per test, as the landing tests were cut. Raising a timeout or splitting the file to hide its total is not a fix. Related: slow-unit-tests (single tests near the limit, this file among them). Found by the gh-token-retry thread, 2026-11-22.
+Goal: this is a fault, not an idea. The practices' test rules hold a unit test file under five seconds; test/mac-watch.test.ts ran its 33 tests in 32.7 s and 34.2 s on 2026-11-22 (bun test test/mac-watch.test.ts, twice, at the Mac's ordinary load from other sessions), and it ran as long on the code before v0.75.1, whose two new gh token tests take about 1 to 2 s of it. Its header says why: each test runs real git a dozen or more times over file:// repositories, a fresh clone per test from a copied seed, and it sets a 15-second default per test. No single test is near the limit (whole-suite runs that day put its slowest at 2.2 to 2.3 s), so it fails no landing today; the cost is the time every gates run spends on it. Where its time goes is not measured: start by counting the git processes each test starts (GIT_TRACE2_EVENT, as test/land.test.ts's header describes) and cut from there. Raising a timeout or splitting the file to hide its total is not a fix. Found by the gh-token-retry thread, 2026-11-22.
+Measured on 2026-12-23 by the steady-tests thread, which had the tests call git itself instead of Xcode's stand-in for it and read commits from files: the file then took 12 to 13 seconds alone. Copying a prepared clone does not help, since the watcher then fetches instead, and a fetch took as long as a clone (82 ms against 88 ms). What is left is the watcher's own git: about 230 processes of 14 to 20 ms, besides 27 clones and 17 fetches, and 80 more to make the tests' commits.
 
 Done when: test/mac-watch.test.ts runs whole in under five seconds in several runs in a row at the Mac's ordinary load, with every test still proving what it proves now, and the change lands on app-kit's main.
 

@@ -92,10 +92,20 @@ for (const where of ['window', 'box'] as const) {
     test('one drag from below the top that runs on past it opens them', async ({ page }) => {
       await load(page, where);
       await scrollTo(page, 200);
-      // A slow pull, about a quarter point a millisecond. The page learns it is at its top a frame after the scroll gets
-      // there, and Playwright's headless Chrome on a Mac can leave 133ms between frames, so at a fast drag's speed the
-      // pull would count only about half of the 130 points past the top; at this speed it loses about 35.
-      await (await finger(page)).slide({ x: 195, y: 150 }, { x: 195, y: 150 + 200 + 130 }, { steps: 100 });
+      const session = await page.context().newCDPSession(page);
+      const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', y = 0) =>
+        session.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x: 195, y }] });
+      // The finger goes on past the top only once the page says it is there. The pull counts from the first move the page
+      // gets at its top, and headless Chrome on a busy Mac can be a quarter second late with that: a drag that never
+      // waited lost up to 64 of its 130 points past the top, and four in 300 opened nothing.
+      await Promise.all([touch('touchStart', 150), touch('touchMove', 175)]);
+      for (let y = 200; y <= 400; y += 25) await touch('touchMove', y);
+      await expect.poll(() => place(page)).toBe(0);
+      await touch('touchMove', 401);
+      await expect(page.locator('#line')).toHaveText('Show earlier messages');
+      await touch('touchMove', 401 + 80);
+      await expect(page.locator('#line')).toHaveText('Release for earlier messages');
+      await touch('touchEnd');
       await expect(opens(page)).toHaveText('1');
     });
 

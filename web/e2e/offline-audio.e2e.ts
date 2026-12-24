@@ -100,10 +100,17 @@ const PAGE = `<!doctype html><button>Play</button><script>
 
 /** Playwright's browser types, which a fixture is given as `playwright`. */
 type BrowserTypes = { chromium: BrowserType; webkit: BrowserType };
-const BROWSERS = {
-  chromium: (types: BrowserTypes = { chromium, webkit }) => types.chromium.launch(),
-  webkit: (types: BrowserTypes = { chromium, webkit }) => types.webkit.launch(webkitWithoutDockIcon(join(scratchFolder(), 'webkit'))),
-} satisfies Record<string, (types?: BrowserTypes) => Promise<Browser>>;
+const BROWSERS: Record<string, { launch: () => Promise<Browser>; launchRecorded: (types?: BrowserTypes) => Promise<Browser> }> = {
+  chromium: { launch: () => chromium.launch(), launchRecorded: (types = { chromium, webkit }) => types.chromium.launch() },
+  webkit: {
+    // The copy every WebKit test on this Mac shares. A copy made for one run costs seconds to make and more to start the
+    // first time, which on a busy Mac was most of a test's 30.
+    launch: () => webkit.launch(webkitWithoutDockIcon()),
+    // A copy of this run's own, whose folder tells its audio processes from another WebKit's, so only for the tests that
+    // record what plays.
+    launchRecorded: (types = { chromium, webkit }) => types.webkit.launch(webkitWithoutDockIcon(join(scratchFolder(), 'webkit'))),
+  },
+};
 
 /** A page of `browser` on the test's own page, with the kit's offline audio when `options` are given. */
 async function openPage(browser: Browser, options?: Parameters<typeof offlineAudio>[1]): Promise<{ context: BrowserContext; page: Page }> {
@@ -167,12 +174,12 @@ async function recordOutputs() {
 /** This test's own browser processes, told from every other process on the Mac. */
 const ours = (output: Output) => output.parents.includes(process.pid) || output.executable.startsWith(scratchFolder());
 
-for (const [name, launch] of Object.entries(BROWSERS)) {
+for (const [name, { launch, launchRecorded }] of Object.entries(BROWSERS)) {
   // An app's test, as a spec gets it from the one file that makes it: no step of its own, on this file's browser.
   const appTest = testWithOfflineAudio({ startsOnTap: true }).extend<object, { browser: Browser }>({
     browser: [
       async ({ playwright }, use) => {
-        const browser = await launch(playwright);
+        const browser = await launchRecorded(playwright);
         await use(browser);
         await browser.close();
       },
@@ -220,7 +227,7 @@ for (const [name, launch] of Object.entries(BROWSERS)) {
       try {
         // Through the kit: the browser is closed before the next starts.
         const played = await test.step('play the graph through the kit', async () => {
-          const withKit = await launch();
+          const withKit = await launchRecorded();
           const { page } = await openPage(withKit, { startsOnTap: true });
           await page.getByRole('button', { name: 'Play' }).click();
           await expect.poll(() => page.evaluate(() => window.contexts[0]!.state)).toBe('running');
@@ -239,7 +246,7 @@ for (const [name, launch] of Object.entries(BROWSERS)) {
 
         // The same page with the browser's own audio, which opens the output device, and the record sees it.
         await test.step("play without the kit until the record sees this test's browser open an output", async () => {
-          const withoutKit = await launch();
+          const withoutKit = await launchRecorded();
           try {
             const plain = await openPage(withoutKit);
             await plain.page.getByRole('button', { name: 'Play' }).click();
