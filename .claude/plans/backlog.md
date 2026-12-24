@@ -1809,3 +1809,16 @@ Goal: a Tauri app that packs its pages gets a TestFlight build for any changed f
 Done when: an app's `"testflight"` item can name folders to leave out; a landing that changes only files in them logs `skipped: no app files changed`, and one that also changes an app file still uploads, both held by tests in test/testflight-watch.test.ts; the README's TestFlight section says how; and CHANGES.md tells apps they may take it.
 
 Written by: the her-drawings thread in caticorn, 2026-12-23.
+
+## run-leftovers-missed · Fault: runCommand sometimes leaves running what an ended program had just started, and the step waits for it
+Written by: app-kit/steady-tests
+
+Goal: when a program run through `runCommand` (command-line/run.ts) ends, one SIGKILL goes to its process group, so nothing it left outlives the step or holds its output open. A program the ended one was starting at that very moment is missed by that one signal. It runs on, and because it holds the output, the step ends only when it does; one that never ends would hang the step, or run on unseen if it had let go of the output. Measured 2026-12-23 on macOS with Bun 1.5.0: `runCommand(['sh', '-c', '(sleep 9; :) & echo done'])` took the full 9 seconds in 6 of 60 runs, against about 10 ms in the others, and with `sleep 2` 7 of 60 took 2.15 s. Not measured: how often a real step (an Xcode build, an upload) ends just as it starts something.
+
+What shows it today: test/command-line.test.ts "a program past its time limit is stopped with everything it started, and one that ends takes its leftovers with it" passes either way, since its leftover sleeps 2 seconds, but took 2.33 to 2.42 s in 3 of 14 whole unit runs. The other half of that test, the stop at a time limit, was never slow in 60 runs.
+
+A fix that worked: in the `exit` handler, send SIGKILL to the group again every 10 ms until `process.kill` throws because the group is gone. With it 300 of 300 runs of the 9-second case ended within 20 ms, and test/command-line.test.ts passed. It is a change apps get, so it lands as a patch.
+
+To reproduce: run the command above 60 times in a loop and print each run's time.
+
+Done when: a test in test/command-line.test.ts runs that case enough times to have failed on the old code (its leftover sleeping far longer than the test may take) and passes, and the change lands on app-kit's main.
