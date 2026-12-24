@@ -3,6 +3,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { mkdtempSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { build } from 'vite';
 import { offlineAudio, testWithOfflineAudio } from '../playwright-offline-audio.js';
 import { removeAppsNow } from '../../testing/forget-apps.js';
 import { webkitWithoutDockIcon } from '../playwright-webkit.js';
@@ -98,6 +99,19 @@ const PAGE = `<!doctype html><button>Play</button><script>
   });
 </script>`;
 
+/** The same page as an app that makes every context with newAudioContext, from a build of the piece as an app ships it. */
+let appPage: Promise<string> | undefined;
+const pageThroughThePiece = () =>
+  (appPage ??= (async () => {
+    const built = await build({
+      configFile: false,
+      logLevel: 'warn',
+      build: { write: false, lib: { entry: join(import.meta.dirname, '../sound.ts'), formats: ['iife'], name: 'sound' } },
+    });
+    const { output } = Array.isArray(built) ? built[0]! : (built as Exclude<typeof built, unknown[] | { on: unknown }>);
+    return PAGE.replace('<script>', () => `<script>${output[0].code}</script><script>`).replaceAll('new AudioContext()', 'sound.newAudioContext()');
+  })());
+
 /** Playwright's browser types, which a fixture is given as `playwright`. */
 type BrowserTypes = { chromium: BrowserType; webkit: BrowserType };
 const BROWSERS: Record<string, { launch: () => Promise<Browser>; launchRecorded: (types?: BrowserTypes) => Promise<Browser> }> = {
@@ -112,11 +126,12 @@ const BROWSERS: Record<string, { launch: () => Promise<Browser>; launchRecorded:
   },
 };
 
-/** A page of `browser` on the test's own page, with the kit's offline audio when `options` are given. */
-async function openPage(browser: Browser, options?: Parameters<typeof offlineAudio>[1]): Promise<{ context: BrowserContext; page: Page }> {
+/** A page of `browser` on the test's own page, or on `body`, with the kit's offline audio when `options` are given. */
+async function openPage(browser: Browser, options?: Parameters<typeof offlineAudio>[1], body = PAGE, before?: () => void): Promise<{ context: BrowserContext; page: Page }> {
   const context = await browser.newContext();
   if (options) await offlineAudio(context, options);
-  await context.route(ADDRESS, (route) => route.fulfill({ contentType: 'text/html', body: PAGE }));
+  if (before) await context.addInitScript(before);
+  await context.route(ADDRESS, (route) => route.fulfill({ contentType: 'text/html', body }));
   const page = await context.newPage();
   await page.goto(ADDRESS);
   return { context, page };
@@ -258,6 +273,55 @@ for (const [name, { launch, launchRecorded }] of Object.entries(BROWSERS)) {
         expect(recorder.outputs.slice(0, before).filter(ours)).toEqual([]);
       } finally {
         recorder.stop();
+      }
+    });
+
+    test("an app that makes its context with newAudioContext opens no output device while a script drives it, with no step of the script's own, and for a person plays through the browser's own", async () => {
+      test.skip(process.platform !== 'darwin', "the recorder reads macOS's audio service");
+      const body = await pageThroughThePiece();
+      const recorder = await recordOutputs();
+      try {
+        const scripted = await launchRecorded();
+        try {
+          const { page } = await openPage(scripted, undefined, body);
+          await page.getByRole('button', { name: 'Play' }).click();
+          await expect.poll(() => page.evaluate(() => window.contexts[0]!.state)).toBe('running');
+          const played = await page.evaluate(() => window.play(window.contexts[0]!));
+          // The whole graph ran, as a person's would, and resume() before a tap gave the page no error.
+          expect(played).toMatchObject({ swell: 1, ended: true });
+          expect(played.peak).toBeGreaterThan(0.1);
+          expect(await page.evaluate(() => window.earlyStart)).toBe('started');
+          // The contexts still run, so a device they had opened would still be open when the mark is answered.
+          const before = await recorder.mark();
+          expect(recorder.outputs.slice(0, before).filter(ours)).toEqual([]);
+
+          // For a person, whose browser says no script drives it, the same page has the browser's own context, which the
+          // record sees open the output, playing nothing.
+          const person = await openPage(scripted, undefined, body, () => Object.defineProperty(Navigator.prototype, 'webdriver', { get: () => false }));
+          await person.page.getByRole('button', { name: 'Play' }).click();
+          expect(await person.page.evaluate(() => window.contexts[0]!.constructor === AudioContext && !(window.contexts[0] instanceof OfflineAudioContext))).toBe(true);
+          await recorder.next(before, ours);
+        } finally {
+          await scripted.close();
+        }
+      } finally {
+        recorder.stop();
+      }
+    });
+
+    test("newAudioContext leaves a test's own offlineAudio in charge, with the options the test gave it", async () => {
+      const browser = await launch();
+      try {
+        const { page } = await openPage(browser, { startsOnTap: true }, await pageThroughThePiece());
+        expect(await page.evaluate(async () => ({ refused: await window.earlyStart, state: window.early.state, own: window.early.constructor === AudioContext }))).toEqual({
+          refused: 'NotAllowedError',
+          state: 'suspended',
+          own: true,
+        });
+        await page.getByRole('button', { name: 'Play' }).click();
+        await expect.poll(() => page.evaluate(() => window.contexts[0]!.state)).toBe('running');
+      } finally {
+        await browser.close();
       }
     });
 

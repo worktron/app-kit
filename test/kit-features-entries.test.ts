@@ -480,6 +480,23 @@ test("the toolbar icon hears Chrome's own mode: each page the manifest names loa
   expect(await verdict(TOOLBAR_ICON, { ...base, 'manifest.json': manifest({ optional_host_permissions: ['https://*/*'], permissions: ['offscreen', 'scripting'] }), 'extension/popup.html': tagged })).toBe('has');
 });
 
+test("an app that makes an AudioContext of its own to play sound is told where, to use newAudioContext; a recorder's and a test's are passed over", async () => {
+  const SILENT = 'sound that stays silent while a script drives the app';
+  // Past the Break's shape, two files that each make one, one of them in Safari's older name.
+  const chime = "function ring() {\n  const context = new AudioContext()\n  context.createOscillator().connect(context.destination)\n}\n";
+  expect(await verdict(SILENT, { 'src/ui/chime.ts': chime, 'src/ui/sea.ts': 'const context = new window.webkitAudioContext({ sampleRate: 44100 });\n' })).toEqual({ lacks: 'its own in src/ui/chime.ts, src/ui/sea.ts' });
+  // On the kit's, nothing is left to show.
+  expect(await verdict(SILENT, { 'src/sound.ts': "import { newAudioContext } from 'app-kit/web/sound';\nconst context = newAudioContext();\n" })).toBe('not asked');
+  // A microphone's recorder, sound worked out in memory, and a test.
+  expect(
+    await verdict(SILENT, {
+      'src/recorder.ts': 'const audio = new AudioContext();\naudio.createMediaStreamSource(microphone);\n',
+      'src/loop.ts': 'const context = new OfflineAudioContext(1, 48000, 48000);\n',
+      'e2e/sound.e2e.ts': chime,
+    }),
+  ).toBe('not asked');
+});
+
 test("an app writing its own how long ago is told where, to use the kit's age; other scales, logs and scripts are not copies", async () => {
   const AGE = "how long ago in the kit's words";
   const own = (paths: string) => ({ lacks: `its own in ${paths}` });

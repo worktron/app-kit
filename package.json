@@ -8,6 +8,7 @@
     "./web": "./web/index.ts",
     "./web/playwright-webkit": "./web/playwright-webkit.js",
     "./web/playwright-offline-audio": "./web/playwright-offline-audio.js",
+    "./web/sound": "./web/sound.ts",
     "./web/first-paint": "./web/first-paint.js",
     "./web/server": "./web/server.ts",
     "./web/public-pages": "./web/public-pages.tsx",

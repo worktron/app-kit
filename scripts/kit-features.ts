@@ -757,6 +757,24 @@ const APPLE_TV: Feature = {
   },
 }
 
+// An app that plays sound through an AudioContext of its own, which is heard on the Mac whenever a thread's script opens
+// the app in a hidden browser with no step to silence it, as Caticorn's chimes were. The kit's newAudioContext plays into
+// memory there. Named with where its own is made, for its thread to switch. A file that takes the microphone or another
+// stream into Web Audio, as Icarus's recorder does, is passed over: the context that plays into memory has no nodes for one.
+const OWN_CONTEXT = 'new[[:space:]]+(window\\.)?(webkit)?AudioContext([^[:alnum:]_]|$)'
+const TAKES_A_STREAM = 'createMedia(Stream|Element)|MediaStreamAudio(Source|Destination)Node'
+const ownContexts = (app: Landed) => {
+  const streams = new Set(app.grep(TAKES_A_STREAM, SHIPPED))
+  return app.grep(OWN_CONTEXT, SHIPPED).filter((path) => !streams.has(path))
+}
+const SILENT_WHEN_SCRIPTED: Feature = {
+  feature: 'sound that stays silent while a script drives the app',
+  readme: 'Sound in browser tests',
+  names: ['app-kit/web/sound', 'newAudioContext'],
+  appliesTo: (app) => ownContexts(app).length > 0,
+  present: async (app) => ({ lacks: where(ownContexts(app)) }),
+}
+
 export const FEATURES: Feature[] = [
   ONE_TAP,
   HOSTED_SIGN_IN,
@@ -789,6 +807,7 @@ export const FEATURES: Feature[] = [
   AGE,
   GATE_LINE,
   FLOW_SCROLLING,
+  SILENT_WHEN_SCRIPTED,
   APPLE_TV,
 ]
 

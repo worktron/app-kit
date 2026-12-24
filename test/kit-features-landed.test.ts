@@ -43,6 +43,7 @@ const EVERY_KIND = [
   "import { AppearanceSetting, lookTheme, TextSizeSetting } from 'app-kit/web';",
   "const theme = lookTheme({ name: 'plain' });",
   'const shown = `${minutes}m ago`;',
+  'const context = new AudioContext();',
   "import { ReactFlow } from '@xyflow/react';",
   "import { FlowScrollSwitch, useFlowScrolling } from 'app-kit/web/flow-scrolling';",
   '<FlowScrollSwitch scrolling={scrolling} />',
