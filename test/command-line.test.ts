@@ -1,11 +1,12 @@
 // What every command-line tool ships (app-kit/command-line): the version line, help and wrong usage, color, the
 // browser opened only for a person, the worktree warning, the 1Password read, and the runner's time limit.
-import { expect, test } from 'bun:test';
+import { expect, jest, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   answerHelpOrVersion,
   type CommandOutput,
+  type RunOptions,
   helpAsked,
   openInBrowser,
   opRead,
@@ -335,51 +336,96 @@ test('a program past its time limit is stopped with everything it started, and o
   }
 });
 
+/** How many programs run with `marker` in their command line. */
+const alive = (marker: string) => Bun.spawnSync(['pgrep', '-f', marker]).stdout.toString().split('\n').filter(Boolean).length;
+
+/**
+ * Runs `script` until `stopIt` stops it, once it has said it is ready, with the five seconds of grace on a clock this
+ * moves: the programs and the signals are real, and only the wait between the polite signal and the forced one is not
+ * sat through. Holds that one program with `marker` outlives the polite signal up to the last millisecond.
+ */
+async function stoppedAfterGrace(script: string, marker: string, options: (stopIt: AbortSignal) => RunOptions) {
+  const stop = new AbortController();
+  let ready = () => {};
+  const said = new Promise<void>((done) => {
+    ready = done;
+  });
+  // The real clock, for the moments the programs themselves need.
+  const { setTimeout: realTimeout } = globalThis;
+  const moment = (ms: number) => new Promise<void>((done) => void realTimeout(done, ms));
+  jest.useFakeTimers();
+  try {
+    let settled = false;
+    const given = options(stop.signal);
+    const running = runCommand(['sh', '-c', script], {
+      ...given,
+      output: (chunk, stream) => {
+        if (chunk.includes('ready')) ready();
+        return given.output?.(chunk, stream);
+      },
+    }).finally(() => {
+      settled = true;
+    });
+    await said;
+    // A moment after it says so, so the polite signal never lands while the shell is still starting its sleep.
+    await moment(200);
+    stop.abort();
+    jest.advanceTimersByTime(0);
+    // Everything but the one that ignores it ends on the polite signal.
+    while (alive(marker) > 1) await moment(10);
+    for (let passed = 0; passed < 4_950; passed += 50) {
+      jest.advanceTimersByTime(50);
+      await moment(1);
+    }
+    jest.advanceTimersByTime(49);
+    expect(alive(marker)).toBe(1);
+    expect(settled).toBe(false);
+    jest.advanceTimersByTime(1);
+    // The forced signal went out on that millisecond, and nothing here outlives it.
+    while (alive(marker) > 0) await moment(10);
+    // The run looks for the end of the group on the same clock.
+    while (!settled) {
+      await moment(1);
+      jest.advanceTimersByTime(50);
+    }
+    return await running;
+  } finally {
+    jest.useRealTimers();
+  }
+}
+
 test('a program in a stopped group that ignores the polite signal is forced to stop after the grace period', async () => {
   const marker = `ignores-term-${process.pid}-${Date.now()}`;
   // The first program ends on the polite signal; the one it started ignores it and holds the output open.
-  const stopped = await runCommand(['sh', '-c', `(trap '' TERM; while :; do sleep 1; : ${marker}; done) & echo started; sleep 600`], {
-    output: (chunk) => (chunk.includes('started') ? 0 : undefined),
-  });
+  const stopped = await stoppedAfterGrace(`(trap '' TERM; echo ready; while :; do sleep 1; : ${marker}; done) & sleep 600`, marker, () => ({
+    output: (chunk) => (chunk.includes('ready') ? 0 : undefined),
+  }));
   expect(stopped).toMatchObject({ code: -1, timedOut: true });
-  expect(Bun.spawnSync(['pgrep', '-f', marker]).stdout.toString()).toBe('');
-}, 15_000);
+});
 
 test('a program run until told stops with everything it started when its stop is aborted, and says when it had to be forced', async () => {
   const marker = `stop-signal-${process.pid}-${Date.now()}`;
   const stop = new AbortController();
-  const running = runCommand(['sh', '-c', `(while :; do sleep 1; : ${marker}; done) & echo ready; sleep 600`], {
+  const stopped = await runCommand(['sh', '-c', `(while :; do sleep 1; : ${marker}; done) & echo ready; sleep 600`], {
     stop: stop.signal,
     // A moment after it says so, so the polite signal never lands while the shell is still starting its sleep.
     output: (chunk) => void (chunk.includes('ready') && setTimeout(() => stop.abort(), 200)),
   });
-  const stopped = await running;
   expect(stopped).toMatchObject({ code: -1, timedOut: false, out: 'ready\n' });
   expect(stopped.forced).toBeUndefined();
-  expect(Bun.spawnSync(['pgrep', '-f', marker]).stdout.toString()).toBe('');
+  expect(alive(marker)).toBe(0);
 
-  // Stopped after it says it ignores the polite signal, so the signal never comes before its trap is set.
-  const stubborn = new AbortController();
-  const forced = await runCommand(['sh', '-c', `trap '' TERM; echo ignoring; while :; do sleep 1; : ${marker}-stubborn; done`], {
-    stop: stubborn.signal,
-    output: (chunk) => void (chunk.includes('ignoring') && setTimeout(() => stubborn.abort(), 200)),
-  });
+  const forced = await stoppedAfterGrace(`trap '' TERM; echo ready; while :; do sleep 1; : ${marker}-stubborn; done`, `${marker}-stubborn`, (stopIt) => ({ stop: stopIt }));
   expect(forced).toMatchObject({ timedOut: false, forced: true });
-  expect(Bun.spawnSync(['pgrep', '-f', `${marker}-stubborn`]).stdout.toString()).toBe('');
-}, 15_000);
+});
 
 test('a stopped program whose output closes while something it started is still running ends only once that has', async () => {
   const marker = `stop-left-${process.pid}-${Date.now()}`;
-  const stop = new AbortController();
   // The launcher ends on the polite signal; what it started ignores it and has let go of the output, so the output
   // closes while that is still running, and only the forced signal ends it.
-  const stopped = await runCommand(['sh', '-c', `(trap '' TERM; echo ready; exec >/dev/null 2>&1; while :; do sleep 1; : ${marker}; done) & sleep 600`], {
-    stop: stop.signal,
-    output: (chunk) => void (chunk.includes('ready') && setTimeout(() => stop.abort(), 200)),
-  });
+  const stopped = await stoppedAfterGrace(`(trap '' TERM; echo ready; exec >/dev/null 2>&1; while :; do sleep 1; : ${marker}; done) & sleep 600`, marker, (stopIt) => ({ stop: stopIt }));
   expect(stopped).toMatchObject({ code: -1, timedOut: false, forced: true });
-  expect(Bun.spawnSync(['pgrep', '-f', marker]).stdout.toString()).toBe('');
-}, 15_000);
+});
 
 test('a time limit can be replaced as the output comes', async () => {
   const result = await runCommand(['sh', '-c', 'echo building; sleep 0.5; echo uploading; sleep 600'], {

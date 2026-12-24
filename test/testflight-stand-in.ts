@@ -4,7 +4,7 @@
 import { generateKeyPairSync, verify } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { TestFlightKey } from '../tauri/testflight/app-store-connect.ts';
 import { runCommand, type Run, type RunOptions, type RunResult } from '../command-line/run.ts';
@@ -273,7 +273,9 @@ export function scratch(prefix: string) {
   return { folder, done: () => rmSync(folder, { recursive: true, force: true }) };
 }
 
-const GIT_IDENTITY = ['-c', 'user.name=app', '-c', 'user.email=app@example.com', '-c', 'commit.gpgsign=false', '-c', 'init.defaultBranch=main'];
+// With git's own housekeeping off, which a commit otherwise starts as a process of its own, and none of its sample hooks,
+// which a test that copies a repository would copy too.
+const GIT_IDENTITY = ['-c', 'user.name=app', '-c', 'user.email=app@example.com', '-c', 'commit.gpgsign=false', '-c', 'init.defaultBranch=main', '-c', 'maintenance.auto=false', '-c', 'init.templateDir='];
 
 /**
  * The identity a program under test commits and writes refs as. Given an empty home folder with none, git makes one up
@@ -303,9 +305,10 @@ function gitItselfFolder(): string | null {
   return gitItself;
 }
 
-/** Runs git in `cwd` and gives its output, throwing on failure. */
+/** Runs git itself in `cwd` (pathWithGitItself says why) and gives its output, throwing on failure. */
 export function git(cwd: string, ...args: string[]): string {
-  const done = Bun.spawnSync(['git', ...GIT_IDENTITY, ...args], { cwd, stdout: 'pipe', stderr: 'pipe' });
+  const folder = gitItselfFolder();
+  const done = Bun.spawnSync([folder ? join(folder, 'git') : 'git', ...GIT_IDENTITY, ...args], { cwd, stdout: 'pipe', stderr: 'pipe' });
   if (done.exitCode !== 0) throw new Error(`git ${args.join(' ')}: ${done.stderr.toString()}`);
   return done.stdout.toString().trim();
 }
@@ -326,7 +329,17 @@ export function commit(folder: string, files: Record<string, string | Uint8Array
   }
   git(folder, 'add', '-A');
   git(folder, 'commit', '-q', '--allow-empty', '-m', message);
-  return git(folder, 'rev-parse', 'HEAD');
+  return headOf(folder);
+}
+
+/** The commit checked out in `folder`, read from its repository's files, with no git process. */
+export function headOf(folder: string): string {
+  const head = readFileSync(join(folder, '.git/HEAD'), 'utf8').trim();
+  const branch = head.match(/^ref: (.+)$/)?.[1];
+  if (!branch) return head;
+  const file = join(folder, '.git', branch);
+  // A branch git has packed has no file of its own.
+  return existsSync(file) ? readFileSync(file, 'utf8').trim() : git(folder, 'rev-parse', 'HEAD');
 }
 
 /** Adds `count` empty commits on top of the branch checked out, in one git process. */

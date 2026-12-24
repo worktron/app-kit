@@ -9,7 +9,7 @@ import type { RunOptions, RunResult } from '../command-line/run.ts';
 import { builtFrom, countsAsMacApp, decide, watch, type Limits } from '../tauri/mac-release/watch.ts';
 import { declaredEntries, repositoryOf } from '../tauri/watch-main.ts';
 import { tauriConfig, releaseNotFound } from './mac-release-stand-in.ts';
-import { commit, exit, git, GIT_IDENTITY_ENV, ok, pathWithGitItself, repository, scratch, standInRunner } from './testflight-stand-in.ts';
+import { commit, exit, git, GIT_IDENTITY_ENV, headOf, ok, pathWithGitItself, repository, scratch, standInRunner } from './testflight-stand-in.ts';
 
 // Each test runs real git a dozen or more times, so it is held to the fifteen seconds a test may take, not Bun's five.
 setDefaultTimeout(15_000);
@@ -34,7 +34,7 @@ let firstCommit: string;
 beforeAll(() => {
   seed = scratch('mac-watch-seed-');
   seedOrigin = repository(join(seed.folder, 'example-app'), APP);
-  firstCommit = git(seedOrigin, 'rev-parse', 'HEAD');
+  firstCommit = headOf(seedOrigin);
 });
 afterAll(() => seed.done());
 
@@ -127,7 +127,7 @@ const logLines = () => {
   return existsSync(file) ? readFileSync(file, 'utf8').trimEnd().split('\n') : [];
 };
 const at = (ms: number) => `${new Date(ms).toISOString()} example-app:`;
-const head = () => git(origin, 'rev-parse', 'HEAD');
+const head = () => headOf(origin);
 const short = (sha: string) => sha.slice(0, 7);
 
 test('a landing that changes the app is released by its own kit, with exact log lines and gh as the named account', async () => {
@@ -147,7 +147,7 @@ test('a landing that changes the app is released by its own kit, with exact log 
   expect(release!.options.env?.GIT_TERMINAL_PROMPT).toBe('0');
   expect(stand.named('gh release view')[0]!.options.env?.GH_TOKEN).toBe('gho_stand-in-token');
   // It built main's exact commit.
-  expect(git(join(folder(), 'example-app/checkout'), 'rev-parse', 'HEAD')).toBe(head());
+  expect(headOf(join(folder(), 'example-app/checkout'))).toBe(head());
   expect(readFileSync(join(folder(), 'example-app', `build-${git(origin, 'rev-list', '--count', 'HEAD')}.log`), 'utf8')).toContain('published Example App 0.1.4');
 });
 
@@ -341,7 +341,7 @@ test('gh that gives up on a slow keychain once is asked again, and the release r
 test('a Tauri project in a subfolder is judged and released from its folder', async () => {
   const subfolder = join(place.folder, 'timescale');
   repository(subfolder, { 'desktop/src-tauri/tauri.conf.json': APP['src-tauri/tauri.conf.json'], 'desktop/package.json': '{}\n', 'server/index.ts': 'serve\n' });
-  const first = git(subfolder, 'rev-parse', 'HEAD');
+  const first = headOf(subfolder);
   lastRelease = released('v0.1.3', first);
   commit(subfolder, { 'server/index.ts': 'serve more\n' });
   const urls = [`file://${subfolder}#desktop`];
@@ -363,7 +363,7 @@ function listed(repository: Listed) {
   return {
     nameWithOwner: repository.nameWithOwner,
     owner: { login: repository.owner ?? repository.nameWithOwner.split('/')[0]! },
-    ref: existsSync(folder) ? { target: { oid: git(folder, 'rev-parse', 'HEAD') } } : null,
+    ref: existsSync(folder) ? { target: { oid: headOf(folder) } } : null,
     object: packageJson === null ? null : { text: packageJson },
   };
 }
@@ -415,7 +415,7 @@ describe('apps that declare a Mac release in their own repository', () => {
   test('an app declared in a subfolder is judged and released from that folder', async () => {
     const timescale = join(place.folder, 'timescale');
     repository(timescale, { 'package.json': declares('desktop/'), 'desktop/src-tauri/tauri.conf.json': APP['src-tauri/tauri.conf.json'], 'desktop/package.json': '{}\n' });
-    lastRelease = released('v0.1.3', git(timescale, 'rev-parse', 'HEAD'));
+    lastRelease = released('v0.1.3', headOf(timescale));
     commit(timescale, { 'desktop/src/app.ts': 'export {};\n' });
     github([{ nameWithOwner: 'example/timescale' }]);
     const stand = await pass({ owners: ['example'] });

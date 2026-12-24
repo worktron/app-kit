@@ -1,11 +1,11 @@
 // The upload's stand-ins for Apple's side: an app's checkout as Tauri lays it out, Rust as rustup installs it, and
 // Tauri, codesign, altool, the keychain and 1Password as they answered in the first real uploads. Shared by the upload's
 // tests and by testflight-upload-child.ts, which the tests run as a process of its own to stop it.
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { runCommand } from '../command-line/run.ts';
-import { CERTIFICATE, CERTIFICATE_JSON, commit, exit, git, ITEM_JSON, KEY, ok, repository, SERIAL, standInRunner, TOKEN, type Answer, type StandInBuild } from './testflight-stand-in.ts';
+import { CERTIFICATE, CERTIFICATE_JSON, commit, exit, git, ITEM_JSON, KEY, ok, repository, scratch, SERIAL, standInRunner, TOKEN, type Answer, type StandInBuild } from './testflight-stand-in.ts';
 
 export const plist = (entries: string) =>
   `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n${entries}</dict>\n</plist>\n`;
@@ -206,11 +206,41 @@ export function signedProject(text: string, profileUuid: string): string {
 export const ICON_CONTENTS = JSON.stringify({ images: [{ size: '1024x1024', idiom: 'ios-marketing', filename: 'AppIcon-512@2x.png', scale: '1x' }], info: { version: 1, author: 'xcode' } });
 
 /**
+ * What `uploadFixture` makes, made once for each kind asked for and copied for every test, since making one starts eight
+ * git processes. `done` removes the ones made.
+ */
+export function uploadFixtures() {
+  const made = new Map<string, ReturnType<typeof scratch>>();
+  return {
+    copy(folder: string, appFolder = '', { share = false }: { share?: boolean } = {}) {
+      const kind = `${appFolder} ${share}`;
+      let first = made.get(kind);
+      if (!first) {
+        first = scratch('testflight-upload-first-');
+        made.set(kind, first);
+        uploadFixture(first.folder, appFolder, { share });
+      }
+      cpSync(first.folder, folder, { recursive: true });
+      // The clone's address for its origin and the stand-in rustc's answer name the folder they were made in.
+      for (const name of ['app/.git/config', 'cargo/bin/rustc']) {
+        const file = join(folder, name);
+        writeFileSync(file, readFileSync(file, 'utf8').replaceAll(first.folder, folder));
+      }
+      return { origin: join(folder, 'origin'), app: join(folder, 'app'), cargoHome: join(folder, 'cargo') };
+    },
+    done() {
+      for (const place of made.values()) place.done();
+      made.clear();
+    },
+  };
+}
+
+/**
  * An app's origin with main two commits long, its clone checked out at main, and a cargo folder holding rustc. With
  * `appFolder`, the Tauri project is in that subfolder of the repository, as Timescale's is in `desktop/`. With `share`,
  * its Xcode project holds a share extension sharing an App Group with the app.
  */
-export function uploadFixture(folder: string, appFolder = '', { share = false }: { share?: boolean } = {}) {
+function uploadFixture(folder: string, appFolder = '', { share = false }: { share?: boolean } = {}) {
   const inApp = (path: string) => (appFolder ? `${appFolder}/${path}` : path);
   const origin = repository(join(folder, 'origin'), {
     [inApp('src-tauri/tauri.conf.json')]: JSON.stringify({ identifier: 'app.pastthebreak', build: { frontendDist: '../dist' } }),

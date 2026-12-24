@@ -115,23 +115,33 @@ const FILES: Record<string, { mode: string; text: string | Buffer } | { submodul
 };
 
 /** git's answers, as landedAt gave them before it read in memory: a git process for every question. */
-function throughGit(dir: string, ref: string): Landed {
-  const git = (args: string[]) => {
-    const p = Bun.spawnSync(['git', '-C', dir, '-c', 'core.quotePath=false', ...args], { env, stdout: 'pipe', stderr: 'pipe' });
-    return { ok: p.exitCode === 0, out: p.stdout.toString() };
+function throughGit(dir: string, ref: string) {
+  const git = async (args: string[]) => {
+    const p = Bun.spawn(['git', '-C', dir, '-c', 'core.quotePath=false', ...args], { env, stdout: 'pipe', stderr: 'ignore' });
+    const out = await new Response(p.stdout).text();
+    return { ok: (await p.exited) === 0, out };
   };
   return {
-    tracked: git(['ls-tree', '-r', '--name-only', ref]).out.split('\n').filter(Boolean),
-    show: (file) => {
-      const shown = git(['show', `${ref}:${file}`]);
+    tracked: async () => (await git(['ls-tree', '-r', '--name-only', ref])).out.split('\n').filter(Boolean),
+    show: async (file: string) => {
+      const shown = await git(['show', `${ref}:${file}`]);
       return shown.ok ? shown.out : '';
     },
-    grep: (pattern, pathspecs) =>
-      git(['grep', '-l', '-E', pattern, ref, '--', ...pathspecs])
-        .out.split('\n')
+    grep: async (pattern: string, pathspecs: string[]) =>
+      (await git(['grep', '-l', '-E', pattern, ref, '--', ...pathspecs])).out
+        .split('\n')
         .filter(Boolean)
         .map((line) => line.slice(ref.length + 1)),
   };
+}
+
+/** Runs every one of `checks`, eight at a time, since each starts a git process. */
+async function eightAtATime(checks: (() => Promise<void>)[]) {
+  const left = [...checks];
+  const next = async () => {
+    for (let check = left.shift(); check; check = left.shift()) await check();
+  };
+  await Promise.all(Array.from({ length: 8 }, next));
 }
 
 beforeAll(() => {
@@ -164,24 +174,29 @@ test("every search and file read the entries make is answered as git answers it,
   const inMemory = landedAt(root, REF, env);
   const git = throughGit(root, REF);
   const asked: string[] = [];
+  // What git is asked once the entries are done, each question once however many entries ask it.
+  const checks = new Map<string, () => Promise<void>>();
   const compared: Landed = {
     tracked: inMemory.tracked,
     show: (file) => {
       asked.push(`show ${file}`);
-      expect({ file, text: inMemory.show(file) }).toEqual({ file, text: git.show(file) });
-      return inMemory.show(file);
+      const text = inMemory.show(file);
+      checks.set(`show ${file}`, async () => expect({ file, text }).toEqual({ file, text: await git.show(file) }));
+      return text;
     },
     grep: (pattern, pathspecs) => {
       asked.push(`grep ${pattern}`);
-      expect({ pattern, pathspecs, paths: inMemory.grep(pattern, pathspecs) }).toEqual({ pattern, pathspecs, paths: git.grep(pattern, pathspecs) });
-      return inMemory.grep(pattern, pathspecs);
+      const paths = inMemory.grep(pattern, pathspecs);
+      checks.set(JSON.stringify([pattern, pathspecs]), async () => expect({ pattern, pathspecs, paths }).toEqual({ pattern, pathspecs, paths: await git.grep(pattern, pathspecs) }));
+      return paths;
     },
   };
-  expect(inMemory.tracked).toEqual(git.tracked);
+  expect(inMemory.tracked).toEqual(await git.tracked());
   for (const entry of FEATURES) {
     expect(entry.appliesTo(compared)).toBe(true);
     await entry.present(compared, async () => ({ failed: 'these tests never ask Apple' }));
   }
+  await eightAtATime([...checks.values()]);
   // The entries read files and search the path rules' edges, so the comparison above is not empty.
   expect(asked.filter((each) => each.startsWith('show ')).length).toBeGreaterThan(2);
   expect(asked.filter((each) => each.startsWith('grep ')).length).toBeGreaterThan(20);
@@ -199,9 +214,9 @@ test("every search and file read the entries make is answered as git answers it,
     Bun.spawnSync = spawnSync;
   }
   expect(spawned).toEqual(['git', 'git']);
-}, 15_000); // git runs once for every search it is compared on, a hundred processes, so it has the fifteen seconds a test may take.
+});
 
-test("the path rules' edges are answered as git answers them", () => {
+test("the path rules' edges are answered as git answers them", async () => {
   const inMemory = landedAt(root, REF, env);
   const git = throughGit(root, REF);
   const asks: [string, string[]][] = [
@@ -223,7 +238,11 @@ test("the path rules' edges are answered as git answers them", () => {
     // A dot matches the \r of a Windows line end.
     [';.$', [':(glob)**/*.ts']],
   ];
-  for (const [pattern, pathspecs] of asks) expect({ pattern, pathspecs, paths: inMemory.grep(pattern, pathspecs) }).toEqual({ pattern, pathspecs, paths: git.grep(pattern, pathspecs) });
+  await eightAtATime(
+    asks.map(([pattern, pathspecs]) => async () => {
+      expect({ pattern, pathspecs, paths: inMemory.grep(pattern, pathspecs) }).toEqual({ pattern, pathspecs, paths: await git.grep(pattern, pathspecs) });
+    }),
+  );
 });
 
 test('a pathspec or pattern git could read differently from the in-memory search is refused, never guessed', () => {

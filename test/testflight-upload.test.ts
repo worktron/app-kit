@@ -1,7 +1,7 @@
 // `app-kit testflight upload`: the checks before a build, the build's environment, the checks on the built app, the
 // upload with the key in a folder of its own, and the wait for Apple's processing, against stand-ins for Tauri, altool,
 // codesign, the keychain, 1Password and App Store Connect, in a real git repository reached over file://.
-import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
+import { afterAll, afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { runCommand } from '../command-line/run.ts';
 import { LSREGISTER } from '../tauri/built-apps.ts';
@@ -35,16 +35,19 @@ import {
   SHARE_ID,
   signedProject,
   tauriCli,
-  uploadFixture,
+  uploadFixtures,
   XCODE_PROJECT,
   XCODE_PROJECT_FILE,
   XCODE_PROJECT_WITH_SHARE,
   type Apple,
 } from './testflight-apple-stand-in.ts';
-import { appStoreConnect, CERTIFICATE, CERTIFICATE_RECORD, commit, git, GIT_IDENTITY_ENV, KEY, profileContent, scratch, TOKEN } from './testflight-stand-in.ts';
+import { appStoreConnect, CERTIFICATE, CERTIFICATE_RECORD, commit, git, GIT_IDENTITY_ENV, KEY, pathWithGitItself, profileContent, scratch, TOKEN } from './testflight-stand-in.ts';
 
 // Each test runs real git a dozen or more times, so it is held to the fifteen seconds a test may take, not Bun's five.
 setDefaultTimeout(15_000);
+
+const fixtures = uploadFixtures();
+afterAll(() => fixtures.done());
 
 let place: ReturnType<typeof scratch>;
 let origin: string;
@@ -57,7 +60,7 @@ const TIME_SENSITIVE = '\t<key>com.apple.developer.usernotifications.time-sensit
 
 beforeEach(async () => {
   place = scratch('testflight-upload-');
-  ({ origin, app, cargoHome } = uploadFixture(place.folder));
+  ({ origin, app, cargoHome } = fixtures.copy(place.folder));
   asc = await appStoreConnect({ bundleId: 'app.pastthebreak' });
 });
 
@@ -69,6 +72,7 @@ afterEach(async () => {
 async function runUpload(stand: ReturnType<typeof apple>, overrides: Partial<UploadOptions> = {}) {
   const printed: string[] = [];
   let clock = 0;
+  const env = overrides.env ?? { PATH: '/usr/bin:/bin', HOME: place.folder, CARGO_HOME: cargoHome };
   const code = await upload({
     cwd: app,
     tokenOnly: false,
@@ -83,9 +87,9 @@ async function runUpload(stand: ReturnType<typeof apple>, overrides: Partial<Upl
     fail: (line) => printed.push(`! ${line}`),
     output: () => {},
     ...overrides,
-    // An identity for the upload's git, under a home folder with none (testflight-stand-in.ts says why); its git only
-    // reads, so the path stays as each test pins it.
-    env: { ...GIT_IDENTITY_ENV, ...(overrides.env ?? { PATH: '/usr/bin:/bin', HOME: place.folder, CARGO_HOME: cargoHome }) },
+    // An identity for the upload's git, under a home folder with none, and git itself ahead of the path each test pins
+    // (testflight-stand-in.ts says why).
+    env: { ...GIT_IDENTITY_ENV, ...env, PATH: pathWithGitItself(env.PATH) },
   });
   return { code, printed };
 }
@@ -122,7 +126,7 @@ test('run from a Tauri project in a subfolder, it puts back only the values Taur
   // Timescale's layout: the Tauri project and its packages in desktop/, the repository's root above it.
   const sub = scratch('testflight-upload-subfolder-');
   try {
-    const fixture = uploadFixture(sub.folder, 'desktop');
+    const fixture = fixtures.copy(sub.folder, 'desktop');
     const desktop = join(fixture.app, 'desktop');
     const stand = appleFor(desktop, asc.builds);
     const { code } = await runUpload(stand, { cwd: desktop, env: { PATH: '/usr/bin:/bin', HOME: sub.folder, CARGO_HOME: fixture.cargoHome }, home: sub.folder });
@@ -208,34 +212,37 @@ test('a commit main merged from a branch is refused: its count can name another 
   expect((await runUpload(apple())).code).toBe(1);
 });
 
-test('an App Store icon with see-through pixels, or none at all, is refused before anything is built', async () => {
-  // metamax's first upload: `tauri icon` wrote its App Store icon with pixels at 254 of 255, and altool refused it after
-  // the whole build, with 90717.
+describe('the App Store icon, before anything is built', () => {
   const icon = `${ICON_SET}/AppIcon-512@2x.png`;
   const contents = `${ICON_SET}/Contents.json`;
-  const xcodeForm = JSON.stringify({
-    images: [
-      { filename: 'AppIcon-iOS.png', idiom: 'universal', platform: 'ios', size: '1024x1024' },
-      { appearances: [{ appearance: 'luminosity', value: 'dark' }], filename: 'AppIcon-dark.png', idiom: 'universal', platform: 'ios', size: '1024x1024' },
-    ],
-  });
-  // getter's and Urge Surfer's: an alpha channel with every pixel at 255, which Apple took.
-  commit(origin, { [icon]: rgba(255) });
-  git(app, 'pull', '-q');
-  expect((await runUpload(apple())).code).toBe(0);
-
-  git(origin, 'rm', '-q', icon);
-  git(origin, 'commit', '-q', '-m', 'no icon');
-  git(app, 'pull', '-q');
-  const missing = await runUpload(apple());
-  expect(missing.printed).toEqual([`! the App Store icon ${icon} is missing: draw the iPhone icons with app-kit icons render --icon-set ${ICON_SET} (app-kit's README, icons), and commit them`]);
-  for (const [files, refusal] of [
-    [{ [icon]: rgba(254) }, `! the App Store icon ${icon} has see-through pixels (the least opaque is 254 of 255), which App Store Connect refuses after the whole build (90717): draw the iPhone icons with app-kit icons render --icon-set ${ICON_SET} (app-kit's README, icons), and commit them`],
-    [{ [icon]: 'not a picture' }, `! the App Store icon ${icon} is not a PNG that can be read`],
-    [{ [contents]: JSON.stringify({ images: [{ size: '60x60', idiom: 'iphone', filename: 'AppIcon-60x60@2x.png', scale: '2x' }] }) }, `! ${ICON_SET} has no App Store icon`],
-  ] as const) {
+  /** Commits `files` to main and brings the app's checkout up to it. */
+  const land = (files: Record<string, string | Uint8Array>) => {
     commit(origin, files);
     git(app, 'pull', '-q');
+  };
+
+  test('an alpha channel with every pixel at 255 goes up', async () => {
+    // getter's and Urge Surfer's, which Apple took.
+    land({ [icon]: rgba(255) });
+    expect((await runUpload(apple())).code).toBe(0);
+  });
+
+  test('a missing icon is refused', async () => {
+    git(origin, 'rm', '-q', icon);
+    git(origin, 'commit', '-q', '-m', 'no icon');
+    git(app, 'pull', '-q');
+    const missing = await runUpload(apple());
+    expect(missing.printed).toEqual([`! the App Store icon ${icon} is missing: draw the iPhone icons with app-kit icons render --icon-set ${ICON_SET} (app-kit's README, icons), and commit them`]);
+  });
+
+  test.each([
+    // metamax's first upload: `tauri icon` wrote its App Store icon with pixels at 254 of 255, and altool refused it
+    // after the whole build, with 90717.
+    ['with see-through pixels', { [icon]: rgba(254) }, `! the App Store icon ${icon} has see-through pixels (the least opaque is 254 of 255), which App Store Connect refuses after the whole build (90717): draw the iPhone icons with app-kit icons render --icon-set ${ICON_SET} (app-kit's README, icons), and commit them`],
+    ['that is no picture', { [icon]: 'not a picture' }, `! the App Store icon ${icon} is not a PNG that can be read`],
+    ['its set does not list', { [contents]: JSON.stringify({ images: [{ size: '60x60', idiom: 'iphone', filename: 'AppIcon-60x60@2x.png', scale: '2x' }] }) }, `! ${ICON_SET} has no App Store icon`],
+  ] as [string, Record<string, string | Uint8Array>, string][])('an icon %s is refused', async (_, files, refusal) => {
+    land(files);
     const stand = apple();
     const { code, printed } = await runUpload(stand);
     expect(code).toBe(1);
@@ -245,12 +252,22 @@ test('an App Store icon with see-through pixels, or none at all, is refused befo
     expect(stand.named('rustc')).toEqual([]);
     expect(stand.named('op')).toEqual([]);
     expect(stand.named('tauri')).toEqual([]);
-  }
+  });
 
-  // Xcode's one-size form: the light entry is the App Store icon; the dark one, which Apple wants see-through, is not.
-  commit(origin, { [contents]: xcodeForm, [`${ICON_SET}/AppIcon-iOS.png`]: rgb(), [`${ICON_SET}/AppIcon-dark.png`]: rgba(0) });
-  git(app, 'pull', '-q');
-  expect((await runUpload(apple())).code).toBe(0);
+  test("Xcode's one-size form goes up by its light entry, whatever its dark one holds", async () => {
+    // The light entry is the App Store icon; the dark one, which Apple wants see-through, is not.
+    land({
+      [contents]: JSON.stringify({
+        images: [
+          { filename: 'AppIcon-iOS.png', idiom: 'universal', platform: 'ios', size: '1024x1024' },
+          { appearances: [{ appearance: 'luminosity', value: 'dark' }], filename: 'AppIcon-dark.png', idiom: 'universal', platform: 'ios', size: '1024x1024' },
+        ],
+      }),
+      [`${ICON_SET}/AppIcon-iOS.png`]: rgb(),
+      [`${ICON_SET}/AppIcon-dark.png`]: rgba(0),
+    });
+    expect((await runUpload(apple())).code).toBe(0);
+  });
 });
 
 test('without the token, a watcher run reads nothing and builds nothing; a run by hand uses the signed-in op', async () => {
@@ -277,18 +294,19 @@ test('a compile failure exits 3 and a signing failure exits 1, and both put the 
   expect(git(app, 'status', '--porcelain')).toBe('');
 });
 
-test('a build that does not answer the export question, or carries the wrong number or a development signature, never goes up', async () => {
-  for (const [options, problem] of [
-    [{ encryption: false }, 'does not say ITSAppUsesNonExemptEncryption false'],
-    [{ version: () => '0.1.0' }, `its CFBundleVersion is 0.1.0, not the build number`],
-    [{ entitlements: ENTITLEMENTS_DEVELOPMENT }, 'its aps-environment is development, not production'],
-  ] as const) {
-    const stand = apple(options);
-    const { code, printed } = await runUpload(stand);
-    expect(code).toBe(1);
-    expect(printed.at(-1)).toContain(problem);
-    expect(stand.named('altool')).toEqual([]);
-  }
+test.each([
+  ['does not answer the export question', { encryption: false }, 'does not say ITSAppUsesNonExemptEncryption false'],
+  ['carries the wrong number', { version: () => '0.1.0' }, 'its CFBundleVersion is 0.1.0, not the build number'],
+  ['carries a development signature', { entitlements: ENTITLEMENTS_DEVELOPMENT }, 'its aps-environment is development, not production'],
+])('a build that %s never goes up', async (_what, options, problem) => {
+  const stand = apple(options);
+  const { code, printed } = await runUpload(stand);
+  expect(code).toBe(1);
+  expect(printed.at(-1)).toContain(problem);
+  expect(stand.named('altool')).toEqual([]);
+});
+
+test('a build signed for push notifications in production goes up', async () => {
   expect((await runUpload(apple({ entitlements: ENTITLEMENTS_PUSH }))).code).toBe(0);
 });
 
@@ -375,29 +393,27 @@ test('processing that fails, or takes more than thirty minutes, exits 1', async 
   expect(slow.printed.at(-1)).toBe(`! build ${count()} was uploaded, but Apple had not processed it in 30 minutes (PROCESSING)`);
 });
 
-test('stopped by the watcher\'s time limit, the upload stops the programs it started, removes the key, puts the plists back and deletes the apps its build left', async () => {
-  for (const at of ['build', 'altool'] as const) {
-    const marker = join(place.folder, `hang-${at}`);
-    const left = leftApps();
-    // As the watcher runs it: under caffeinate, which ends at once on the signal, in a process group of its own,
-    // signalled once the step is under way.
-    const stopped = await runCommand(['caffeinate', '-i', 'bun', join(import.meta.dir, 'testflight-upload-child.ts'), app, cargoHome, at, marker], {
-      output: (chunk) => (chunk.includes(`hanging ${marker}`) ? 0 : undefined),
-    });
-    expect(stopped.timedOut).toBe(true);
-    expect(stopped.out).toContain('[testflight] stopped by SIGTERM; stopping the programs it started and removing the key');
-    // The hanging program was in a group of its own, out of reach of the signal to the upload's group.
-    expect(Bun.spawnSync(['pgrep', '-f', marker]).stdout.toString()).toBe('');
-    expect(git(app, 'status', '--porcelain')).toBe('');
-    if (at === 'altool') expect(existsSync(readFileSync(`${marker}.keys`, 'utf8'))).toBe(false);
-    // Stopped once its build had started, the upload deleted the apps the build leaves.
-    for (const path of [left.archived, left.xcodeCopy]) expect(existsSync(path)).toBe(false);
-    // Stopped mid-build, Tauri's keychain, which holds the private key, and its copy of the profile are removed too.
-    const keychains = join(place.folder, 'Library/Keychains');
-    expect(existsSync(keychains) ? readdirSync(keychains).filter((name) => !name.startsWith('.')) : []).toEqual([]);
-    const copies = join(place.folder, 'Library/MobileDevice/Provisioning Profiles');
-    expect(existsSync(copies) ? readdirSync(copies) : []).toEqual([]);
-  }
+test.each(['build', 'altool'] as const)("stopped by the watcher's time limit during %s, the upload stops the programs it started, removes the key, puts the plists back and deletes the apps its build left", async (at) => {
+  const marker = join(place.folder, `hang-${at}`);
+  const left = leftApps();
+  // As the watcher runs it: under caffeinate, which ends at once on the signal, in a process group of its own,
+  // signalled once the step is under way.
+  const stopped = await runCommand(['caffeinate', '-i', 'bun', join(import.meta.dir, 'testflight-upload-child.ts'), app, cargoHome, at, marker], {
+    output: (chunk) => (chunk.includes(`hanging ${marker}`) ? 0 : undefined),
+  });
+  expect(stopped.timedOut).toBe(true);
+  expect(stopped.out).toContain('[testflight] stopped by SIGTERM; stopping the programs it started and removing the key');
+  // The hanging program was in a group of its own, out of reach of the signal to the upload's group.
+  expect(Bun.spawnSync(['pgrep', '-f', marker]).stdout.toString()).toBe('');
+  expect(git(app, 'status', '--porcelain')).toBe('');
+  if (at === 'altool') expect(existsSync(readFileSync(`${marker}.keys`, 'utf8'))).toBe(false);
+  // Stopped once its build had started, the upload deleted the apps the build leaves.
+  for (const path of [left.archived, left.xcodeCopy]) expect(existsSync(path)).toBe(false);
+  // Stopped mid-build, Tauri's keychain, which holds the private key, and its copy of the profile are removed too.
+  const keychains = join(place.folder, 'Library/Keychains');
+  expect(existsSync(keychains) ? readdirSync(keychains).filter((name) => !name.startsWith('.')) : []).toEqual([]);
+  const copies = join(place.folder, 'Library/MobileDevice/Provisioning Profiles');
+  expect(existsSync(copies) ? readdirSync(copies) : []).toEqual([]);
 });
 
 describe('signing with the certificate from 1Password', () => {
@@ -577,7 +593,7 @@ describe('signing with the certificate from 1Password', () => {
   test('a Tauri CLI a workspace hoists to the repository root is found', async () => {
     const sub = scratch('testflight-upload-hoisted-');
     try {
-      const fixture = uploadFixture(sub.folder, 'desktop');
+      const fixture = fixtures.copy(sub.folder, 'desktop');
       const desktop = join(fixture.app, 'desktop');
       rmSync(join(desktop, 'node_modules'), { recursive: true });
       tauriCli(fixture.app, '2.12.4');
@@ -609,7 +625,7 @@ describe('signing with the certificate from 1Password', () => {
 describe('an app with a share extension', () => {
   /** The app's checkout, with a share extension in its Xcode project, and App Store Connect as the test sets it. */
   const share = async (config: Omit<Parameters<typeof appStoreConnect>[0], 'bundleId'> = {}) => {
-    ({ origin, app, cargoHome } = uploadFixture(join(place.folder, 'share'), '', { share: true }));
+    ({ origin, app, cargoHome } = fixtures.copy(join(place.folder, 'share'), '', { share: true }));
     await asc.stop();
     asc = await appStoreConnect({ bundleId: 'app.pastthebreak', ...config });
   };
@@ -631,6 +647,9 @@ describe('an app with a share extension', () => {
   const timeSensitiveSignature = () => groupEntitlements('app.pastthebreak').replace('\t<key>get-task-allow</key>', `${TIME_SENSITIVE}\t<key>get-task-allow</key>`);
   const xcodeProfile = (uuid: string) => join(place.folder, 'Library/Developer/Xcode/UserData/Provisioning Profiles', `${uuid}.mobileprovision`);
 
+  /** The profile the upload makes for the extension once it has registered its App ID, as App Store Connect then lists it. */
+  const madeForShare = withGroup('PROFILE2', 'uuid-0002', 'BUNDLE0003');
+
   test("each target signs with its own profile: the extension's App ID is registered, its profile made, and the export lists it", async () => {
     // The app's profile allows the group; the team has no App ID for the extension yet, and Apple has the group assigned to it once registered.
     await share({ profiles: [withGroup('APP', 'uuid-app0')], groups: { [SHARE_ID]: [GROUP] } });
@@ -641,7 +660,7 @@ describe('an app with a share extension', () => {
     expect(asc.madeBundles).toEqual([{ identifier: SHARE_ID, name: 'app-kit app pastthebreak share', platform: 'IOS' }]);
     expect(asc.requests.filter((request) => request === 'POST /v1/profiles')).toHaveLength(1);
     const made = asc.profiles.at(-1)!;
-    expect(made.bundle).toBe('BUNDLE0003');
+    expect(made).toEqual(madeForShare);
     // Tauri signs the app with the app's profile; the extension's configurations were signed by hand with its own.
     expect(stand.named('tauri ios build')[0].options.env?.IOS_MOBILE_PROVISION).toBe(profileContent('uuid-app0', [GROUP]));
     const during = stand.during.project!;
@@ -662,12 +681,14 @@ describe('an app with a share extension', () => {
     expect(existsSync(xcodeProfile('uuid-app0'))).toBe(true);
     expect(readFileSync(xcodeProfile(made.uuid))).toEqual(Buffer.from(made.content, 'base64'));
     expect(git(app, 'status', '--porcelain')).toBe('');
-    // The next upload reuses both, registering and making nothing.
-    const again = asc.requests.length;
-    commit(origin, { 'src/next.ts': 'export {};\n' });
-    git(app, 'pull', '-q');
-    expect((await runUpload(apple())).code).toBe(0);
-    expect(asc.requests.slice(again).filter((request) => request.startsWith('POST'))).toEqual([]);
+  });
+
+  test("the upload after the one that registered the extension reuses its App ID and its profile, making nothing", async () => {
+    await share({ profiles: [withGroup('APP', 'uuid-app0'), madeForShare], bundles: [SHARE_ID] });
+    const stand = apple();
+    expect((await runUpload(stand)).code).toBe(0);
+    expect(stand.during.project).toContain(`PROVISIONING_PROFILE_SPECIFIER = "${madeForShare.uuid}";`);
+    expect(asc.requests.filter((request) => request.startsWith('POST'))).toEqual([]);
   });
 
   test('an active profile without the App Group stops the upload before the build, with the steps for every App ID on one line, and makes nothing', async () => {
