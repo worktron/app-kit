@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, webkit, type Browser, type Page } from '@playwright/test';
 import { standInTicket } from '../../authentication/stand-in';
-import { fakeTauri, handOverSignIn, windowAsksForSignIn } from '../../tauri/playwright';
+import { fakeTauri, handOverSignIn, loadWithSignIn, windowAsksForSignIn } from '../../tauri/playwright';
+import { expectQuietSignIn } from '../playwright';
+import { webkitWithoutDockIcon } from '../playwright-webkit.js';
 
 // The sign-in record of a Google sign-in of the Mac app, as the server's log has it: the window, on the fake shell, opens
 // the browser; the browser tab, in a profile of its own as the default browser is, goes to Google, comes back and hands
@@ -147,4 +149,35 @@ test('a Google sign-in of the Mac app leaves one record in the server log: each 
 
   await windowProfile.close();
   await browserProfile.close();
+});
+
+/** The Mac window's sign-in when the shell loads its page again with what the browser handed over. */
+async function loadsAgainQuietly(browser: Browser, baseURL: string) {
+  const profile = await browser.newContext({ userAgent: MAC_WINDOW, baseURL });
+  const window = await profile.newPage();
+  await fakeTauri(window, { macApp: true });
+  await answerInPage(window, {
+    '/api/items': () => ({ items: [] }),
+    '/api/desktop-sign-in/redeem': ({ code }) => ({ ticket: code }),
+    '/api/desktop-sign-in/taken': () => ({}),
+  });
+  await window.goto('/');
+  const nonce = await windowAsksForSignIn(window, () => window.getByRole('button', { name: 'Continue with Google' }).click());
+  // The shell loads the page with the sign-in in its address when the page is not yet listening for it.
+  await expectQuietSignIn(window, () => loadWithSignIn(window, { ticket: standInTicket('chosen@example.com'), nonce }));
+  await expect(window.getByRole('heading', { name: APP })).toBeVisible();
+  await profile.close();
+}
+
+test('a Mac window that loads again to take the sign-in shows the name, then the app, never the sign-in screen', async ({ browser, baseURL }) => {
+  await loadsAgainQuietly(browser, baseURL!);
+});
+
+test("and in WebKit, the Mac window's engine", async ({ baseURL }) => {
+  const browser = await webkit.launch(webkitWithoutDockIcon());
+  try {
+    await loadsAgainQuietly(browser, baseURL!);
+  } finally {
+    await browser.close();
+  }
 });

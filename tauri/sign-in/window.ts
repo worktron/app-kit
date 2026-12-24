@@ -166,13 +166,17 @@ export function resetDesktopSignIn(): void {
   take = null;
 }
 
+const SIGNING_IN = { state: 'signing-in' } as const;
+
 export type DesktopSignInWindow = { state: 'waiting' } | { state: 'signing-in' } | { state: 'signed-in' } | { state: 'failed'; message: string };
 
 /**
  * In the desktop app's window: signs in with each link the browser hands over. The first is taken; any that come while
  * it is being taken, as from a second click on the browser's Open the app, are dropped. Signed in already, a link is
  * dropped rather than held, so it is never tried after a later sign-out. The app draws what the state says: its
- * wordmark alone while signing in, never its sign-in screen, and that screen with the message after a failure.
+ * wordmark alone while signing in, never its sign-in screen, and that screen with the message after a failure. A link
+ * held from before the first render, as when the shell loads the page with one, reads as signing in from that render on:
+ * the effect that takes it runs only after the browser may have painted, and the sign-in screen would show until then.
  * On an iPhone the sign-in gate does all of this when given `iphoneSignInForGate`; an app that gives it calls this
  * nowhere, since only one listener takes the hand-back.
  */
@@ -191,7 +195,7 @@ export function useDesktopSignInWindow(session: Pick<ProviderSession, 'loaded' |
       if (latest.current.person || taking.current) return;
       taking.current = true;
       recordSignInStep('window-signing-in');
-      setNow({ state: 'signing-in' });
+      setNow(SIGNING_IN);
       void takeDesktopSignIn(latest.current, link).then((outcome) => {
         taking.current = false;
         recordSignInStep(outcome.ok ? 'window-signed-in' : 'window-refused');
@@ -210,5 +214,5 @@ export function useDesktopSignInWindow(session: Pick<ProviderSession, 'loaded' |
     };
   }, [loaded]);
 
-  return now;
+  return loaded && !session.person && held ? SIGNING_IN : now;
 }

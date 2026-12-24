@@ -322,6 +322,25 @@ test('a page loaded with a link, by a shell whose page could not take it where i
   await waitFor(() => expect(heading()).toBe('Signed in as ana@example.com'));
 });
 
+test('a page loaded with a link says it is signing in from its first render, never that it waits, so no sign-in screen is drawn before it', async () => {
+  const { codeFor } = serveDesktopSignIn(() => 'ana@example.com');
+  const nonce = nonceIn(desktopSignInAddress({ account: 'ana@example.com' }));
+  window.history.replaceState(null, '', `/#${new URLSearchParams({ [TICKET_PARAM]: await codeFor(nonce), [NONCE_PARAM]: nonce })}`);
+  listenForDesktopSignIn();
+  const said: string[] = [];
+  const provider = standInSignIn();
+  function Says() {
+    const session = provider.useSession();
+    const { state } = useDesktopSignInWindow(session);
+    said.push(`${state}, ${session.person ? 'signed in' : 'signed out'}`);
+    return null;
+  }
+  render(<Says />);
+  await waitFor(() => expect(said.at(-1)).toBe('signed-in, signed in'));
+  expect(said.filter((step) => step.endsWith('signed out')).filter((step) => step !== 'signing-in, signed out')).toEqual([]);
+  expect(said[0]).toBe('signing-in, signed out');
+});
+
 test('signed in already, a link is dropped, and never tried after a later sign-out', async () => {
   const { sent } = serveDesktopSignIn(() => 'bo@example.com');
   const nonce = nonceIn(desktopSignInAddress({ account: 'ana@example.com' }));
