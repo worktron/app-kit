@@ -1,6 +1,6 @@
 // What every command-line tool ships (app-kit/command-line): the version line, help and wrong usage, color, the
 // browser opened only for a person, the worktree warning, the 1Password read, and the runner's time limit.
-import { expect, jest, test } from 'bun:test';
+import { afterEach, expect, jest, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -339,15 +339,30 @@ test('a program past its time limit is stopped with everything it started, and o
 /** How many programs run with `marker` in their command line. */
 const alive = (marker: string) => Bun.spawnSync(['pgrep', '-f', marker]).stdout.toString().split('\n').filter(Boolean).length;
 
+/** The process groups of the programs below that have not ended, which ignore the polite signal. */
+const stubborn = new Set<number>();
+// A test that fails before the forced signal is due would leave its program running, its clock never moved that far.
+afterEach(() => {
+  for (const group of stubborn) {
+    try {
+      process.kill(-group, 'SIGKILL');
+    } catch {
+      // it has ended
+    }
+  }
+  stubborn.clear();
+});
+
 /**
- * Runs `script` until `stopIt` stops it, once it has said it is ready, with the five seconds of grace on a clock this
- * moves: the programs and the signals are real, and only the wait between the polite signal and the forced one is not
- * sat through. Holds that one program with `marker` outlives the polite signal up to the last millisecond.
+ * Runs `script` until `stopIt` stops it, once it has said `ready` with its process group, with the five seconds of grace
+ * on a clock this moves: the programs and the signals are real, and only the wait between the polite signal and the
+ * forced one is not sat through. Holds that a program with `marker` outlives the polite signal up to the last
+ * millisecond.
  */
 async function stoppedAfterGrace(script: string, marker: string, options: (stopIt: AbortSignal) => RunOptions) {
   const stop = new AbortController();
-  let ready = () => {};
-  const said = new Promise<void>((done) => {
+  let ready = (_group: number) => {};
+  const said = new Promise<number>((done) => {
     ready = done;
   });
   // The real clock, for the moments the programs themselves need.
@@ -360,13 +375,15 @@ async function stoppedAfterGrace(script: string, marker: string, options: (stopI
     const running = runCommand(['sh', '-c', script], {
       ...given,
       output: (chunk, stream) => {
-        if (chunk.includes('ready')) ready();
+        const [, group] = /ready (\d+)/.exec(chunk) ?? [];
+        if (group) ready(Number(group));
         return given.output?.(chunk, stream);
       },
     }).finally(() => {
       settled = true;
     });
-    await said;
+    const group = await said;
+    stubborn.add(group);
     // A moment after it says so, so the polite signal never lands while the shell is still starting its sleep.
     await moment(200);
     stop.abort();
@@ -378,7 +395,8 @@ async function stoppedAfterGrace(script: string, marker: string, options: (stopI
       await moment(1);
     }
     jest.advanceTimersByTime(49);
-    expect(alive(marker)).toBe(1);
+    // At least one: a shell about to start its next sleep is counted twice for an instant.
+    expect(alive(marker)).toBeGreaterThan(0);
     expect(settled).toBe(false);
     jest.advanceTimersByTime(1);
     // The forced signal went out on that millisecond, and nothing here outlives it.
@@ -388,6 +406,7 @@ async function stoppedAfterGrace(script: string, marker: string, options: (stopI
       await moment(1);
       jest.advanceTimersByTime(50);
     }
+    stubborn.delete(group);
     return await running;
   } finally {
     jest.useRealTimers();
@@ -397,7 +416,7 @@ async function stoppedAfterGrace(script: string, marker: string, options: (stopI
 test('a program in a stopped group that ignores the polite signal is forced to stop after the grace period', async () => {
   const marker = `ignores-term-${process.pid}-${Date.now()}`;
   // The first program ends on the polite signal; the one it started ignores it and holds the output open.
-  const stopped = await stoppedAfterGrace(`(trap '' TERM; echo ready; while :; do sleep 1; : ${marker}; done) & sleep 600`, marker, () => ({
+  const stopped = await stoppedAfterGrace(`(trap '' TERM; echo ready $$; while :; do sleep 1; : ${marker}; done) & sleep 600`, marker, () => ({
     output: (chunk) => (chunk.includes('ready') ? 0 : undefined),
   }));
   expect(stopped).toMatchObject({ code: -1, timedOut: true });
@@ -415,7 +434,7 @@ test('a program run until told stops with everything it started when its stop is
   expect(stopped.forced).toBeUndefined();
   expect(alive(marker)).toBe(0);
 
-  const forced = await stoppedAfterGrace(`trap '' TERM; echo ready; while :; do sleep 1; : ${marker}-stubborn; done`, `${marker}-stubborn`, (stopIt) => ({ stop: stopIt }));
+  const forced = await stoppedAfterGrace(`trap '' TERM; echo ready $$; while :; do sleep 1; : ${marker}-stubborn; done`, `${marker}-stubborn`, (stopIt) => ({ stop: stopIt }));
   expect(forced).toMatchObject({ timedOut: false, forced: true });
 });
 
@@ -423,7 +442,7 @@ test('a stopped program whose output closes while something it started is still 
   const marker = `stop-left-${process.pid}-${Date.now()}`;
   // The launcher ends on the polite signal; what it started ignores it and has let go of the output, so the output
   // closes while that is still running, and only the forced signal ends it.
-  const stopped = await stoppedAfterGrace(`(trap '' TERM; echo ready; exec >/dev/null 2>&1; while :; do sleep 1; : ${marker}; done) & sleep 600`, marker, (stopIt) => ({ stop: stopIt }));
+  const stopped = await stoppedAfterGrace(`(trap '' TERM; echo ready $$; exec >/dev/null 2>&1; while :; do sleep 1; : ${marker}; done) & sleep 600`, marker, (stopIt) => ({ stop: stopIt }));
   expect(stopped).toMatchObject({ code: -1, timedOut: false, forced: true });
 });
 

@@ -1,7 +1,7 @@
 // `app-kit testflight upload`: the checks before a build, the build's environment, the checks on the built app, the
 // upload with the key in a folder of its own, and the wait for Apple's processing, against stand-ins for Tauri, altool,
 // codesign, the keychain, 1Password and App Store Connect, in a real git repository reached over file://.
-import { afterAll, afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { runCommand } from '../command-line/run.ts';
 import { LSREGISTER } from '../tauri/built-apps.ts';
@@ -72,13 +72,11 @@ afterEach(async () => {
 async function runUpload(stand: ReturnType<typeof apple>, overrides: Partial<UploadOptions> = {}) {
   const printed: string[] = [];
   let clock = 0;
-  const env = overrides.env ?? { PATH: '/usr/bin:/bin', HOME: place.folder, CARGO_HOME: cargoHome };
+  // The test's own checkout, home folder and App Store Connect, read only when the call gives none of its own.
+  const { cwd = app, home = place.folder, appStoreConnect = asc.options, env = { PATH: '/usr/bin:/bin', HOME: home, CARGO_HOME: cargoHome } } = overrides;
   const code = await upload({
-    cwd: app,
     tokenOnly: false,
     run: stand.run,
-    home: place.folder,
-    appStoreConnect: asc.options,
     now: () => clock,
     sleep: async (ms) => {
       clock += ms;
@@ -87,6 +85,9 @@ async function runUpload(stand: ReturnType<typeof apple>, overrides: Partial<Upl
     fail: (line) => printed.push(`! ${line}`),
     output: () => {},
     ...overrides,
+    cwd,
+    home,
+    appStoreConnect,
     // An identity for the upload's git, under a home folder with none, and git itself ahead of the path each test pins
     // (testflight-stand-in.ts says why).
     env: { ...GIT_IDENTITY_ENV, ...env, PATH: pathWithGitItself(env.PATH) },
@@ -645,50 +646,75 @@ describe('an app with a share extension', () => {
   };
   /** What codesign reads from the app signed with a profile that allows its App Group and Time Sensitive Notifications. */
   const timeSensitiveSignature = () => groupEntitlements('app.pastthebreak').replace('\t<key>get-task-allow</key>', `${TIME_SENSITIVE}\t<key>get-task-allow</key>`);
-  const xcodeProfile = (uuid: string) => join(place.folder, 'Library/Developer/Xcode/UserData/Provisioning Profiles', `${uuid}.mobileprovision`);
+  const xcodeProfile = (uuid: string, home = place.folder) => join(home, 'Library/Developer/Xcode/UserData/Provisioning Profiles', `${uuid}.mobileprovision`);
 
-  /** The profile the upload makes for the extension once it has registered its App ID, as App Store Connect then lists it. */
-  const madeForShare = withGroup('PROFILE2', 'uuid-0002', 'BUNDLE0003');
+  describe('uploaded once, which registers the extension', () => {
+    // One upload that both tests start from: the first reads what it did, and the next upload goes on from its checkout,
+    // its home folder and what Apple then holds. Each test after it stands alone.
+    const uploadedOnce = async () => {
+      const place = scratch('testflight-upload-registers-');
+      const { origin, app, cargoHome } = fixtures.copy(place.folder, '', { share: true });
+      // The app's profile allows the group; the team has no App ID for the extension yet, and Apple has the group assigned to it once registered.
+      const asc = await appStoreConnect({ bundleId: 'app.pastthebreak', profiles: [withGroup('APP', 'uuid-app0')], groups: { [SHARE_ID]: [GROUP] } });
+      const uploads = () => {
+        const stand = appleFor(app, asc.builds);
+        const ended = runUpload(stand, { cwd: app, home: place.folder, appStoreConnect: asc.options, env: { PATH: '/usr/bin:/bin', HOME: place.folder, CARGO_HOME: cargoHome } });
+        return ended.then((result) => ({ stand, ...result }));
+      };
+      return { place, origin, app, asc, uploads, ...(await uploads()) };
+    };
+    let first: Awaited<ReturnType<typeof uploadedOnce>>;
+    beforeAll(async () => {
+      first = await uploadedOnce();
+    });
+    afterAll(async () => {
+      await first.asc.stop();
+      first.place.done();
+    });
 
-  test("each target signs with its own profile: the extension's App ID is registered, its profile made, and the export lists it", async () => {
-    // The app's profile allows the group; the team has no App ID for the extension yet, and Apple has the group assigned to it once registered.
-    await share({ profiles: [withGroup('APP', 'uuid-app0')], groups: { [SHARE_ID]: [GROUP] } });
-    const stand = apple();
-    const { code, printed } = await runUpload(stand);
-    expect(printed.filter((line) => line.startsWith('!'))).toEqual([]);
-    expect(code).toBe(0);
-    expect(asc.madeBundles).toEqual([{ identifier: SHARE_ID, name: 'app-kit app pastthebreak share', platform: 'IOS' }]);
-    expect(asc.requests.filter((request) => request === 'POST /v1/profiles')).toHaveLength(1);
-    const made = asc.profiles.at(-1)!;
-    expect(made).toEqual(madeForShare);
-    // Tauri signs the app with the app's profile; the extension's configurations were signed by hand with its own.
-    expect(stand.named('tauri ios build')[0].options.env?.IOS_MOBILE_PROVISION).toBe(profileContent('uuid-app0', [GROUP]));
-    const during = stand.during.project!;
-    for (const line of [
-      'CODE_SIGN_STYLE = Manual;',
-      'CODE_SIGN_IDENTITY = "Apple Distribution: Team (TEAM000000)";',
-      '"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "Apple Distribution: Team (TEAM000000)";',
-      'DEVELOPMENT_TEAM = TEAM000000;',
-      `PROVISIONING_PROFILE_SPECIFIER = "${made.uuid}";`,
-      `"PROVISIONING_PROFILE_SPECIFIER[sdk=iphoneos*]" = "${made.uuid}";`,
-    ]) {
-      expect(during.split('\n').filter((text) => text.trim() === line)).toHaveLength(line.startsWith('DEVELOPMENT_TEAM') ? 4 : 2);
-    }
-    expect(during).not.toContain('iPhone Developer');
-    // The export is given the extension's profile by the xcodebuild first on the build's PATH.
-    expect(stand.during.xcodebuild).toContain(`Set :provisioningProfiles:${SHARE_ID} ${made.uuid}`);
-    // Xcode's folder holds both profiles, and the project and both Info.plists are as committed.
-    expect(existsSync(xcodeProfile('uuid-app0'))).toBe(true);
-    expect(readFileSync(xcodeProfile(made.uuid))).toEqual(Buffer.from(made.content, 'base64'));
-    expect(git(app, 'status', '--porcelain')).toBe('');
-  });
+    test("each target signs with its own profile: the extension's App ID is registered, its profile made, and the export lists it", () => {
+      const { stand, code, printed, asc } = first;
+      expect(printed.filter((line) => line.startsWith('!'))).toEqual([]);
+      expect(code).toBe(0);
+      expect(asc.madeBundles).toEqual([{ identifier: SHARE_ID, name: 'app-kit app pastthebreak share', platform: 'IOS' }]);
+      expect(asc.requests.filter((request) => request === 'POST /v1/profiles')).toHaveLength(1);
+      const made = asc.profiles.at(-1)!;
+      expect(made.bundle).toBe('BUNDLE0003');
+      // Tauri signs the app with the app's profile; the extension's configurations were signed by hand with its own.
+      expect(stand.named('tauri ios build')[0].options.env?.IOS_MOBILE_PROVISION).toBe(profileContent('uuid-app0', [GROUP]));
+      const during = stand.during.project!;
+      for (const line of [
+        'CODE_SIGN_STYLE = Manual;',
+        'CODE_SIGN_IDENTITY = "Apple Distribution: Team (TEAM000000)";',
+        '"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "Apple Distribution: Team (TEAM000000)";',
+        'DEVELOPMENT_TEAM = TEAM000000;',
+        `PROVISIONING_PROFILE_SPECIFIER = "${made.uuid}";`,
+        `"PROVISIONING_PROFILE_SPECIFIER[sdk=iphoneos*]" = "${made.uuid}";`,
+      ]) {
+        expect(during.split('\n').filter((text) => text.trim() === line)).toHaveLength(line.startsWith('DEVELOPMENT_TEAM') ? 4 : 2);
+      }
+      expect(during).not.toContain('iPhone Developer');
+      // The export is given the extension's profile by the xcodebuild first on the build's PATH.
+      expect(stand.during.xcodebuild).toContain(`Set :provisioningProfiles:${SHARE_ID} ${made.uuid}`);
+      // Xcode's folder holds both profiles, and the project and both Info.plists are as committed.
+      expect(existsSync(xcodeProfile('uuid-app0', first.place.folder))).toBe(true);
+      expect(readFileSync(xcodeProfile(made.uuid, first.place.folder))).toEqual(Buffer.from(made.content, 'base64'));
+      expect(git(first.app, 'status', '--porcelain')).toBe('');
+    });
 
-  test("the upload after the one that registered the extension reuses its App ID and its profile, making nothing", async () => {
-    await share({ profiles: [withGroup('APP', 'uuid-app0'), madeForShare], bundles: [SHARE_ID] });
-    const stand = apple();
-    expect((await runUpload(stand)).code).toBe(0);
-    expect(stand.during.project).toContain(`PROVISIONING_PROFILE_SPECIFIER = "${madeForShare.uuid}";`);
-    expect(asc.requests.filter((request) => request.startsWith('POST'))).toEqual([]);
+    test('the next upload reuses the App ID and the profile, making nothing', async () => {
+      const { asc, app, origin } = first;
+      const made = asc.profiles.at(-1)!;
+      expect(made.uuid).not.toBe('uuid-app0');
+      commit(origin, { 'src/next.ts': 'export {};\n' });
+      git(app, 'pull', '-q');
+      const asked = asc.requests.length;
+      const { stand, code } = await first.uploads();
+      expect(code).toBe(0);
+      expect(stand.during.project).toContain(`PROVISIONING_PROFILE_SPECIFIER = "${made.uuid}";`);
+      expect(asc.requests.length).toBeGreaterThan(asked);
+      expect(asc.requests.slice(asked).filter((request) => request.startsWith('POST'))).toEqual([]);
+    });
   });
 
   test('an active profile without the App Group stops the upload before the build, with the steps for every App ID on one line, and makes nothing', async () => {
