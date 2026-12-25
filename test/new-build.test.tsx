@@ -214,13 +214,16 @@ test('a page nobody touches loads no newer build while it is being left, and doe
   await withNewerBuildServed(async (reload) => {
     const win = new EventTarget();
     const stop = watchLeaving(win);
+    let unmount = () => {};
     try {
-      const { result } = renderHook(() => useNewBuild());
+      const page = renderHook((reloadsItself: boolean) => useNewBuild({ reloadsItself }), { initialProps: false });
+      unmount = page.unmount;
       lookForNewBuild();
-      await waitFor(() => expect(result.current).toBe(true));
+      await waitFor(() => expect(page.result.current).toBe(true));
+      // The idle time starts and ends on the fake clock: one begun on the real clock could not be cleared under the fake
+      // one, and would run on into the next file, whose tests wait for every timer to finish.
       jest.useFakeTimers();
-      // The last touch, from which the idle time is counted.
-      window.dispatchEvent(new Event('keydown'));
+      page.rerender(true);
       jest.advanceTimersByTime(IDLE_MS - LEAVING_MS / 2);
       win.dispatchEvent(new Event('beforeunload'));
       jest.advanceTimersByTime(LEAVING_MS / 2);
@@ -228,6 +231,7 @@ test('a page nobody touches loads no newer build while it is being left, and doe
       jest.advanceTimersByTime(IDLE_MS);
       expect(reload).toHaveBeenCalledTimes(1);
     } finally {
+      unmount();
       jest.useRealTimers();
       stop();
     }
