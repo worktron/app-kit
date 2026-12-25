@@ -1657,3 +1657,20 @@ Ruled out: the move from v0.102.0 to v0.106.1 (`web/preload.ts` and `menu_check.
 What to build. Ignore the event once the page has begun to leave: a `beforeunload` listener set before the app's imports. Tried in the page against the live demo, 5 of 5 reached the second page. Settle what clears that mark when the leaving is called off, as by a download link or a person who chooses to stay, so a really missing file still reloads the page afterwards.
 
 What it costs until then. Icarus's Mac app stays on 0.1.15, and since a held release is tried again whenever main moves, each Icarus landing starts another Mac build and another Windows build that ends the same way. What the apps show is the live site, so their screens stay current.
+
+## sign-in-page-test-waits · Fault: a sign-in page test times out when the main sign-in tests run just before it
+Written by: app-kit/apps-catch-up
+
+Goal: `test/desktop-sign-in-browser.test.tsx` passes whichever file ran before it. Run right after `test/sign-in.test.tsx` in one process, its first test fails at about 5,000 ms: "signed out, the page goes to Google once for the account the window asked for, and Back from Google stays on it", with "a beforeEach/afterEach hook timed out for this test". Only the first test fails; the other 23 pass.
+
+How often: 4 of 4 runs of the two files on v0.106.2 (December 25, 2026), and once each in a run of nine files on v0.106.2's branch and on v0.106.1. The whole suite passes today, because its order puts other files between the two, so a new or renamed test file could make every landing stop on it.
+
+Likely cause, not proven: the afterEach waits for the simulated page to have nothing left to do (`happyDOM.waitUntilComplete()`), and something `test/sign-in.test.tsx` started, such as a timer or a request, is still running when that file ends. Its first wait lasts past the hook's 5 seconds. A test in `test/new-build.test.tsx` did the same with a ten-minute timer and failed all 24 tests, fixed in v0.106.2.
+
+Ruled out: the change in v0.106.2 (v0.106.1 fails the same way), and each of `preload`, `crash-reload`, `new-build`, `desktop-sign-in-window`, `pull-to-refresh`, `fonts` and `sign-in-iphone` run alone before it (all pass).
+
+Reproduce: `bun test test/sign-in.test.tsx test/desktop-sign-in-browser.test.tsx`.
+
+Done when: that command passes, what was left running is stopped by the test that started it rather than by a longer timeout, and a check fails, naming the file, when a test file ends with a timer or request of the page still running.
+
+Touches: test/sign-in.test.tsx, test/desktop-sign-in-browser.test.tsx, test/dom.ts.
