@@ -55,6 +55,9 @@ const opened: string[] = [];
 beforeEach(() => {
   reload.mockClear();
   opened.length = 0;
+  // Every test file shares one page, and the sign-in gate two tests here draw reads its address: one left on the page
+  // that signs an app in would have it go there. Set before the address below stands in for the page's own.
+  window.history.replaceState(null, '', '/');
   Object.defineProperty(window.location, 'reload', { value: reload, configurable: true });
   Object.defineProperty(window.location, 'href', {
     configurable: true,
