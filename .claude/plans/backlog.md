@@ -1627,3 +1627,14 @@ When a Mac or iPhone app asks for another account than the one its browser holds
 - **Reproduce:** open `/desktop-sign-in?nonce=abc&account=choose` signed in, with the stand-in provider's `signOutFails` set to `refused`, then to `no-answer`.
 
 Done when: a test of each way of failing shows the page saying that signing out did not work, with a way to try again and no trip to Google or Microsoft until the sign-out is real, and fails without the change.
+
+## swift-release-stop-leaves-app · Fault: stopping a Swift app's release leaves the built app in its checkout
+Written by: app-kit/app-kit-test-review
+
+`app-kit mac release` for a Swift app (`swift/mac-release/release.ts`) says its built app is deleted and forgotten by macOS however the release ends. Stopped by a signal, it is not: the signal handler (`onSignal`, line 105) removes its temporary folders and exits, and the apps in `apps` are removed only in the `finally` after it (line 118), which that exit never reaches. The built app stays in the app's build folder, so macOS can open that copy instead of the installed one. The Tauri release does it right: its handler calls `removeAppsNow` once the build is stopped (`tauri/mac-release/release.ts`, `onSignal`).
+
+- **Seen:** on v0.106.1, on 2026-12-24, once: a release of a made-up Swift app, sent SIGTERM while it read the feed, exited 1 with `build/Example.app` still there. No count of how often it happens in use.
+- **Ruled out:** a release that ends by itself, worked or failed, removes the app.
+- **No test fails today:** `test/swift-mac-release.test.ts` has none that stops a release. The Tauri one is "a release stopped by a signal while publishing removes the folder its files went up from, and the app its build left" in `test/mac-release.test.ts`.
+
+Done when: a Swift release stopped by a signal after its build leaves no built app and no unpacked copy, macOS has forgotten both, and a test that stops one fails without the fix.
