@@ -13,7 +13,7 @@
 // The ones after them follow or stop processes, and run one at a time.
 
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from 'bun:test'
-import { execFileSync, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -279,7 +279,10 @@ type Output = { pid: number; executable: string; parents: number[] }
 test.concurrent("a page's sound opens no output device on the Mac", async () => {
   if (process.platform !== 'darwin') return
   const recorderProgram = join(dir, 'audio-output')
-  execFileSync('swiftc', [join(import.meta.dir, 'audio-output.swift'), '-o', recorderProgram], { stdio: ['ignore', 'ignore', 'pipe'] })
+  // Awaited, since the server the other cases' browsers load from answers in this process.
+  const compile = Bun.spawn(['swiftc', join(import.meta.dir, 'audio-output.swift'), '-o', recorderProgram], { stdout: 'ignore', stderr: 'pipe' })
+  const problems = await new Response(compile.stderr).text()
+  if ((await compile.exited) !== 0) throw new Error(`swiftc did not build audio-output:\n${problems}`)
   const recorder = spawn(recorderProgram, [], { stdio: ['pipe', 'pipe', 'inherit'] })
   const outputs: Output[] = []
   let answered = () => {}

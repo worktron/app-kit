@@ -98,6 +98,7 @@ for (const macDark of [false, true]) {
       expect(await toolbarIsDark(tab)).toBe(against === 'dark')
       let last = (await iconFor(ext, against)).at
       let was = against === 'dark'
+      let set: Mode | 'device' = against
       let held = false
 
       for (const mode of ['dark', 'light', 'device', 'dark', 'device', 'light'] as const) {
@@ -105,11 +106,14 @@ for (const macDark of [false, true]) {
         const dark = await toolbarIsDark(tab)
         expect(dark).toBe(mode === 'device' ? macDark : mode === 'dark')
         // A mode that leaves the toolbar as it was sends no report, so no newer icon comes and the wait runs its whole ten
-        // seconds: the first such mode shows the icon holds, and the ones after it read the icon as it is.
+        // seconds: the first change of mode that does shows the icon holds, and the others, and a mode already set, read
+        // the icon as it is.
         const same = dark === was
-        last = (await iconFor(ext, modeFor(dark), same && held ? '' : last)).at
-        held ||= same
+        const watched: boolean = !same || (mode !== set && !held)
+        last = (await iconFor(ext, modeFor(dark), watched ? last : '')).at
+        held ||= same && watched
         was = dark
+        set = mode
       }
       await tab.close()
     }, 90_000)
