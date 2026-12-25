@@ -1,7 +1,7 @@
 // Reading one store's Amazon cart page: the page's HTML goes in and the cart's lines come out. Below it, reading a product's
-// page into the request that adds one to a cart (addRequest), and Amazon's answer to a grocery add
-// (readGroceryAddAnswer). Nothing here fetches or sends;
-// whoever holds the page, such as a person's own browser, hands it over as text.
+// page into the request that adds one to a cart (addRequest), Amazon's answer to a grocery add (readGroceryAddAnswer), and
+// what regular Amazon asks for a product (productPrice). Nothing here fetches or sends; whoever holds the page, such as a
+// person's own browser, hands it over as text.
 //
 // A page that is not that store's cart throws NotTheCart instead of reading as an empty cart, so a caller never takes a
 // sign-in page, a blocked request or another store's cart for a cart emptied. Each store's cart is known by a mark
@@ -15,7 +15,7 @@
 //
 // A grocery cart's subtotal and free-delivery amount are read only inside its own expanded cart's checkout box, never
 // page-wide: regular Amazon's page carries each collapsed grocery cart's box with the same ids and classes.
-import { dollars, parse, shownSignedOut, STORES, storeOfBrand, textOf, type Store } from '../amazon-orders/index';
+import { dollars, onePriceCents, parse, shownSignedOut, STORES, storeOfBrand, textOf, type Store } from '../amazon-orders/index';
 
 export type CartLine = { asin: string; name: string; price: number | null; quantity: number; lineId: string };
 
@@ -193,7 +193,7 @@ export type AddRequest = { path: string; body: string; headers: Record<string, s
 /** Why a page is not the product's page: `signed-out` when Amazon showed it to someone not signed in, `not-this-product` for anything else. */
 export type NotTheProductKind = 'signed-out' | 'not-this-product';
 
-/** Thrown by addRequest for a page that is not the product's page. The message is the reason, fit for a log. */
+/** Thrown by addRequest and productPrice for a page that is not the product's page. The message is the reason, fit for a log. */
 export class NotTheProduct extends Error {
   override name = 'NotTheProduct';
   constructor(
@@ -205,6 +205,26 @@ export class NotTheProduct extends Error {
     super(message);
   }
 }
+
+/** A product's page to search, once it is known to be that product's page, shown to someone signed in; throws NotTheProduct otherwise. */
+function productPage(html: string, asin: string, store: Store): DocumentFragment {
+  const doc = parse(html);
+  if (shownSignedOut(doc))
+    throw new NotTheProduct(asin, store, 'signed-out', `Amazon showed the product page to someone not signed in`);
+  const canonical = doc.querySelector('link[rel="canonical"]')?.getAttribute('href');
+  let shown: string | undefined;
+  try {
+    shown = canonical ? new URL(canonical, 'https://www.amazon.com').pathname.split('/').at(-1) : undefined;
+  } catch {
+    shown = undefined;
+  }
+  if (!shown) throw new NotTheProduct(asin, store, 'not-this-product', `The page names no product, so it is not the page of ${asin}`);
+  if (shown !== asin) throw new NotTheProduct(asin, store, 'not-this-product', `The page is the page of ${shown}, not of ${asin}`);
+  return doc;
+}
+
+/** One field of regular Amazon's add form, '' when the page has no form or the form no such field. */
+const addField = (doc: DocumentFragment, name: string) => doc.querySelector('#addToCart')?.querySelector(`input[name="${name}"]`)?.getAttribute('value') ?? '';
 
 /** The grocery add button's request data, with the store and product it names, or null when the page has none. */
 function groceryButton(doc: DocumentFragment): { payload: string; data: Record<string, unknown> } | null {
@@ -230,18 +250,7 @@ const GROCERY_FIELDS = ['asin', 'brandId', 'csrfToken', 'offerListingID'] as con
  * request is not the shape recorded, so a caller never sends a request it cannot vouch for.
  */
 export function addRequest(html: string, asin: string, store: Store): AddRequest | { notForSale: string } {
-  const doc = parse(html);
-  if (shownSignedOut(doc))
-    throw new NotTheProduct(asin, store, 'signed-out', `Amazon showed the product page to someone not signed in`);
-  const canonical = doc.querySelector('link[rel="canonical"]')?.getAttribute('href');
-  let shown: string | undefined;
-  try {
-    shown = canonical ? new URL(canonical, 'https://www.amazon.com').pathname.split('/').at(-1) : undefined;
-  } catch {
-    shown = undefined;
-  }
-  if (!shown) throw new NotTheProduct(asin, store, 'not-this-product', `The page names no product, so it is not the page of ${asin}`);
-  if (shown !== asin) throw new NotTheProduct(asin, store, 'not-this-product', `The page is the page of ${shown}, not of ${asin}`);
+  const doc = productPage(html, asin, store);
   const button = groceryButton(doc);
   const { brandId, grocery } = STORES[store];
   if (grocery) {
@@ -256,8 +265,7 @@ export function addRequest(html: string, asin: string, store: Store): AddRequest
     }
     return { path: '/alm/addtofreshcart', body: button.payload, headers: { 'Content-Type': 'application/json', Accept: 'application/json' } };
   }
-  const form = doc.querySelector('#addToCart');
-  const field = (name: string) => form?.querySelector(`input[name="${name}"]`)?.getAttribute('value') ?? '';
+  const field = (name: string) => addField(doc, name);
   const offer = field('items[0.base][offerListingId]');
   // A grocery product's page on regular Amazon offers it for delivery with a form whose cartType puts it in a grocery
   // cart (recorded as LOCAL_MARKET), and for pickup with a grocery store's button: neither adds to the regular cart.
@@ -278,6 +286,31 @@ export function addRequest(html: string, asin: string, store: Store): AddRequest
     'items[0.base][quantity]': '1',
   }).toString();
   return { path: '/cart/add-to-cart?ref=dp_start-bbf_1_glance', body, headers: { 'Content-Type': 'application/x-www-form-urlencoded' } };
+}
+
+/**
+ * What regular Amazon asks for one of a product today, in cents, read from the product's page at `productPath(asin,
+ * 'Amazon')`: the price of buying it once, new, never the Subscribe & Save price, a list price or a price per ounce. null
+ * when the page shows no such price plainly, since a wrong price is worse than none: a product regular Amazon has no offer
+ * for (unavailable, a choice of other sellers only, or sold through a grocery store), a price range, prices that
+ * disagree, or a price other than the one its add form names. Throws NotTheProduct, as addRequest does, for a page that is
+ * not the product's page, a signed-out page included.
+ */
+export function productPrice(html: string, asin: string): number | null {
+  const doc = productPage(html, asin, 'Amazon');
+  // With no offer in the add form there is nothing to buy from the page, and a form with a cartType fills a grocery cart.
+  if (!addField(doc, 'items[0.base][offerListingId]') || addField(doc, 'cartType')) return null;
+  // The product's own price block, once for each way to buy it that the page offers, each naming its way: NEW for buying it
+  // once and SNS for Subscribe & Save. A page with one way to buy may name none.
+  const shown = [...doc.querySelectorAll('#corePriceDisplay_desktop_feature_div .priceToPay')]
+    .filter((price) => !price.closest('.aok-hidden'))
+    .map((price) => ({ way: price.closest('[data-csa-c-buying-option-type]')?.getAttribute('data-csa-c-buying-option-type'), price }));
+  const named = shown.some(({ way }) => way);
+  const prices = new Set(shown.filter(({ way }) => !named || way === 'NEW').map(({ price }) => onePriceCents(price)));
+  const [cents = null] = prices;
+  if (prices.size !== 1 || cents === null) return null;
+  const formAmount = addField(doc, 'items[0.base][customerVisiblePrice][amount]');
+  return formAmount && Math.round(Number(formAmount) * 100) !== cents ? null : cents;
 }
 
 /** One product's line in the cart a grocery add answered with: how many are now in the cart, and Amazon's words for it ("2 in cart"). */

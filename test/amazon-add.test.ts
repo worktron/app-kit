@@ -3,23 +3,23 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { addRequest, NotTheProduct, productPath, readGroceryAddAnswer } from '../server/amazon-cart';
+import { addRequest, NotTheProduct, productPath, productPrice, readGroceryAddAnswer } from '../server/amazon-cart';
 import type { Store } from '../server/amazon-orders';
 import { refusal as neverSent } from '../extension/worker/amazon-never-sent.js';
 
 const fixture = (name: string) => readFileSync(join(import.meta.dir, 'fixtures/amazon-cart', name), 'utf8');
 const STORES: Store[] = ['Amazon Fresh', 'Whole Foods Market', 'Amazon'];
 
-/** What addRequest threw, as kind and message, or a failure when it threw nothing. */
-function thrown(html: string, asin: string, store: Store): { kind: string; message: string } {
+/** What a reader of a product's page, addRequest unless another is given, threw, as kind and message, or a failure when it threw nothing. */
+function thrown(html: string, asin: string, store: Store, read: (html: string, asin: string, store: Store) => unknown = addRequest): { kind: string; message: string } {
   try {
-    addRequest(html, asin, store);
+    read(html, asin, store);
   } catch (error) {
     if (!(error instanceof NotTheProduct)) throw error;
     expect(error).toMatchObject({ name: 'NotTheProduct', asin, store });
     return { kind: error.kind, message: error.message };
   }
-  throw new Error(`addRequest read the page as the page of ${asin} at ${store}`);
+  throw new Error(`The page was read as the page of ${asin} at ${store}`);
 }
 
 test("a grocery store's add is its button's own data, posted as JSON to the grocery cart", () => {
@@ -104,6 +104,52 @@ test('an add button or form that names another product, or carries no token, thr
   expect(thrown(noFormToken, 'B0TEST0003', 'Amazon').message).toBe("The page's add form carries no token to add with");
 });
 
+test("a product's price is what buying it once costs, not its Subscribe & Save, list or per-count price, nor another product's", () => {
+  expect(productPrice(fixture('product-regular.html'), 'B0TEST0003')).toBe(952);
+  // The Subscribe & Save block first on the page.
+  const page = fixture('product-regular.html');
+  const [once, subscribe] = [page.indexOf('<div id="apex_desktop_newAccordionRow">'), page.indexOf('<div id="apex_desktop_snsAccordionRowMiddle">')];
+  const end = page.indexOf('</div>\n<div id="similarities_feature_div">');
+  expect(productPrice(page.slice(0, once) + page.slice(subscribe, end) + page.slice(once, subscribe) + page.slice(end), 'B0TEST0003')).toBe(952);
+  // A page with one way to buy that names none, its price written for a screen reader too, as a grocery product's is.
+  const unnamed = page.slice(0, once) + '<div id="corePriceDisplay_desktop_feature_div"><span class="a-price priceToPay"><span class="a-offscreen">$1,009.52</span><span aria-hidden="true">$1,009.52</span></span></div>' + page.slice(end);
+  expect(productPrice(unnamed.replace('[amount]" value="9.52"', '[amount]" value="1009.52"'), 'B0TEST0003')).toBe(100952);
+});
+
+test('a product with no price of its own that can be read plainly has none', () => {
+  const page = fixture('product-regular.html');
+  const price = (from: string | RegExp, to: string) => {
+    const changed = page.replace(from, to);
+    expect(changed).not.toBe(page);
+    return productPrice(changed, 'B0TEST0003');
+  };
+  // Not sold here, and sold only through a grocery store, whose price the page shows.
+  expect(productPrice(fixture('product-not-sold.html'), 'B0TEST0003')).toBeNull();
+  expect(productPrice(fixture('product-grocery-on-regular.html'), 'B0TEST0001')).toBeNull();
+  // No offer to buy, as with a choice of other sellers only.
+  expect(price('value="OFFER-0003"', 'value=""')).toBeNull();
+  // Only Subscribe & Save, only used, or a hidden price.
+  expect(price('data-csa-c-buying-option-type="NEW"', 'data-csa-c-buying-option-type="USED"')).toBeNull();
+  expect(price('<div id="apex_desktop_newAccordionRow">', '<div id="apex_desktop_newAccordionRow" class="aok-hidden">')).toBeNull();
+  // No block of its own, though the block of another product and the list price are still there.
+  expect(price(/ priceToPay /, ' ')).toBeNull();
+  expect(price(/corePriceDisplay_desktop_feature_div/g, 'another_div')).toBeNull();
+  // A range, a price with no cents beside it, and a price that is not the one its add form names.
+  expect(price('<span class="a-price-fraction">52</span>', '<span class="a-price-fraction">52</span> - $14.99')).toBeNull();
+  expect(price('<span class="a-price-fraction">52</span>', '')).toBeNull();
+  expect(price('<span class="a-price-fraction">52</span>', '<span class="a-price-fraction">25</span>')).toBeNull();
+  expect(price('[amount]" value="9.52"', '[amount]" value="9.25"')).toBeNull();
+  // Two blocks for buying it once that disagree.
+  expect(price('data-csa-c-buying-option-type="SNS"', 'data-csa-c-buying-option-type="NEW"')).toBeNull();
+});
+
+test("a price is never read from a page that is not the product's, for the same reasons as an add", () => {
+  for (const [name, asin] of [['product-signed-out.html', 'B0TEST0003'], ['product-regular.html', 'B0TEST0001'], ['refused.html', 'B0TEST0001']] as const)
+    expect(thrown(fixture(name), asin, 'Amazon', productPrice)).toEqual(thrown(fixture(name), asin, 'Amazon'));
+  expect(thrown(fixture('product-signed-out.html'), 'B0TEST0003', 'Amazon', productPrice).kind).toBe('signed-out');
+  expect(thrown('', 'B0TEST0003', 'Amazon', productPrice).kind).toBe('not-this-product');
+});
+
 test("each store's product page has its own address", () => {
   expect(productPath('B0TEST0001', 'Amazon Fresh')).toBe('/dp/B0TEST0001?almBrandId=QW1hem9uIEZyZXNo&fpw=alm');
   expect(productPath('B0TEST0001', 'Whole Foods Market')).toBe('/dp/B0TEST0001?almBrandId=VUZHIFdob2xlIEZvb2Rz&fpw=alm');
@@ -132,13 +178,14 @@ test('the add is part of the cart import name', async () => {
   const byName = await import('app-kit/amazon-cart');
   expect(byName.addRequest).toBe(addRequest);
   expect(byName.productPath).toBe(productPath);
+  expect(byName.productPrice).toBe(productPrice);
   expect(byName.NotTheProduct).toBe(NotTheProduct);
   expect(byName.readGroceryAddAnswer).toBe(readGroceryAddAnswer);
 });
 
 test('the README says what the add request and the never-sent list each do', () => {
   const readme = readFileSync(join(import.meta.dir, '..', 'README.md'), 'utf8');
-  for (const row of ['| `productPath(asin, store)` |', '| `addRequest(html, asin, store)` |', '| `NotTheProduct` |', '| `readGroceryAddAnswer(text, asin)` |', '| `refusal(method, path, body)` |', '| `landedOutside(url)` |'])
+  for (const row of ['| `productPath(asin, store)` |', '| `addRequest(html, asin, store)` |', '| `productPrice(html, asin)` |', '| `NotTheProduct` |', '| `readGroceryAddAnswer(text, asin)` |', '| `refusal(method, path, body)` |', '| `landedOutside(url)` |'])
     expect(readme).toContain(row);
   expect(readme).toContain('`extension/worker/amazon-never-sent.js`');
 });

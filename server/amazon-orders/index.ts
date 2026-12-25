@@ -44,6 +44,17 @@ export function dollars(text: string | null | undefined): number | null {
   return match ? Number(match[1]!.replace(/,/g, '')) : null;
 }
 
+/**
+ * The one price an element shows, in cents, or null when it is blank or says anything else, such as a range or two prices.
+ * Amazon writes a price twice, once for a screen reader, which some pages leave blank, and once in pieces for the eye.
+ */
+export function onePriceCents(element: Node | null | undefined): number | null {
+  const text = (element?.textContent ?? '').replace(/\s+/g, '');
+  if (!/^(?:\$\d[\d,]*\.\d{2})+$/.test(text)) return null;
+  const amounts = new Set(text.split('$').slice(1).map((amount) => Number(amount.replace(/[,.]/g, ''))));
+  return amounts.size === 1 ? [...amounts][0]! : null;
+}
+
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 /** "Oct 17, 2026" or "October 17, 2026" as "2026-10-17", or null. */
@@ -277,4 +288,46 @@ export function readOrderDetails(html: string): OrderItem[] {
   const items = new Map<string, OrderItem>();
   for (const { asin, name, store, count } of readOrderPage(html).lines) if (asin && count > 0 && !items.has(asin)) items.set(asin, { asin, name, store });
   return [...items.values()];
+}
+
+/** One item of a regular order: its product number, how many were ordered, and the price of one, in cents. */
+export type RegularOrderPrice = { asin: string; quantity: number; unitCents: number };
+
+/** The part of the page that holds one item's picture, title and price: the widest around its title that holds no other. */
+function regularItem(title: Element, group: Element): Element {
+  let item = title;
+  while (item !== group && item.parentElement && item.parentElement.querySelectorAll('[data-component="itemTitle"]').length === 1) item = item.parentElement;
+  return item;
+}
+
+/**
+ * How many of an item were ordered, or null when the page does not say plainly. Amazon prints the number over the item's
+ * picture when it is more than one, and nothing for one, so an item with no picture part says nothing about it. The page's
+ * own quantity part has only been seen blank, and counts if it ever holds a number.
+ */
+function regularQuantity(item: Element): number | null {
+  const picture = item.querySelector('[data-component="itemImage"]');
+  if (!picture) return null;
+  const said = [picture, item.querySelector('[data-component="quantity"]')].map(textOf).filter(Boolean);
+  if (!said.length) return 1;
+  const [quantity, ...others] = new Set(said);
+  return !others.length && /^[1-9]\d*$/.test(quantity!) ? Number(quantity) : null;
+}
+
+/**
+ * What each item of a regular order cost, read from the order's own page (`orderDetailsPath`): the price of one, before
+ * tax and any discount on the order as a whole. An item is left out when its product number, price or quantity cannot be
+ * read plainly. An item Amazon cancelled is still listed with its price, so a caller asks the order list whether it came.
+ * A grocery order's page and a page that is not an order's read as [].
+ */
+export function readRegularOrderPrices(html: string): RegularOrderPrice[] {
+  return [...parse(html).querySelectorAll('[data-component="purchasedItems"]')].flatMap((group) =>
+    [...group.querySelectorAll('[data-component="itemTitle"]')].flatMap((title) => {
+      const item = regularItem(title, group);
+      const asin = productNumber(title.querySelector('a')?.getAttribute('href') ?? '');
+      const unitCents = onePriceCents(item.querySelector('[data-component="unitPrice"]'));
+      const quantity = regularQuantity(item);
+      return asin && unitCents !== null && quantity !== null ? [{ asin, quantity, unitCents }] : [];
+    }),
+  );
 }

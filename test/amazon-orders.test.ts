@@ -4,7 +4,7 @@ import { expect, test } from 'bun:test';
 import { readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
 import packageJson from '../package.json';
-import { dollars, isoDate, orderDetailsPath, ordersPath, parse, PERIODS, readOrderDetails, readOrderPage, readOrders, STORE_NAMES, storeOfBrand, textOf, type OrderLine } from '../server/amazon-orders';
+import { dollars, isoDate, onePriceCents, orderDetailsPath, ordersPath, parse, PERIODS, readOrderDetails, readOrderPage, readOrders, readRegularOrderPrices, STORE_NAMES, storeOfBrand, textOf, type OrderLine } from '../server/amazon-orders';
 
 const FIXTURES = join(import.meta.dir, 'fixtures/amazon-orders');
 const fixture = (name: string) => readFileSync(join(FIXTURES, name), 'utf8');
@@ -59,7 +59,7 @@ test('a replacement reads as the product delivered, not the one it replaced', ()
 
 test("the delivery address and the card's digits on a details page never reach an answer", () => {
   for (const name of ['order-details-fresh.html', 'order-details-instore.html', 'order-details-regular.html', 'order-details-wholefoods.html', 'order-details-out-of-stock.html']) {
-    const answer = JSON.stringify([readOrderDetails(fixture(name)), readOrderPage(fixture(name))]);
+    const answer = JSON.stringify([readOrderDetails(fixture(name)), readOrderPage(fixture(name)), readRegularOrderPrices(fixture(name))]);
     for (const secret of ['123 Example Street', 'Example Person', '4242', 'Visa', 'Driver tip']) expect(answer).not.toContain(secret);
   }
 });
@@ -170,6 +170,47 @@ test("a regular order's details page reads as none", () => {
   expect(readOrderDetails(fixture('order-details-regular.html'))).toEqual([]);
 });
 
+test("a regular order's page gives each item's product number, how many, and the price of one", () => {
+  expect(readRegularOrderPrices(fixture('order-details-regular.html'))).toEqual([
+    { asin: 'B0TEST0003', quantity: 1, unitCents: 952 },
+    { asin: 'B0TEST0051', quantity: 3, unitCents: 1050 },
+    { asin: 'B0TEST0052', quantity: 1, unitCents: 128450 },
+  ]);
+});
+
+test('an item with no product number, price or quantity it can read is left out, and never takes the one beside it', () => {
+  const page = fixture('order-details-regular.html');
+  // Every change is to the second item of the three, the first thing it matches from where that item starts.
+  const second = page.indexOf('purchasedItemsLeftGrid', page.indexOf('purchasedItemsLeftGrid') + 1);
+  const asins = (from: string | RegExp, to: string) => {
+    const changed = page.slice(0, second) + page.slice(second).replace(from, to);
+    expect(changed).not.toBe(page);
+    return readRegularOrderPrices(changed).map((item) => item.asin);
+  };
+  const others = ['B0TEST0003', 'B0TEST0052'];
+  expect(asins('/dp/B0TEST0051?ref_=ppx_hzod_title', '/gp/help')).toEqual(others);
+  expect(asins(/\$10\.50/g, '')).toEqual(others);
+  expect(asins('$10.50', '$10.50 - $12.50')).toEqual(others);
+  expect(asins('$10.50', '$12.50')).toEqual(others);
+  expect(asins('<span>3</span>', '<span>3 of 4</span>')).toEqual(others);
+  expect(asins('<span>3</span>', '<span>0</span>')).toEqual(others);
+  expect(asins('data-component="unitPrice"', '')).toEqual(others);
+  expect(asins('data-component="itemImage"', '')).toEqual(others);
+});
+
+test("items shipped apart are each read, and the page's own quantity part counts when it holds a number", () => {
+  const page = fixture('order-details-regular.html');
+  const shipment = page.slice(page.indexOf('<div data-component="shipments">'), page.indexOf('<div id="recommendations">'));
+  expect(readRegularOrderPrices(page.replace(shipment, () => shipment + shipment))).toHaveLength(6);
+  expect(readRegularOrderPrices(page.replace('<span class="a-size-small"></span>', '<span class="a-size-small">2</span>'))[0]!.quantity).toBe(2);
+});
+
+test("a grocery order's page, a receipt, and a page that is not an order's give no regular prices", () => {
+  for (const name of ['order-details-fresh.html', 'order-details-wholefoods.html', 'order-details-instore.html', 'order-details-out-of-stock.html', 'orders.html'])
+    expect(readRegularOrderPrices(fixture(name))).toEqual([]);
+  expect(readRegularOrderPrices('<html><body><h1>Sign in</h1></body></html>')).toEqual([]);
+});
+
 test("order history is asked for in the clear, through the page's own fallback for its decryption", () => {
   expect(ordersPath('months-3', 2)).toBe('/your-orders/orders?timeFilter=months-3&page=2&disableCsd=missing-library');
   expect(orderDetailsPath('111-0000000-0000001')).toBe('/your-orders/order-details?orderID=111-0000000-0000001');
@@ -182,12 +223,20 @@ test('the periods are the last 30 days, three months and thirteen years back fro
   expect(PERIODS.at(-1)).toBe(`year-${year - 12}`);
 });
 
+test('the README names each reader of an order page', () => {
+  const readme = readFileSync(join(import.meta.dir, '..', 'README.md'), 'utf8');
+  for (const row of ['| `readOrders(html)` |', '| `readOrderPage(html)` |', '| `readRegularOrderPrices(html)` |', '| `readOrderDetails(html)` |']) expect(readme).toContain(row);
+});
+
 test('dates, dollars, text and stores read as Amazon prints them, and what is not there reads as null', () => {
   expect(isoDate('Oct 7, 2026')).toBe('2026-10-07');
   expect(isoDate('October 17, 2026')).toBe('2026-10-17');
   expect([isoDate('Someday 7, 2026'), isoDate('tomorrow'), isoDate(undefined)]).toEqual([null, null, null]);
   expect(dollars('Total $1,284.10')).toBe(1284.1);
   expect([dollars('no price'), dollars(null)]).toEqual([null, null]);
+  const price = (html: string) => onePriceCents(parse(`<p>${html}</p>`));
+  expect([price('$1,284.10'), price('<i>$9.99</i> <b>$9.99</b>'), price('<i></i>$9<b>.</b>99')]).toEqual([128410, 999, 999]);
+  expect([price('$9.99 $8.99'), price('$9.99 - $12.99'), price('$9.99 / count'), price('$9'), price(''), onePriceCents(null)]).toEqual([null, null, null, null, null, null]);
   expect(textOf(parse('<p id="a">  one \n  two </p>').querySelector('#a'))).toBe('one two');
   expect(textOf(null)).toBe('');
   expect(STORE_NAMES.map((name) => name)).toEqual(['Amazon Fresh', 'Whole Foods Market', 'Amazon']);
