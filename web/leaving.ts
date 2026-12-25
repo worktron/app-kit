@@ -12,8 +12,8 @@ const STILL_HERE = ['click', 'keydown', 'popstate', 'pageshow'];
 
 /**
  * How long a page counts as being left, unless a sign it is still here comes first. A leaving that was called off can send
- * no sign at all, and the page must not stop reloading for good. The page cannot tell that from a next page that takes longer to answer,
- * so after this long it may reload over that one too, as any page did before.
+ * no sign at all, and the page must not stop reloading for good. The page cannot tell that from a next page that takes
+ * longer to answer, so after this long it may reload over that one too, as any page did before.
  */
 export const LEAVING_MS = 60_000;
 

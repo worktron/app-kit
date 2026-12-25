@@ -59,9 +59,9 @@ function lastReload(store: () => KeyValueStore): { to: string; at: number } | nu
 /**
  * After a crash on a built page, asks which build the server serves, waiting at most `waitMs`, and reloads onto it
  * when crashReload says to. Resolves true when the page is reloading, false when the crash is to be shown. Every
- * decision is logged with its reason. A page being left for another never reloads, since that would cancel the move. Its
- * crash is drawn but not seen: Safari paints nothing more on a page once it is being left. A page that asks before it
- * unloads, and is told to stay, keeps what it drew while asking: no app on the kit asks.
+ * decision is logged with its reason. A page being left for another (pageLeaving) does not reload, since that would cancel
+ * the move. Its crash is drawn but not seen: Safari paints nothing more on a page once it is being left. A page that asks
+ * before it unloads, and is told to stay, keeps what it drew while asking: no app on the kit asks.
  */
 export async function afterCrash({
   look = servedEntry,
