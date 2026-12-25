@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { releaseSwift, type SwiftReleaseOptions } from '../swift/mac-release/release.ts';
 import { newKey } from '../swift/mac-release/signature.ts';
 import { SPARKLE_VERSION } from '../swift/mac-release/sparkle.ts';
-import { exit, git, ok, repository, standInRunner } from './testflight-stand-in.ts';
+import { exit, git, GIT_IDENTITY_ENV, ok, pathWithGitItself, repository, standInRunner } from './testflight-stand-in.ts';
 import { DEVELOPER_ID_NAME, FINGERPRINT, IDENTITY, notaryItemJson, releaseNotFound } from './mac-release-stand-in.ts';
 import type { RunOptions, RunResult } from '../command-line/run.ts';
 
@@ -114,7 +114,8 @@ export async function release(place: string, world: World = {}) {
   const options: SwiftReleaseOptions = {
     cwd: checkout,
     run: stand.run,
-    env: { PATH: process.env.PATH, HOME: join(place, 'home') },
+    // The release fetches, which writes a ref, under a home folder with no identity (testflight-stand-in.ts says why each).
+    env: { ...GIT_IDENTITY_ENV, PATH: pathWithGitItself(), HOME: join(place, 'home') },
     arch: 'arm64',
     now: () => new Date('2026-11-30T12:00:00Z'),
     firstRelease: world.firstRelease,

@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { archiveName, KEPT_ARCHIVES } from '../swift/mac-release/app.ts';
 import { lastVersion } from '../swift/mac-release/appcast.ts';
 import { signatureHolds } from '../swift/mac-release/signature.ts';
-import { git, ok, scratch } from './testflight-stand-in.ts';
+import { git, GIT_IDENTITY_ENV, ok, pathWithGitItself, scratch } from './testflight-stand-in.ts';
 import { FOLDER_FEED, GITHUB_FEED, KEY, release, REPOSITORY, type World } from './swift-mac-release-stand-in.ts';
 
 let place: ReturnType<typeof scratch>;
@@ -63,15 +63,23 @@ test("the next version is one past the served feed's, never the local folder's",
   expect(lastVersion(readFileSync(join(result.folder, 'appcast.xml'), 'utf8'))).toBe('0.4.3');
 });
 
-test('a feed that cannot be read, or --first-release over a feed with releases, stops the release', async () => {
-  const offline = await releaseIn({ feed: { error: 'connect ECONNREFUSED' } });
-  expect(offline.code).toBe(1);
-  expect(offline.failed.join('\n')).toContain('could not read the feed');
-  place.done();
-  place = scratch('swift-mac-release-');
-  const again = await releaseIn({ firstRelease: true, feed: { status: 200, text: '<sparkle:version>0.2.0</sparkle:version>' } });
-  expect(again.code).toBe(1);
-  expect(again.failed.join('\n')).toContain('already lists 0.2.0');
+test("the release's git in these tests has an identity and is git itself, so its fetch never looks up the machine's name", async () => {
+  const result = await releaseIn();
+  const calls = result.named('git');
+  expect(calls.some((call) => call.command.includes('fetch'))).toBe(true);
+  for (const call of calls) expect(call.options.env).toMatchObject({ ...GIT_IDENTITY_ENV, PATH: pathWithGitItself() });
+});
+
+test('a feed that cannot be read stops the release', async () => {
+  const result = await releaseIn({ feed: { error: 'connect ECONNREFUSED' } });
+  expect(result.code).toBe(1);
+  expect(result.failed.join('\n')).toContain('could not read the feed');
+});
+
+test('--first-release over a feed with releases stops the release', async () => {
+  const result = await releaseIn({ firstRelease: true, feed: { status: 200, text: '<sparkle:version>0.2.0</sparkle:version>' } });
+  expect(result.code).toBe(1);
+  expect(result.failed.join('\n')).toContain('already lists 0.2.0');
 });
 
 test('a folder keeps only the newest archives', async () => {
