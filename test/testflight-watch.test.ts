@@ -204,7 +204,7 @@ test('a landing that changes the app is built and uploaded, with exact log lines
     `${at(START)} uploaded build ${countOf(change)} (${shortOf(change)}), processed`,
   ]);
   const upload = stand.named('testflight upload')[0];
-  expect(upload.command).toEqual(['caffeinate', '-i', 'taskpolicy', '-b', 'bun', 'run', 'app-kit', 'testflight', 'upload', '--token-only']);
+  expect(upload.command).toEqual(['caffeinate', '-i', 'taskpolicy', '-c', 'utility', 'bun', 'run', 'app-kit', 'testflight', 'upload', '--token-only']);
   expect(upload.options.cwd).toBe(join(folder(), 'urge-surfer/checkout'));
   expect(git(upload.options.cwd!, 'rev-parse', 'HEAD')).toBe(change);
   // The token is read for the watcher's own 1Password call, and never reaches what it runs.

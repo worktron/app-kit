@@ -37,6 +37,7 @@ import { lastLine } from '../testflight/key.ts';
 import { runCommand, type Run } from '../../command-line/run.ts';
 import { appendLog, stateFolder } from '../state.ts';
 import {
+  BUILD_UNDER,
   appAddress,
   appKind,
   appName,
@@ -272,8 +273,8 @@ async function watchApp(url: string, state: string, options: WatchOptions, known
     return judged();
   }
 
-  // The app's own kit releases it, at background priority, keeping the Mac awake only while it runs.
-  const released = await run(['caffeinate', '-i', 'taskpolicy', '-b', 'bun', 'run', 'app-kit', 'mac', 'release', '--token-only'], {
+  // The app's own kit releases it, below the apps in use (BUILD_UNDER), keeping the Mac awake only while it runs.
+  const released = await run([...BUILD_UNDER, 'bun', 'run', 'app-kit', 'mac', 'release', '--token-only'], {
     cwd: appFolder,
     env: publishing,
     timeoutMs: limits.release,

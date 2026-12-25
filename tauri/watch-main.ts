@@ -14,6 +14,15 @@ import { appendLog, lock } from './state.ts';
 
 export type Env = Record<string, string | undefined>;
 
+/**
+ * What a watcher starts an app's build under: the Mac kept awake while it runs, and the utility priority, one step
+ * above the lowest. It still gives way to the apps in use and to everything run at normal priority. The lowest,
+ * `taskpolicy -b`, starves a build on a busy Mac: measured at a load of 50 to 110, it got 2 to 11% of a core where
+ * this gets 95%, and releases met their time limit still compiling. The launchd job that runs the watcher must not be
+ * `ProcessType` `Background`, which holds everything it starts at the lowest priority whatever this says.
+ */
+export const BUILD_UNDER = ['caffeinate', '-i', 'taskpolicy', '-c', 'utility'];
+
 /** How long a failure other than a compile failure waits before the same commit is tried again. */
 export const RETRY_MS = 60 * 60 * 1000;
 const BUILD_LOGS_KEPT = 10;
@@ -435,8 +444,8 @@ export async function declaredApps(input: {
 
 /**
  * How gh is asked for the named account's token: up to three times, five seconds apart, each held to 30 seconds. gh
- * gives up on its keychain read after 3 seconds and then says it has no token, which a busy Mac running a watcher at
- * background priority can take; the read works again moments later.
+ * gives up on its keychain read after 3 seconds and then says it has no token, which a busy Mac can take; the read
+ * works again moments later.
  */
 const TOKEN_TRIES = 3;
 const TOKEN_TRY_AGAIN_MS = 5_000;

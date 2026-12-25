@@ -139,7 +139,7 @@ test('a landing that changes the app is released by its own kit, with exact log 
   ]);
   expect(failures).toBe(0);
   const [release] = stand.named('mac release');
-  expect(release!.command).toEqual(['caffeinate', '-i', 'taskpolicy', '-b', 'bun', 'run', 'app-kit', 'mac', 'release', '--token-only']);
+  expect(release!.command).toEqual(['caffeinate', '-i', 'taskpolicy', '-c', 'utility', 'bun', 'run', 'app-kit', 'mac', 'release', '--token-only']);
   expect(release!.options.cwd).toBe(join(folder(), 'example-app/checkout'));
   expect(release!.options.env?.GH_TOKEN).toBe('gho_stand-in-token');
   // The token is read by the release's own op call, from the keychain; the shell's never reaches it.

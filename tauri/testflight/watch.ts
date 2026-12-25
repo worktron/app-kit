@@ -39,6 +39,7 @@ import { UPLOADING } from './upload.ts';
 import { isNativeFolder, nativeProject, PROJECT_YML } from './native.ts';
 import { appendLog, stateFolder } from '../state.ts';
 import {
+  BUILD_UNDER,
   appAddress,
   appKind,
   buildLog,
@@ -334,11 +335,11 @@ async function watchApp(url: string, state: string, options: WatchOptions): Prom
   if (!decision.upload) return judged();
   startBuildLog(installed.out);
 
-  // The app's own kit builds it, at background priority, keeping the Mac awake only while it runs. The build has its
-  // time limit, and the upload and Apple's processing theirs from the line that says the build is done.
+  // The app's own kit builds it, below the apps in use (BUILD_UNDER), keeping the Mac awake only while it runs. The
+  // build has its time limit, and the upload and Apple's processing theirs from the line that says the build is done.
   let tail = '';
   let uploading = false;
-  const uploaded = await run(['caffeinate', '-i', 'taskpolicy', '-b', 'bun', 'run', 'app-kit', 'testflight', 'upload', '--token-only'], {
+  const uploaded = await run([...BUILD_UNDER, 'bun', 'run', 'app-kit', 'testflight', 'upload', '--token-only'], {
     cwd: appFolder,
     env: childEnv,
     timeoutMs: limits.build,
