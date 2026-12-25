@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { pageLeaving } from './leaving';
 import { onPageReturn } from './page-return';
 import { useSignInProblem } from './sign-in/problem';
 
@@ -179,14 +180,14 @@ export function unsavedInput(doc: Document = document): boolean {
 
 /**
  * Once a newer build is waiting, the page loads it by itself only where nobody loses anything: as soon as it is
- * hidden, or after IDLE_MS with nothing touched, and either way only with nothing entered (unsavedInput) and no hold
- * in place (holdNewBuild). Otherwise a move to another screen (loadWaitingBuild) or the line's Reload is the way.
+ * hidden, or after IDLE_MS with nothing touched, and either way only with nothing entered (unsavedInput), no hold in
+ * place (holdNewBuild) and the page not being left for another (pageLeaving). Otherwise a move to another screen (loadWaitingBuild) or the line's Reload is the way.
  */
 function useReloadWhileAway(newBuild: boolean) {
   useEffect(() => {
     if (!newBuild) return;
     const reload = () => window.location.reload();
-    const safe = () => waiting.holds === 0 && !unsavedInput();
+    const safe = () => waiting.holds === 0 && !unsavedInput() && !pageLeaving();
     const hidden = () => {
       if (document.visibilityState === 'hidden' && safe()) reload();
     };

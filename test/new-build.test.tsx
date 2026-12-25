@@ -1,6 +1,7 @@
 import { afterEach, expect, mock, test } from 'bun:test';
 import { cleanup, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { NewBuildLine } from '../web/lines';
+import { watchLeaving } from '../web/leaving';
 import { builtEntry, forgetNewBuild, holdNewBuild, isNewBuild, loadWaitingBuild, lookForNewBuild, runningEntry, unsavedInput, useNewBuild, watchChoices } from '../web/new-build';
 import { pageRuns } from './dom';
 
@@ -184,5 +185,27 @@ test('while the app holds, a newer build loads neither on a move nor while hidde
     saving();
     expect(loadWaitingBuild()).toBe(true);
     expect(reload).toHaveBeenCalledTimes(1);
+  });
+});
+
+test('a page being left for another never loads a newer build by itself, since that would cancel the move', async () => {
+  await withNewerBuildServed(async (reload) => {
+    const win = new EventTarget();
+    const stop = watchLeaving(win);
+    try {
+      const { result } = renderHook(() => useNewBuild());
+      lookForNewBuild();
+      await waitFor(() => expect(result.current).toBe(true));
+      win.dispatchEvent(new Event('beforeunload'));
+      Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(reload).not.toHaveBeenCalled();
+      // The move was called off, so the page hidden again loads the newer build.
+      win.dispatchEvent(new Event('pageshow'));
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(reload).toHaveBeenCalledTimes(1);
+    } finally {
+      stop();
+    }
   });
 });

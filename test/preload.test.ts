@@ -1,4 +1,5 @@
-import { expect, test } from 'bun:test';
+import { expect, test, setSystemTime } from 'bun:test';
+import { LEAVING_MS } from '../web/leaving';
 import { reloadOnFailedLoad, RELOAD_GUARD_MS } from '../web/preload';
 import type { KeyValueStore } from '../web/storage';
 
@@ -46,7 +47,7 @@ const browserWindow = () => Object.assign(new EventTarget(), { navigation: new E
 
 /** The Navigation API's event for a move to another page, or for what `over` says. */
 const navigate = (over: { sameDocument?: boolean; downloadRequest?: string | null } = {}) =>
-  Object.assign(new Event('navigate'), { destination: { sameDocument: over.sameDocument ?? false }, downloadRequest: over.downloadRequest ?? null });
+  Object.assign(new Event('navigate', { cancelable: true }), { destination: { sameDocument: over.sameDocument ?? false }, downloadRequest: over.downloadRequest ?? null });
 
 /** Watches a window, does `before` to it, then fails a screen's code: how often the page reloaded, and the event. */
 function failsAfter(before: (win: ReturnType<typeof browserWindow>) => void) {
@@ -85,3 +86,24 @@ for (const act of ['click', 'keydown', 'popstate', 'pageshow'])
     });
     expect(after.reloads).toBe(1);
   });
+
+test('a move the app cancels is not leaving, even when it cancels after the kit heard it', () => {
+  const after = failsAfter((win) => {
+    win.navigation.addEventListener('navigate', (event) => event.preventDefault());
+    win.navigation.dispatchEvent(navigate());
+  });
+  expect(after.reloads).toBe(1);
+});
+
+test('a leaving that never ends and sends no sign of it stops counting after a minute', () => {
+  try {
+    const after = failsAfter((win) => {
+      setSystemTime(new Date('2026-01-01T12:00:00Z'));
+      win.dispatchEvent(new Event('beforeunload'));
+      setSystemTime(new Date(Date.now() + LEAVING_MS));
+    });
+    expect(after.reloads).toBe(1);
+  } finally {
+    setSystemTime();
+  }
+});

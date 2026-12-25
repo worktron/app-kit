@@ -1,7 +1,7 @@
 /**
  * Whether the page is being left for another one, which is on its way. Until it arrives this page still runs, and
  * Safari's engine has already cancelled what it was downloading, so an import fails that no deploy removed. A reload
- * then would cancel the move and bring the old page back, so nothing in the kit reloads a page that is being left.
+ * then would cancel the move and bring the old page back, so the kit never reloads by itself a page that is being left.
  */
 
 /** The window, with the Navigation API where the browser has it. */
@@ -10,17 +10,24 @@ type Leavable = EventTarget & { navigation?: EventTarget };
 /** What only a page that is still here hears: the leaving was called off, as by a download, a mail link or Stay. */
 const STILL_HERE = ['click', 'keydown', 'popstate', 'pageshow'];
 
-let leaving = false;
+/**
+ * How long a page counts as being left, unless a sign it is still here comes first. A leaving that was called off can send
+ * no sign at all, and the page must not stop reloading for good.
+ */
+export const LEAVING_MS = 60_000;
+
+/** When the page began to be left, and the navigate event that said so, which the app can still cancel. */
+let leaving: { at: number; navigate?: Event } | null = null;
 
 /** Whether the page is being left, once watchLeaving has been called. */
-export const pageLeaving = () => leaving;
+export const pageLeaving = () => leaving !== null && Date.now() - leaving.at < LEAVING_MS && !leaving.navigate?.defaultPrevented;
 
 /** Watches for the page being left. Returns the function that stops watching. */
 export function watchLeaving(win: Leavable = window): () => void {
-  const left = () => void (leaving = true);
-  const stayed = () => void (leaving = false);
+  const left = () => void (leaving = { at: Date.now() });
+  const stayed = () => void (leaving = null);
   const navigates = (event: Event) => {
-    if (goesToAnotherPage(event)) left();
+    if (goesToAnotherPage(event)) leaving = { at: Date.now(), navigate: event };
   };
   win.addEventListener('beforeunload', left);
   // An iPhone never sends beforeunload. Only the move's own page sends this one, never one the browser's bar or the app
