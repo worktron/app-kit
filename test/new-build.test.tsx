@@ -1,8 +1,8 @@
-import { afterEach, expect, mock, test } from 'bun:test';
+import { afterEach, expect, mock, test, jest } from 'bun:test';
 import { cleanup, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { NewBuildLine } from '../web/lines';
-import { watchLeaving } from '../web/leaving';
-import { builtEntry, forgetNewBuild, holdNewBuild, isNewBuild, loadWaitingBuild, lookForNewBuild, runningEntry, unsavedInput, useNewBuild, watchChoices } from '../web/new-build';
+import { LEAVING_MS, watchLeaving } from '../web/leaving';
+import { builtEntry, forgetNewBuild, holdNewBuild, IDLE_MS, isNewBuild, loadWaitingBuild, lookForNewBuild, runningEntry, unsavedInput, useNewBuild, watchChoices } from '../web/new-build';
 import { pageRuns } from './dom';
 
 const realFetch = globalThis.fetch;
@@ -205,6 +205,30 @@ test('a page being left for another never loads a newer build by itself, since t
       document.dispatchEvent(new Event('visibilitychange'));
       expect(reload).toHaveBeenCalledTimes(1);
     } finally {
+      stop();
+    }
+  });
+});
+
+test('a page nobody touches loads no newer build while it is being left, and does once the leaving no longer counts', async () => {
+  await withNewerBuildServed(async (reload) => {
+    const win = new EventTarget();
+    const stop = watchLeaving(win);
+    try {
+      const { result } = renderHook(() => useNewBuild());
+      lookForNewBuild();
+      await waitFor(() => expect(result.current).toBe(true));
+      jest.useFakeTimers();
+      // The last touch, from which the idle time is counted.
+      window.dispatchEvent(new Event('keydown'));
+      jest.advanceTimersByTime(IDLE_MS - LEAVING_MS / 2);
+      win.dispatchEvent(new Event('beforeunload'));
+      jest.advanceTimersByTime(LEAVING_MS / 2);
+      expect(reload).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(IDLE_MS);
+      expect(reload).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
       stop();
     }
   });
