@@ -1674,3 +1674,22 @@ Reproduce: `bun test test/sign-in.test.tsx test/desktop-sign-in-browser.test.tsx
 Done when: that command passes, what was left running is stopped by the test that started it rather than by a longer timeout, and a check fails, naming the file, when a test file ends with a timer or request of the page still running.
 
 Touches: test/sign-in.test.tsx, test/desktop-sign-in-browser.test.tsx, test/dom.ts.
+
+## other-origin-unreachable · Fault: another site's failed answer makes a page say the app's own server cannot be reached
+Written by: app-kit/ask-before-sign-out
+
+Goal: a failed answer from another origin says nothing about the app's own server. `request` (web/fetch.ts) marks the server unreachable or reachable from every answer, whichever origin it asked: `send` calls `markUnreachable` when any fetch fails, and `request` calls it on any 502, 503 or 504 and `markReachable` on anything else. So a request to another site that fails draws the server-unreachable line and starts the probe, and when the next probe answers (`PROBE_MS`, 5 seconds), every `onReconnect` listener runs and the app loads again what it never missed. The other way round, an answer from another site takes the line down while the app's own server is still out.
+
+Seen: found by reading the code on December 25, 2026, then run on v0.107.0. With the page's own `/api/a` answered 200, `serverReachable()` was true. One `request('https://other.example/x')`, answered 503 in one run and rejected in another, made it false in both. The other direction, a line taken down too early, is read from the code and was not run. No test fails today, since none asks another origin and then reads `serverReachable()`.
+
+How often: only in an app that calls `request` with another site's address. No app on the owner's machine did on December 25, 2026, so nobody meets it yet.
+
+Ruled out: v0.107.0, which keeps the session's token to the page's own origin, did not bring it in. Both marks ignored the origin before it.
+
+Likely fix: make each mark only when the request went to the page's own origin, which `send` already works out as `own`.
+
+Reproduce: in a unit test, put a stand-in `fetch` in place that answers `/api/a` with 200 and `https://other.example/x` with 503, call `request` on each in turn, and read `serverReachable()`.
+
+Done when: tests in test/fetch.test.ts hold that another origin's 503 and failed connection leave `serverReachable()` true, that its 200 leaves it false while the app's own server is out, and that the page's own origin still marks both as it does now.
+
+Touches: web/fetch.ts, test/fetch.test.ts.
