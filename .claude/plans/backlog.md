@@ -1638,3 +1638,22 @@ Written by: app-kit/app-kit-test-review
 - **No test fails today:** `test/swift-mac-release.test.ts` has none that stops a release. The Tauri one is "a release stopped by a signal while publishing removes the folder its files went up from, and the app its build left" in `test/mac-release.test.ts`.
 
 Done when: a Swift release stopped by a signal after its build leaves no built app and no unpacked copy, macOS has forgotten both, and a test that stops one fails without the fix.
+
+## failed-load-while-leaving · Fault: leaving a page while its code is still downloading brings the old page back in Safari's engine, which holds every Icarus Mac release
+Written by: icarus/app-kit-v0-106-1
+
+Goal: a person who leaves a page while it still downloads reaches the page they asked for, and a Mac release's menu check is not held by it.
+
+Done when: a browser test in WebKit opens a page whose code parts are held, goes to another address before they arrive, and ends at that address; it fails on today's `web/preload.ts`; a code file that is really gone after a deploy still reloads the page once; and Icarus publishes a Mac release on the version that holds the fix.
+
+What fails. `reloadOnFailedLoad` (`web/preload.ts`) reloads the page on any `vite:preloadError`. When a page is left while an `import()` is under way, WebKit cancels the download and the import fails with `TypeError: Importing a module script failed.`, so Vite sends that event. The kit then reloads the page being left, and the reload cancels the move to the next one. Chromium was not tried.
+
+How it was seen. On 25 December 2026 Icarus's Mac release 0.1.16 (2a9d0d2) was held by the menu check on m3: "could not open /day/psychiatry/tasks?item=lithium-high for Back and Forward to step between: the page is at /day/psychiatry/tasks?item=voices-worse". The check opens the second page as soon as the first says it has loaded, while Icarus is still downloading its next code parts. The last Mac release that passed, 0.1.15 on 17 December, came before Icarus split its screens into parts (e0df274e4, 18 December), which is probably why it passed.
+
+How often. In a hidden WebKit against https://demo.icaruslabs.com, 5 of 5 tries ended on the first page, and with 3 seconds between the two pages 2 of 2 reached the second. Against a local server behind a proxy that delays each request by 120 ms, 5 of 5 failed both on app-kit v0.102.0 and on v0.106.1; by 30 ms, none did.
+
+Ruled out: the move from v0.102.0 to v0.106.1 (`web/preload.ts` and `menu_check.rs` are the same in both, and both fail), the two tasks (each opens at its address), and a page that loads twice in ordinary use (each page loaded once).
+
+What to build. Ignore the event once the page has begun to leave: a `beforeunload` listener set before the app's imports. Tried in the page against the live demo, 5 of 5 reached the second page. Settle what clears that mark when the leaving is called off, as by a download link or a person who chooses to stay, so a really missing file still reloads the page afterwards.
+
+What it costs until then. Icarus's Mac app stays on 0.1.15, and since a held release is tried again whenever main moves, each Icarus landing starts another Mac build and another Windows build that ends the same way. What the apps show is the live site, so their screens stay current.
