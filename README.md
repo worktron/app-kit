@@ -250,7 +250,7 @@ const page = serveBuiltPage('dist');
 app.get('*', (c) => page(c.req.raw)); // Hono; a bare Bun.serve passes it as its fetch
 ```
 
-A missing file, any address with a file's extension, is a 404 rather than the page, so an old build asking for screen code a deploy removed gets an answer `reloadOnFailedLoad` reads, never HTML it would try to run. An address under `/api/` that no route took is a JSON 404, `{ "error": "Not found" }`; an app whose API is elsewhere passes `{ api: '/v1/' }`. Only GET and HEAD are answered, and an escaped `..` never leaves the folder. It is a plain `(Request) => Promise<Response>` with no React, so the server imports it without the web part's peers. The kit's own browser tests serve their fixture through it.
+A missing file, any address with a file's extension, is a 404 rather than the page, so an old build asking for screen code a deploy removed is told it is gone, on which `reloadOnFailedLoad` looks for the newer build, never HTML it would try to run. An address under `/api/` that no route took is a JSON 404, `{ "error": "Not found" }`; an app whose API is elsewhere passes `{ api: '/v1/' }`. Only GET and HEAD are answered, and an escaped `..` never leaves the folder. It is a plain `(Request) => Promise<Response>` with no React, so the server imports it without the web part's peers. The kit's own browser tests serve their fixture through it.
 
 #### A newer build at a move to another screen
 
