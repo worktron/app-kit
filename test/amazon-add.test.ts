@@ -148,6 +148,9 @@ test("a price is never read from a page that is not the product's, for the same 
     expect(thrown(fixture(name), asin, 'Amazon', productPrice)).toEqual(thrown(fixture(name), asin, 'Amazon'));
   expect(thrown(fixture('product-signed-out.html'), 'B0TEST0003', 'Amazon', productPrice).kind).toBe('signed-out');
   expect(thrown('', 'B0TEST0003', 'Amazon', productPrice).kind).toBe('not-this-product');
+  // The page is the product's, and its price block and add form agree, but the form adds another product.
+  const otherForm = fixture('product-regular.html').replace('name="items[0.base][asin]" value="B0TEST0003"', 'name="items[0.base][asin]" value="B0TEST0004"');
+  expect(thrown(otherForm, 'B0TEST0003', 'Amazon', productPrice)).toEqual({ kind: 'not-this-product', message: "The page's add form adds B0TEST0004, not B0TEST0003" });
 });
 
 test("each store's product page has its own address", () => {

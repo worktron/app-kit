@@ -226,6 +226,12 @@ function productPage(html: string, asin: string, store: Store): DocumentFragment
 /** One field of regular Amazon's add form, '' when the page has no form or the form no such field. */
 const addField = (doc: DocumentFragment, name: string) => doc.querySelector('#addToCart')?.querySelector(`input[name="${name}"]`)?.getAttribute('value') ?? '';
 
+/** Throws NotTheProduct when regular Amazon's add form adds another product than the page's own, or names none. */
+function holdFormTo(doc: DocumentFragment, asin: string): void {
+  const formAsin = addField(doc, 'items[0.base][asin]');
+  if (formAsin !== asin) throw new NotTheProduct(asin, 'Amazon', 'not-this-product', `The page's add form adds ${formAsin || 'no product'}, not ${asin}`);
+}
+
 /** The grocery add button's request data, with the store and product it names, or null when the page has none. */
 function groceryButton(doc: DocumentFragment): { payload: string; data: Record<string, unknown> } | null {
   const element = doc.querySelector('[data-action="fresh-add-to-cart"]');
@@ -275,9 +281,8 @@ export function addRequest(html: string, asin: string, store: Store): AddRequest
     return { notForSale: other ? `Amazon sells it only through ${other}` : 'Amazon does not sell it right now' };
   }
   const token = field('anti-csrftoken-a2z');
-  const formAsin = field('items[0.base][asin]');
-  if (!token || formAsin !== asin)
-    throw new NotTheProduct(asin, store, 'not-this-product', `The page's add form ${token ? `adds ${formAsin || 'no product'}, not ${asin}` : 'carries no token to add with'}`);
+  if (!token) throw new NotTheProduct(asin, store, 'not-this-product', `The page's add form carries no token to add with`);
+  holdFormTo(doc, asin);
   const body = new URLSearchParams({
     'anti-csrftoken-a2z': token,
     clientName: field('clientName'),
@@ -294,14 +299,15 @@ export function addRequest(html: string, asin: string, store: Store): AddRequest
  * when the page shows no such price plainly, since a wrong price is worse than none: a product regular Amazon has no offer
  * for (unavailable, a choice of other sellers only, or sold through a grocery store), a price range, prices that
  * disagree, or a price other than the one its add form names. Throws NotTheProduct, as addRequest does, for a page that is
- * not the product's page, a signed-out page included.
+ * not the product's page, a signed-out page included, and for one whose add form adds another product.
  */
 export function productPrice(html: string, asin: string): number | null {
   const doc = productPage(html, asin, 'Amazon');
   // With no offer in the add form there is nothing to buy from the page, and a form with a cartType fills a grocery cart.
   if (!addField(doc, 'items[0.base][offerListingId]') || addField(doc, 'cartType')) return null;
+  holdFormTo(doc, asin);
   // The product's own price block, once for each way to buy it that the page offers, each naming its way: NEW for buying it
-  // once and SNS for Subscribe & Save. A page with one way to buy may name none.
+  // once and SNS for Subscribe & Save. A page that names no way, as recorded for grocery products, has its one price read.
   const shown = [...doc.querySelectorAll('#corePriceDisplay_desktop_feature_div .priceToPay')]
     .filter((price) => !price.closest('.aok-hidden'))
     .map((price) => ({ way: price.closest('[data-csa-c-buying-option-type]')?.getAttribute('data-csa-c-buying-option-type'), price }));
