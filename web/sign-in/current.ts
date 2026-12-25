@@ -16,6 +16,15 @@ export interface CurrentSession {
 
 let current: CurrentSession | null = null;
 
+/** The last person a gate on this page held, or nobody, and how many times that has changed. Kept for the page, so a gate drawn anew never gives a number out again. */
+let held: { personId: string | null; changes: number } = { personId: null, changes: 0 };
+
+/** The number of the sign-in `personId` is on this page, or null for nobody: another one whenever that differs from the last asked about. */
+export function numberSignIn(personId: string | null): number | null {
+  if (held.personId !== personId) held = { personId, changes: held.changes + 1 };
+  return personId === null ? null : held.changes;
+}
+
 export function setCurrentSession(session: CurrentSession | null): void {
   current = session;
 }

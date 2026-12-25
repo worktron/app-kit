@@ -204,6 +204,24 @@ for (const [how, beforeSignOut] of [
 }
 
 const ben = { id: 'p2', email: 'ben@example.com' };
+
+test('a gate drawn anew with another person while the answer is awaited: the answer does nothing, and the next press asks anew', async () => {
+  const first = standInSignIn({ person: ana });
+  const second = standInSignIn({ person: ben });
+  const { asked, ask } = question();
+  draw(first, undefined, undefined, { beforeSignOut: ask });
+  await pressSignOut();
+  cleanup();
+  draw(second, undefined, undefined, { beforeSignOut: ask });
+  await pressSignOut();
+  expect(asked).toHaveLength(2);
+  await act(async () => asked[0]!.resolve(true));
+  expect(first.calls.signOut + second.calls.signOut).toBe(0);
+  await act(async () => asked[1]!.resolve(true));
+  expect(first.calls.signOut).toBe(0);
+  expect(second.calls.signOut).toBe(1);
+});
+
 for (const [how, change, next] of [
   ['ends, and another person signs in', true, [ben]],
   ['ends, and the same person signs in again', true, [ana]],

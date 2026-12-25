@@ -3,7 +3,7 @@ import { DrawnUpdateLine } from '../../tauri/window/lines';
 import { asksServer } from '../connection';
 import { GateUpdateLine, SignInProblemLine } from '../lines';
 import { namedApp } from '../title';
-import { announceSignedOut, setCurrentSession } from './current';
+import { announceSignedOut, numberSignIn, setCurrentSession } from './current';
 import type { IphoneSignIn } from './iphone-sign-in';
 import { setSignInProblem } from './problem';
 import { ensureSignInRecord, recordSignInStep, signInRecordEnds } from './record';
@@ -276,10 +276,9 @@ function Gate({
   // The latest session, for the fetch wrapper, which holds on to one object across renders.
   const latest = useRef<ProviderSession>(session);
   latest.current = session;
-  // Counted as the gate draws, so the same person back after someone else, or after nobody, is another sign-in.
-  const counted = useRef<{ personId: string | null; count: number }>({ personId: null, count: 0 });
-  const personNow = session.person?.id ?? null;
-  if (counted.current.personId !== personNow) counted.current = { personId: personNow, count: counted.current.count + 1 };
+  // Numbered as the gate draws, so the same person back after someone else, or after nobody, is another sign-in.
+  const signInNumber = useRef<number | null>(null);
+  signInNumber.current = numberSignIn(session.person?.id ?? null);
   const signedInAt = useRef(0);
   const wasSignedOut = useRef<boolean | null>(null);
   const openNow = useRef(open);
@@ -381,7 +380,7 @@ function Gate({
         return signedInAt.current;
       },
       get signIn() {
-        return counted.current.personId === null ? null : counted.current.count;
+        return signInNumber.current;
       },
     });
     return () => setCurrentSession(null);
