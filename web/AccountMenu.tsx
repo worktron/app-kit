@@ -35,14 +35,8 @@ function usePointerReached(open: boolean) {
   return { reached, onPointerMove };
 }
 
-/** One sign-in on this page: who, and since when, so the same person signed in again is another. */
-function signInNow(): string | null {
-  const session = currentSession();
-  return session?.personId ? `${session.signedInAt} ${session.personId}` : null;
-}
-
 /** The sign-in whose Sign out waits for the app's answer. Kept outside the menu, since an app may draw its bar again meanwhile. */
-let asked: string | null = null;
+let asked: number | null = null;
 
 /**
  * Asks the app, then signs out unless it said no. An app's function that fails says neither, and signing out goes ahead:
@@ -50,7 +44,7 @@ let asked: string | null = null;
  * was asked about: once that has ended it does nothing, whoever is signed in since.
  */
 async function askThenSignOut(beforeSignOut: () => boolean | Promise<boolean>, signOut: () => void): Promise<void> {
-  const about = signInNow();
+  const about = currentSession()?.signIn ?? null;
   if (about === null || asked === about) return;
   asked = about;
   let agreed = true;
@@ -60,7 +54,7 @@ async function askThenSignOut(beforeSignOut: () => boolean | Promise<boolean>, s
     console.error('[app-kit] beforeSignOut failed, so signing out goes ahead:', error);
   }
   if (asked === about) asked = null;
-  if (agreed && signInNow() === about) signOut();
+  if (agreed && currentSession()?.signIn === about) signOut();
 }
 
 export interface AccountMenuProps {

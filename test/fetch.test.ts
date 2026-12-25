@@ -33,7 +33,7 @@ function session(overrides: Partial<CurrentSession> = {}): CurrentSession & { re
   const s = {
     refusals: 0,
     signedInAt: 0,
-    personId: 'p1',
+    signIn: 1,
     token: async (options?: { fresh?: boolean }) => (options?.fresh ? 'fresh-token' : 'cached-token'),
     tokenNow: (): string | null => 'held-token',
     refused() {

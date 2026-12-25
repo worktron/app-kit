@@ -276,6 +276,10 @@ function Gate({
   // The latest session, for the fetch wrapper, which holds on to one object across renders.
   const latest = useRef<ProviderSession>(session);
   latest.current = session;
+  // Counted as the gate draws, so the same person back after someone else, or after nobody, is another sign-in.
+  const counted = useRef<{ personId: string | null; count: number }>({ personId: null, count: 0 });
+  const personNow = session.person?.id ?? null;
+  if (counted.current.personId !== personNow) counted.current = { personId: personNow, count: counted.current.count + 1 };
   const signedInAt = useRef(0);
   const wasSignedOut = useRef<boolean | null>(null);
   const openNow = useRef(open);
@@ -376,8 +380,8 @@ function Gate({
       get signedInAt() {
         return signedInAt.current;
       },
-      get personId() {
-        return latest.current.person?.id ?? null;
+      get signIn() {
+        return counted.current.personId === null ? null : counted.current.count;
       },
     });
     return () => setCurrentSession(null);

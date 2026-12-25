@@ -203,10 +203,12 @@ for (const [how, beforeSignOut] of [
   });
 }
 
+const ben = { id: 'p2', email: 'ben@example.com' };
 for (const [how, change, next] of [
-  ['ends, and another person signs in', true, { id: 'p2', email: 'ben@example.com' }],
-  ['ends, and the same person signs in again', true, ana],
-  ['gives way straight to another person', false, { id: 'p2', email: 'ben@example.com' }],
+  ['ends, and another person signs in', true, [ben]],
+  ['ends, and the same person signs in again', true, [ana]],
+  ['gives way straight to another person', false, [ben]],
+  ['gives way straight to another person and back', false, [ben, ana]],
 ] as const) {
   test(`a session that ${how} while the answer is awaited: the answer does nothing, and the next press asks anew`, async () => {
     const provider = standInSignIn({ person: ana });
@@ -217,7 +219,7 @@ for (const [how, change, next] of [
       await act(async () => provider.endSession());
       expect(screen.getByRole('heading').textContent).toBe('Sign in');
     }
-    await act(async () => provider.signInAs(next));
+    for (const person of next) await act(async () => provider.signInAs(person));
     await pressSignOut();
     expect(asked).toHaveLength(2);
     await act(async () => asked[0]!.resolve(true));
