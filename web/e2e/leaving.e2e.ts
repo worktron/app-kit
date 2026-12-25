@@ -12,16 +12,23 @@ test.beforeAll(async () => {
 test.afterAll(() => browser.close());
 
 const devices = [
-  { on: 'a Mac', beforeUnload: true },
+  { on: 'a Mac', silenced: [] },
   // An iPhone never sends beforeunload, and says a page is being left by the Navigation API's navigate event alone
   // (seen in Safari on an iOS 27.3 simulator).
-  { on: 'an iPhone', beforeUnload: false },
+  { on: 'an iPhone', silenced: ['beforeunload'] },
+  // A page that an app's window leaves by a load of its own, as the Mac release's menu check does, is sent neither (seen in
+  // a WKWebView on macOS 27.2). Playwright's own page.goto does send beforeunload, so both are kept from the page here.
+  { on: 'an app window that loads the next page itself', silenced: ['beforeunload', 'navigate'] },
 ];
 
-for (const { on, beforeUnload } of devices) {
+for (const { on, silenced } of devices) {
   test(`on ${on}, a page left while its code downloads goes to the page asked for`, async ({ baseURL }) => {
     const context = await browser.newContext({ baseURL });
-    if (!beforeUnload) await context.addInitScript(() => window.addEventListener('beforeunload', (event) => event.stopImmediatePropagation(), true));
+    await context.addInitScript((names) => {
+      const silence = (event: Event) => event.stopImmediatePropagation();
+      if (names.includes('beforeunload')) window.addEventListener('beforeunload', silence, true);
+      if (names.includes('navigate')) window.navigation.addEventListener('navigate', silence, true);
+    }, silenced);
     const page = await context.newPage();
     await page.route('**/api/**', (route) => route.fulfill({ json: { items: [] } }));
     await page.goto('/');

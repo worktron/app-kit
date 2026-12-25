@@ -1,6 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { Box, Button, Typography } from '@mui/material';
-import { afterCrash } from './crash-reload';
+import { afterFailure } from './crash-reload';
 import { runningEntry } from './new-build';
 
 interface Props {
@@ -25,7 +25,7 @@ const reload = () => window.location.reload();
 
 /**
  * A crash shows what failed and a Reload button rather than an empty page. A built page first asks the server which
- * build it serves, and reloads by itself onto a newer one (afterCrash), since a page left open across a deploy crashes
+ * build it serves, and reloads by itself onto a newer one (afterFailure), since a page left open across a deploy crashes
  * on data in a shape its build does not know. A class, since React has no hook that catches a render error.
  */
 export class ErrorBoundary extends Component<Props, State> {
@@ -40,7 +40,7 @@ export class ErrorBoundary extends Component<Props, State> {
     // The console is the one place a crash is kept on the page; the stack is there for a bug report.
     console.error('[app-kit] render crash', error, info.componentStack);
     if (!this.state.checking) return;
-    void afterCrash().then((reloading) => {
+    void afterFailure('crash').then((reloading) => {
       if (!reloading) this.setState({ checking: false });
     });
   }

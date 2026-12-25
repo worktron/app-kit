@@ -1,33 +1,27 @@
-import { pageLeaving, watchLeaving } from './leaving';
-import { read, session, write, type KeyValueStore } from './storage';
-
-const KEY = 'app-kit.preloadReloadAt';
-
-/** A second failure this soon after the reload is not a deploy, so the page shows the failure instead of reloading again. */
-export const RELOAD_GUARD_MS = 30_000;
+import { afterFailure } from './crash-reload';
+import { watchLeaving } from './leaving';
+import type { KeyValueStore } from './storage';
 
 /**
  * A tab open across a deploy asks for screen code that no longer exists, and Vite says so with `vite:preloadError`.
- * The page then reloads once, onto the new build. A page being left does not: its download was cancelled, not missing,
- * and a reload would cancel the move. Call it once, before the app renders.
- * Returns the function that stops listening.
+ * The page then asks the server which build it serves, and reloads once when that is a newer one (afterFailure). A
+ * download fails for other reasons, which a reload would not mend: Safari's engine cancels it as the page is being left,
+ * and a reload then would cancel the move. The page is not always told it is being left: one that an app's window leaves
+ * by a load of its own is told nothing, so only a newer build the server names is reason to reload. The error goes on to
+ * whatever asked for the code, so an error boundary shows it when there is no reload. Call it once, before the app
+ * renders. Returns the function that stops listening.
  */
-export function reloadOnFailedLoad(
-  { win = window, store = session, reload = () => window.location.reload() }: { win?: EventTarget & { navigation?: EventTarget }; store?: () => KeyValueStore; reload?: () => void } = {},
-): () => void {
+export function reloadOnFailedLoad({
+  win = window,
+  ...options
+}: {
+  win?: EventTarget & { navigation?: EventTarget };
+  store?: () => KeyValueStore;
+  look?: (signal: AbortSignal) => Promise<string | null>;
+  reload?: () => void;
+} = {}): () => void {
   const stopWatching = watchLeaving(win);
-  const failed = (event: Event) => {
-    if (pageLeaving()) {
-      console.info('[app-kit] screen code failed to load, not reloading: the page is being left');
-      return;
-    }
-    const last = Number(read(store, KEY) ?? 0);
-    if (Date.now() - last < RELOAD_GUARD_MS) return;
-    write(store, KEY, String(Date.now()));
-    // Stops Vite throwing the error, since the page is going.
-    event.preventDefault();
-    reload();
-  };
+  const failed = () => void afterFailure('screen code failed to load', options);
   win.addEventListener('vite:preloadError', failed);
   return () => {
     stopWatching();

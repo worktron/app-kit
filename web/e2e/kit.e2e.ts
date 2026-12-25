@@ -339,14 +339,23 @@ test('a screen whose code is gone after a deploy reloads the page once, and neve
   await page.goto('/');
   await signInByCode(page, 'ana@example.com');
   await expect(page.getByRole('link', { name: 'Later' })).toBeVisible();
+  // The deploy took the screen's code away, and a cache answers the reload with the older page, so its code is gone again.
+  await deployNewer(page, { cachedPage: true });
   await page.route('**/assets/Later-*.js', (route) => route.fulfill({ status: 404, body: '' }));
+  const said: string[] = [];
+  page.on('console', (message) => {
+    if (message.text().startsWith('[app-kit] screen code')) said.push(message.text());
+  });
   const count = countLoads(page);
 
   await page.getByRole('link', { name: 'Later' }).click();
   await expect.poll(() => count.loads).toBe(1);
-  // The reload asks again, still fails, and stops there: the error boundary says what failed.
-  // The guard decides before the error reaches the boundary, so once the boundary shows, no reload is coming.
+  // The reload asks again, still fails, and stops there: the error boundary, drawn once the page has decided, says what failed.
   await expect(page.getByRole('alert')).toContainText('Something went wrong');
+  expect(said[0]).toMatch(/^\[app-kit\] screen code failed to load on an older build, reloading: the server serves a newer build, \/assets\/newer-/);
+  // Vite can report one screen's failure more than once, so every line after the reload's is held to the same answer.
+  expect(said.length).toBeGreaterThan(1);
+  for (const line of said.slice(1)) expect(line).toMatch(/^\[app-kit\] screen code failed to load, not reloading: the page already reloaded once toward \/assets\/newer-/);
   expect(count.loads).toBe(1);
 });
 

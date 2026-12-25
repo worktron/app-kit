@@ -1,9 +1,11 @@
 import { pageLeaving } from './leaving';
 import { isNewBuild, runningEntry, servedEntry, unsavedInput } from './new-build';
-import { RELOAD_GUARD_MS } from './preload';
 import { read, session, write, type KeyValueStore } from './storage';
 
 const KEY = 'app-kit.crashReload';
+
+/** A second failure this soon after a reload is not a deploy, so the page shows the failure instead of reloading again. */
+export const RELOAD_GUARD_MS = 30_000;
 
 /** How long a crashed page waits to hear which build the server serves before it shows the crash. */
 export const CRASH_CHECK_MS = 3_000;
@@ -56,24 +58,42 @@ function lastReload(store: () => KeyValueStore): { to: string; at: number } | nu
   return null;
 }
 
-/**
- * After a crash on a built page, asks which build the server serves, waiting at most `waitMs`, and reloads onto it
- * when crashReload says to. Resolves true when the page is reloading, false when the crash is to be shown. Every
- * decision is logged with its reason. A page being left for another (pageLeaving) does not reload, since that would cancel
- * the move. Its crash is drawn but not seen: Safari paints nothing more on a page once it is being left. A page that asks
- * before it unloads, and is told to stay, keeps what it drew while asking: no app on the kit asks.
- */
-export async function afterCrash({
-  look = servedEntry,
-  reload = () => window.location.reload(),
-  waitMs = CRASH_CHECK_MS,
-  store = session,
-}: {
+/** The decision this page is making, or the reload it has begun, which every failure on it shares. */
+let deciding: Promise<boolean> | null = null;
+
+/** Forgets a reload begun, as a fresh page starts: for the kit's own tests. */
+export function forgetReload() {
+  deciding = null;
+}
+
+interface Failure {
   look?: (signal: AbortSignal) => Promise<string | null>;
   reload?: () => void;
   waitMs?: number;
   store?: () => KeyValueStore;
-} = {}): Promise<boolean> {
+}
+
+/**
+ * After a crash, or screen code that failed to load (preload.ts), on a built page, asks which build the server serves,
+ * waiting at most `waitMs`, and reloads onto it when crashReload says to. Resolves true when the page is reloading, false
+ * when the failure is to be shown. One failure brings on others, as code that failed to load crashes the screen that
+ * asked for it, so they share one decision and one reload. Every decision is logged with its reason. A page being left
+ * for another (pageLeaving) does not reload, since that would cancel the move. Its crash is drawn but not seen: Safari
+ * paints nothing more on a page once it is being left. A page that asks before it unloads, and is told to stay, keeps what
+ * it drew while asking: no app on the kit asks.
+ */
+export function afterFailure(what: 'crash' | 'screen code failed to load', options: Failure = {}): Promise<boolean> {
+  deciding ??= decide(what, options).then((reloading) => {
+    if (!reloading) deciding = null;
+    return reloading;
+  });
+  return deciding;
+}
+
+async function decide(
+  what: 'crash' | 'screen code failed to load',
+  { look = servedEntry, reload = () => window.location.reload(), waitMs = CRASH_CHECK_MS, store = session }: Failure,
+): Promise<boolean> {
   const running = runningEntry();
   if (!running) return false;
   const stop = new AbortController();
@@ -86,19 +106,20 @@ export async function afterCrash({
   clearTimeout(timer);
   stop.abort();
   if (pageLeaving()) {
-    console.info('[app-kit] crash, not reloading: the page is being left');
+    console.info(`[app-kit] ${what}, not reloading: the page is being left`);
     return false;
   }
   if (served === 'no answer') {
-    console.info('[app-kit] crash, not reloading: the server did not say which build it serves');
+    console.info(`[app-kit] ${what}, not reloading: the server did not say which build it serves`);
     return false;
   }
-  const decision = crashReload({ running, served, typed: unsavedInput(), store });
+  // Typed text holds back only a crash's reload: code is asked for at a move to another screen, which leaves the text too.
+  const decision = crashReload({ running, served, typed: what === 'crash' && unsavedInput(), store });
   if (!decision.reload) {
-    console.info(`[app-kit] crash, not reloading: ${decision.reason}`);
+    console.info(`[app-kit] ${what}, not reloading: ${decision.reason}`);
     return false;
   }
-  console.info(`[app-kit] crash on an older build, reloading: ${decision.reason}`);
+  console.info(`[app-kit] ${what} on an older build, reloading: ${decision.reason}`);
   reload();
   return true;
 }

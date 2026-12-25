@@ -32,7 +32,8 @@ export function watchLeaving(win: Leavable = window): () => void {
   };
   win.addEventListener('beforeunload', left);
   // An iPhone never sends beforeunload. Only the move's own page sends this one, never one the browser's bar or the app
-  // around a web view starts, so both are needed.
+  // around a web view starts, so both are needed. A load the app around a web view starts can send neither, so a page whose
+  // code failed also asks the server for a newer build before it reloads (preload.ts, crash-reload.ts).
   win.navigation?.addEventListener('navigate', navigates);
   // Captured, so the click that starts a move is heard before the move, and one the app stops is heard too.
   for (const name of STILL_HERE) win.addEventListener(name, stayed, true);

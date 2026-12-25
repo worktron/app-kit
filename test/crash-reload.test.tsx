@@ -1,13 +1,13 @@
 import { afterEach, expect, test } from 'bun:test';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
-import { afterCrash, crashReload } from '../web/crash-reload';
+import { afterFailure, crashReload, forgetReload, RELOAD_GUARD_MS } from '../web/crash-reload';
 import { ErrorBoundary } from '../web/ErrorBoundary';
 import { watchLeaving } from '../web/leaving';
-import { RELOAD_GUARD_MS } from '../web/preload';
 import type { KeyValueStore } from '../web/storage';
 
 afterEach(() => {
   cleanup();
+  forgetReload();
   for (const script of document.querySelectorAll('script')) script.remove();
 });
 
@@ -104,7 +104,7 @@ test('a server that never says which build it serves is given up on at the deadl
   const quiet = console.info;
   console.info = () => {};
   try {
-    expect(await afterCrash({ look: never, reload: () => reloads++, waitMs: 5, store: () => memory() })).toBe(false);
+    expect(await afterFailure('crash', { look: never, reload: () => reloads++, waitMs: 5, store: () => memory() })).toBe(false);
   } finally {
     console.info = quiet;
   }
@@ -122,7 +122,7 @@ test('a page being left for another never reloads onto a newer build', async () 
   console.info = (line: string) => void said.push(line);
   try {
     win.dispatchEvent(new Event('beforeunload'));
-    expect(await afterCrash({ look: () => Promise.resolve(NEWER), reload: () => reloads++, store: () => memory() })).toBe(false);
+    expect(await afterFailure('crash', { look: () => Promise.resolve(NEWER), reload: () => reloads++, store: () => memory() })).toBe(false);
   } finally {
     console.info = log;
     stop();
