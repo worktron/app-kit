@@ -40,7 +40,7 @@ export function crashReload({
   if (typed) return { reload: false, reason: 'the page holds typed text a reload would lose' };
   const last = lastReload(store);
   if (last?.to === served) return { reload: false, reason: `the page already reloaded once toward ${served}` };
-  if (last && now - last.at < RELOAD_GUARD_MS) return { reload: false, reason: 'the page reloaded after a crash moments ago' };
+  if (last && now - last.at < RELOAD_GUARD_MS) return { reload: false, reason: 'the page reloaded by itself moments ago' };
   const memory = JSON.stringify({ to: served, at: now });
   write(store, KEY, memory);
   if (read(store, KEY) !== memory) return { reload: false, reason: 'storage is blocked, so a reload could not be remembered' };

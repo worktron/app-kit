@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, expect, test, setSystemTime } from 'bun:test';
 import { afterFailure, forgetReload, RELOAD_GUARD_MS } from '../web/crash-reload';
 import { LEAVING_MS } from '../web/leaving';
+import { unsavedInput } from '../web/new-build';
 import { reloadOnFailedLoad } from '../web/preload';
 import type { KeyValueStore } from '../web/storage';
 
@@ -112,6 +113,18 @@ test('the crash a failed load brings on shares its reload, so the page reloads o
 
 test('several files of one screen failing at once ask the server once and reload once', async () => {
   expect(await failsAfter(undefined, { files: 3 })).toMatchObject({ reloads: 1, asked: 1 });
+});
+
+test('typed text does not hold the reload back, since a move to another screen leaves it too', async () => {
+  const field = document.createElement('textarea');
+  document.body.append(field);
+  field.value = 'half a note';
+  try {
+    expect(unsavedInput()).toBe(true);
+    expect((await failsAfter()).reloads).toBe(1);
+  } finally {
+    field.remove();
+  }
 });
 
 test('a download cancelled while the server serves this same build never reloads, whatever the page was told', async () => {
