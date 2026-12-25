@@ -1,7 +1,7 @@
 /**
  * Whether the page is being left for another one, which is on its way. Until it arrives this page still runs, and
  * Safari's engine has already cancelled what it was downloading, so an import fails that no deploy removed. A reload
- * then would cancel the move and bring the old page back, so the kit never reloads by itself a page that is being left.
+ * then would cancel the move and bring the old page back, so the kit does not reload by itself a page that is being left.
  */
 
 /** The window, with the Navigation API where the browser has it. */
@@ -12,7 +12,8 @@ const STILL_HERE = ['click', 'keydown', 'popstate', 'pageshow'];
 
 /**
  * How long a page counts as being left, unless a sign it is still here comes first. A leaving that was called off can send
- * no sign at all, and the page must not stop reloading for good.
+ * no sign at all, and the page must not stop reloading for good. The page cannot tell that from a next page that takes longer to answer,
+ * so after this long it may reload over that one too, as any page did before.
  */
 export const LEAVING_MS = 60_000;
 
