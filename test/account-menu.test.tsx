@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { AccountMenu, type AccountMenuItem, type AccountMenuProps } from '../web/AccountMenu';
 import { NavigateProvider } from '../web/RowLink';
@@ -122,3 +122,111 @@ test("with button set to initial, the button is the first letter of the person's
   expect(menuItems()).toEqual(['Sign out']);
   await shut();
 });
+
+/** A question whose answer the test gives when it chooses, counting how often it was asked. */
+function question() {
+  const asked: { resolve: (answer: boolean) => void; reject: (error: Error) => void }[] = [];
+  return { asked, ask: () => new Promise<boolean>((resolve, reject) => asked.push({ resolve, reject })) };
+}
+const pressSignOut = async () => {
+  await open();
+  await act(async () => screen.getByRole('menuitem', { name: 'Sign out' }).click());
+  await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+};
+const signedIn = () => screen.queryByRole('button', { name: 'Account' }) !== null;
+
+test('with beforeSignOut, Sign out waits for the answer, and true signs out', async () => {
+  const provider = standInSignIn({ person: ana });
+  const { asked, ask } = question();
+  draw(provider, undefined, undefined, { beforeSignOut: ask });
+  await pressSignOut();
+  expect(asked).toHaveLength(1);
+  expect(provider.calls.signOut).toBe(0);
+  expect(signedIn()).toBe(true);
+  await act(async () => asked[0]!.resolve(true));
+  expect(provider.calls.signOut).toBe(1);
+  expect(screen.getByRole('heading').textContent).toBe('Sign in');
+});
+
+test('an answer of false leaves the person signed in with nothing changed, and the next press asks again', async () => {
+  const provider = standInSignIn({ person: ana });
+  let answer = false;
+  let asked = 0;
+  draw(provider, undefined, undefined, { beforeSignOut: () => (asked++, answer) });
+  const before = JSON.stringify({ ...localStorage });
+  await pressSignOut();
+  expect(asked).toBe(1);
+  expect(provider.calls.signOut).toBe(0);
+  expect(signedIn()).toBe(true);
+  expect(JSON.stringify({ ...localStorage })).toBe(before);
+  answer = true;
+  await pressSignOut();
+  expect(asked).toBe(2);
+  expect(provider.calls.signOut).toBe(1);
+});
+
+test('a second press while the answer is awaited does not ask twice, even from a bar drawn again', async () => {
+  const provider = standInSignIn({ person: ana });
+  const { asked, ask } = question();
+  const gate = (key: string) => (
+    <SignInGate updateLine="own" provider={provider} placeholder={null} signedOut={<h1>Sign in</h1>}>
+      <AccountMenu key={key} beforeSignOut={ask} />
+    </SignInGate>
+  );
+  const { rerender } = render(gate('one screen'));
+  await pressSignOut();
+  await pressSignOut();
+  rerender(gate('another screen'));
+  await pressSignOut();
+  expect(asked).toHaveLength(1);
+  await act(async () => asked[0]!.resolve(true));
+  expect(provider.calls.signOut).toBe(1);
+  expect(screen.getByRole('heading').textContent).toBe('Sign in');
+});
+
+for (const [how, beforeSignOut] of [
+  ['throws', () => { throw new Error('nothing to send with'); }],
+  ['rejects', () => Promise.reject(new Error('nothing to send with'))],
+] as const) {
+  test(`a beforeSignOut that ${how} is logged, and the person is signed out`, async () => {
+    const logged = spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const provider = standInSignIn({ person: ana });
+      draw(provider, undefined, undefined, { beforeSignOut });
+      await pressSignOut();
+      expect(provider.calls.signOut).toBe(1);
+      expect(screen.getByRole('heading').textContent).toBe('Sign in');
+      expect(logged.mock.calls.map((call) => String(call[0]))).toEqual(['[app-kit] beforeSignOut failed, so signing out goes ahead:']);
+    } finally {
+      logged.mockRestore();
+    }
+  });
+}
+
+for (const [how, change, next] of [
+  ['ends, and another person signs in', true, { id: 'p2', email: 'ben@example.com' }],
+  ['ends, and the same person signs in again', true, ana],
+  ['gives way straight to another person', false, { id: 'p2', email: 'ben@example.com' }],
+] as const) {
+  test(`a session that ${how} while the answer is awaited: the answer does nothing, and the next press asks anew`, async () => {
+    const provider = standInSignIn({ person: ana });
+    const { asked, ask } = question();
+    draw(provider, undefined, undefined, { beforeSignOut: ask });
+    await pressSignOut();
+    if (change) {
+      await act(async () => provider.endSession());
+      expect(screen.getByRole('heading').textContent).toBe('Sign in');
+    }
+    await act(async () => provider.signInAs(next));
+    await pressSignOut();
+    expect(asked).toHaveLength(2);
+    await act(async () => asked[0]!.resolve(true));
+    expect(provider.calls.signOut).toBe(0);
+    expect(signedIn()).toBe(true);
+    // The first answer leaves the second question standing.
+    await pressSignOut();
+    expect(asked).toHaveLength(2);
+    await act(async () => asked[1]!.resolve(true));
+    expect(provider.calls.signOut).toBe(1);
+  });
+}

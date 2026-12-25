@@ -55,7 +55,7 @@ Each app keeps itself current as it is worked on. `bun scripts/owed.ts <app chec
 | The first frame | `firstPaint`, from `app-kit/web/first-paint` | A Vite plugin that paints the page in the app's colors, light or dark or the app's own choice, with the phone's bar to match, before any of the app's code loads. See below. |
 | The first draw after the fonts | `waitForFonts` | Holds the first draw until the app's faces are in, at most a second and a half, so no text swaps from a fallback face. See below. |
 | Sign-in gate | `SignInGate`, `useSignIn`, `useSignOut`, `usePerson`, `useAppDrawn` | One steady placeholder until the provider knows who is signed in and, with `waitForFirstDraw`, until the app has drawn its first data. The app's sign-in screen at whatever address was asked for, so sign-in lands there. Sign-in and sign-out with no page load beyond the provider's own trip to Google, but for Clerk's renewal of its cookie in WebKit (below), one load under the placeholder. Continue as the account last used on this device, or Use a different account, which asks Google for its list, and the same with Microsoft, remembering which of the two the account used (Microsoft beside Google, below). The person's own Sign out forgets the account, so the next sign-in screen offers Google plainly; a session the server ends keeps it, so signing back in is one tap. With `signUp`, an emailed code to an address with no account makes the account once the code is checked; without, the address is told it has none (`noAccountFor`). Given a null provider, it draws the app with no sign-in. Given `iphoneSignIn`, it runs iPhone Google sign-in's steps itself, the wordmark alone from the tap to the app's screen (iPhone sign-in, below). With `open`, it draws the app for people who are not signed in too, before the provider loads for a browser signed out last time, and the app puts its own sign-in screen at its own address (An app open to people who are not signed in, below). |
-| Account menu | `AccountMenu` | A quiet button at the right end of the app's bar, the word Account or the person's initial in a circle, with a menu that says who is signed in (the name above the address when the provider knows it), the app's own items (a screen as a real link, or an act) and Sign out. It draws nothing outside the sign-in gate or with no provider. Optional: an app that wants Sign out elsewhere uses `useSignOut` and `usePerson`. See below. |
+| Account menu | `AccountMenu` | A quiet button at the right end of the app's bar, the word Account or the person's initial in a circle, with a menu that says who is signed in (the name above the address when the provider knows it), the app's own items (a screen as a real link, or an act) and Sign out, which can ask the app first (`beforeSignOut`). It draws nothing outside the sign-in gate or with no provider. Optional: an app that wants Sign out elsewhere uses `useSignOut` and `usePerson`. See below. |
 | Provider interface | `SignInProvider`, `ProviderSession`, `Outcome` | What the gate takes from a sign-in provider. The adapters are in `authentication/`, below. |
 | The built page, from the server | `serveBuiltPage`, from `app-kit/web/server` | The app's server sends the folder Vite built: the index page for every address the app draws, asked for again on each load, the files Vite built kept for a year, a 404 for a missing file and a JSON 404 under `/api/`, never the page. See below. |
 | Notifications on the Home Screen | `webPushState`, `turnOnWebPush`, `turnOffWebPush`, `startWebPush`; `pushWorker` from `app-kit/web/push/vite`; `sendWebPush` from `app-kit/web/push/server` | Web Push for a web app on a phone's Home Screen, on an iPhone and on Android: whether this phone can have notifications, turning them on from a tap and off, a check-in with the server at every start, the worker that shows each one and opens its page on a tap, and the server's sending, which says which phones are gone. See below. |
@@ -161,8 +161,24 @@ What an app can choose:
 - `items`: its own entries, between who is signed in and Sign out, in the order given. `{ label, href }` is one of its screens, a real link through the app's `NavigateProvider`, as `RowLink` is, so ⌘-click opens it in a new tab; `{ label, onSelect }` is an act, such as switching profile or showing diagnostics. With none, the menu holds who is signed in and Sign out.
 - `button`: `'word'` (the default) draws Account; `'initial'` draws the first letter of the person's name, or of the address with no name, in a hairline circle. Either way the button's name for a screen reader is Account.
 - `showName`: the person's name goes above the address when the provider knows it (Clerk's full name; `usePerson().name`). `showName={false}` leaves it out.
+- `beforeSignOut`: asked when Sign out is pressed, before the session ends, for an app with something to finish first, such as sending what is still waiting. It returns true or false, or a promise of either: true signs out, false leaves the person signed in with nothing changed. Without it, Sign out signs out at once.
 
-Sign out is last, under a line, in the menu's plain text color. In a Tauri window, Sign Out is in the Mac menu bar too (`useWindowMenu`, below), and the account menu still says who is signed in.
+```tsx
+<AccountMenu
+  beforeSignOut={async () => {
+    try {
+      await sendWhatWaits();
+      return true;
+    } catch {
+      return askWhetherToLeave(); // the app's own question, answering true or false
+    }
+  }}
+/>
+```
+
+The menu closes at the press and shows nothing while it waits, however long that is, so the app says what it is doing and answers every time. Pressing Sign out again before the answer does not ask twice. A function that throws or rejects is logged in the console and the person is signed out, since they asked to be and one that failed every time would leave them no way out: an app that wants them kept in when something fails catches it and answers false, as above. When the session ends some other way before the answer, the answer does nothing.
+
+Sign out is last, under a line, in the menu's plain text color. In a Tauri window, Sign Out is in the Mac menu bar too (`useWindowMenu`, below), and the account menu still says who is signed in. That Sign Out runs the function the app gives `useWindowMenu`, never the account menu's `beforeSignOut`, so an app that asks first asks in both.
 
 #### The sign-in record
 
