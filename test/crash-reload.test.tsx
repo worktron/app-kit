@@ -2,6 +2,7 @@ import { afterEach, expect, test } from 'bun:test';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterCrash, crashReload } from '../web/crash-reload';
 import { ErrorBoundary } from '../web/ErrorBoundary';
+import { watchLeaving } from '../web/leaving';
 import { RELOAD_GUARD_MS } from '../web/preload';
 import type { KeyValueStore } from '../web/storage';
 
@@ -109,6 +110,25 @@ test('a server that never says which build it serves is given up on at the deadl
   }
   expect(reloads).toBe(0);
   expect(aborted).toBe(true);
+});
+
+test('a page being left for another never reloads onto a newer build', async () => {
+  runBuild(OLDER);
+  const win = new EventTarget();
+  const stop = watchLeaving(win);
+  let reloads = 0;
+  const said: string[] = [];
+  const log = console.info;
+  console.info = (line: string) => void said.push(line);
+  try {
+    win.dispatchEvent(new Event('beforeunload'));
+    expect(await afterCrash({ look: () => Promise.resolve(NEWER), reload: () => reloads++, store: () => memory() })).toBe(false);
+  } finally {
+    console.info = log;
+    stop();
+  }
+  expect(reloads).toBe(0);
+  expect(said).toEqual(['[app-kit] crash, not reloading: the page is being left']);
 });
 
 function Broken(): never {

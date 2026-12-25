@@ -40,3 +40,48 @@ test('a failure long after the last reload reloads again', () => {
   win.dispatchEvent(failedLoad());
   expect(reloads).toBe(1);
 });
+
+/** A window with the Navigation API, as Safari and Chrome have it. */
+const browserWindow = () => Object.assign(new EventTarget(), { navigation: new EventTarget() });
+
+/** The Navigation API's event for a move to another page, or for what `over` says. */
+const navigate = (over: { sameDocument?: boolean; downloadRequest?: string | null } = {}) =>
+  Object.assign(new Event('navigate'), { destination: { sameDocument: over.sameDocument ?? false }, downloadRequest: over.downloadRequest ?? null });
+
+/** Watches a window, does `before` to it, then fails a screen's code: how often the page reloaded, and the event. */
+function failsAfter(before: (win: ReturnType<typeof browserWindow>) => void) {
+  const win = browserWindow();
+  const store = memory();
+  let reloads = 0;
+  const quiet = console.info;
+  console.info = () => {};
+  const stop = reloadOnFailedLoad({ win, store: () => store, reload: () => reloads++ });
+  try {
+    before(win);
+    const event = failedLoad();
+    win.dispatchEvent(event);
+    return { reloads, defaultPrevented: event.defaultPrevented };
+  } finally {
+    stop();
+    console.info = quiet;
+  }
+}
+
+test('a page being left for another never reloads, as a Mac says it is being left and as an iPhone does', () => {
+  expect(failsAfter((win) => win.dispatchEvent(new Event('beforeunload')))).toEqual({ reloads: 0, defaultPrevented: false });
+  expect(failsAfter((win) => win.navigation.dispatchEvent(navigate()))).toEqual({ reloads: 0, defaultPrevented: false });
+});
+
+test('a move within the page, or a file downloaded, is not leaving it', () => {
+  expect(failsAfter((win) => win.navigation.dispatchEvent(navigate({ sameDocument: true }))).reloads).toBe(1);
+  expect(failsAfter((win) => win.navigation.dispatchEvent(navigate({ downloadRequest: 'list.csv' }))).reloads).toBe(1);
+});
+
+for (const act of ['click', 'keydown', 'popstate', 'pageshow'])
+  test(`a leaving that was called off ends at the next ${act}, so code that is really gone reloads the page again`, () => {
+    const after = failsAfter((win) => {
+      win.dispatchEvent(new Event('beforeunload'));
+      win.dispatchEvent(new Event(act));
+    });
+    expect(after.reloads).toBe(1);
+  });
