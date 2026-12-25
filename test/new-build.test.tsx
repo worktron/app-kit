@@ -224,6 +224,9 @@ test('a page nobody touches loads no newer build while it is being left, and doe
       // one, and would run on into the next file, whose tests wait for every timer to finish.
       jest.useFakeTimers();
       page.rerender(true);
+      // A key press starts the wait again: without that, the page would load the newer build before it is left below.
+      jest.advanceTimersByTime(LEAVING_MS);
+      window.dispatchEvent(new Event('keydown'));
       jest.advanceTimersByTime(IDLE_MS - LEAVING_MS / 2);
       win.dispatchEvent(new Event('beforeunload'));
       jest.advanceTimersByTime(LEAVING_MS / 2);
