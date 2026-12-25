@@ -674,28 +674,35 @@ test.concurrent('by itself, the check before the push saying no after the gates 
   expect(await headOf(work)).toEqual({ branch: 'change', sha: before });
 });
 
-test.concurrent('by itself, a patch or minor change, a branch of plans alone, and main untagged each stop before any review or push, as not landing by itself', async () => {
-  const { work, git } = await scratch();
-  const main = await mainOnGitHub(work);
-  const refused = async (reason: string) => {
+// Each a landing in a test of its own: one after another in one test, the four shared one 5-second limit, which they ran
+// out of on a busy Mac.
+for (const { what, reason, prepare } of [
+  { what: 'a patch change', reason: 'it is a version release: a commit says Release: patch', prepare: (work: string) => branch(work, 'patch', release('A fix', 'patch')) },
+  { what: 'a minor change', reason: 'it is a version release: a commit says Release: minor', prepare: (work: string) => branch(work, 'minor', release('A change', 'minor')) },
+  { what: 'a branch of plans alone', reason: 'only plan files change, so the gates would be skipped', prepare: (work: string) => branch(work, 'ticket-1', 'ticket-1: ticket', '.claude/plans/backlog.md') },
+  {
+    what: "a change when main's version is untagged",
+    reason: "main's version 0.6.0 has no tag on GitHub",
+    prepare: async (work: string) => {
+      await branch(work, 'change', release('A change apps never notice', 'none'));
+      await moveMain(work, 'package.json', packageAt('0.6.0'));
+    },
+  },
+]) {
+  test.concurrent(`by itself, ${what} stops before any review or push, as not landing by itself`, async () => {
+    const { work, git } = await scratch();
+    await prepare(work);
+    const main = await mainOnGitHub(work);
     const { alone, steps, runGates } = aloneStub(work);
     const { outcome } = await landIn(work, { alone, runGates });
     expect(outcome).toEqual({ landed: false, stop: 'not-alone', reason: expect.stringContaining(reason) });
     expect(steps).toEqual([]);
-  };
-  await branch(work, 'patch', release('A fix', 'patch'));
-  await refused('it is a version release: a commit says Release: patch');
-  await branch(work, 'minor', release('A change', 'minor'));
-  await refused('it is a version release: a commit says Release: minor');
-  await branch(work, 'ticket-1', 'ticket-1: ticket', '.claude/plans/backlog.md');
-  await refused('only plan files change, so the gates would be skipped');
-  expect(await mainOnGitHub(work)).toBe(main);
-  await branch(work, 'change', release('A change apps never notice', 'none'));
-  await moveMain(work, 'package.json', packageAt('0.6.0'));
-  await refused("main's version 0.6.0 has no tag on GitHub");
-  expect(Object.keys(await tagsOnGitHub(work))).toEqual(['v0.5.0']);
-  expect(await git('status', '--porcelain')).toBe('');
-});
+    const [after, tags, status] = await Promise.all([mainOnGitHub(work), tagsOnGitHub(work), git('status', '--porcelain')]);
+    expect(after).toBe(main);
+    expect(Object.keys(tags)).toEqual(['v0.5.0']);
+    expect(status).toBe('');
+  });
+}
 
 /**
  * Stand-ins for metamax's review (scripts/landing-skills/review.sh) and check (scripts/land-alone-check.ts) in a
