@@ -1613,3 +1613,17 @@ Written by: app-kit/failures-say-so
 - **Reproduce:** run `spawnRunner` with a command that ignores SIGTERM and sleeps, such as `sh -c 'trap "" TERM; sleep 60'`, and a short limit: it does not return at the limit.
 
 Done when: a process still running a few seconds after the stop signal is ended by force with what it started, the question answers that it was stopped with no answer, and a test with a command that ignores the signal fails without it.
+
+## hand-over-sign-out-fails · Fault: the browser page that signs a Mac or iPhone app in does not say when its own sign-out failed
+Written by: app-kit/failures-say-so
+
+When a Mac or iPhone app asks for another account than the one its browser holds, the hand-over page (`tauri/sign-in/browser.ts`, `decide`) signs the browser out first, by calling the provider's `signOut` itself. v0.106.1 made a failed or unanswered sign-out say so in the sign-in gate, but this page does not go through the gate's `endSession`, so it has none of that.
+
+- **Seen:** by reading the code on v0.106.1, while building that release. Not tried in a browser, and no count of how often.
+- **A sign-out that fails:** Clerk takes the person off the page before it asks its server, and still has them signed in after a reload (`authentication/clerk/e2e/sign-out.e2e.ts` holds that for three ways of failing). The page sets its state to `failed`, but with the person gone the gate can already be going on to Google or Microsoft as if the sign-out had worked.
+- **A sign-out with no answer:** the page stays at `signing-out`, with no time limit.
+- **Ruled out:** the account menu's sign-out and a session that ends, which both go through the gate and are held by `test/sign-in.test.tsx`.
+- **Not known:** whether the sign-in that follows can hand over the account the person asked to leave. Find that out first, since it decides how much this matters.
+- **Reproduce:** open `/desktop-sign-in?nonce=abc&account=choose` signed in, with the stand-in provider's `signOutFails` set to `refused`, then to `no-answer`.
+
+Done when: a test of each way of failing shows the page saying that signing out did not work, with a way to try again and no trip to Google or Microsoft until the sign-out is real, and fails without the change.
