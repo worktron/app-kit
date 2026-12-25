@@ -376,6 +376,9 @@ function Gate({
       get signedInAt() {
         return signedInAt.current;
       },
+      get personId() {
+        return latest.current.person?.id ?? null;
+      },
     });
     return () => setCurrentSession(null);
   }, [endSession]);

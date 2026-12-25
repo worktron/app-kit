@@ -10,6 +10,8 @@ export interface CurrentSession {
   refused(): void;
   /** When the person last signed in on this page, or 0 when the page loaded already signed in. */
   signedInAt: number;
+  /** Who is signed in now, by the provider's id, or null. */
+  personId: string | null;
 }
 
 let current: CurrentSession | null = null;

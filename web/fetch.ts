@@ -35,12 +35,24 @@ function messageIn(body: unknown): string | null {
 }
 
 /**
+ * Whether a request to this address goes to the page's own origin, reading the address as fetch does: against the page's
+ * base address, so a path does and `//other.example/x` does not. One that is no address at all is left for fetch to refuse.
+ */
+function onOwnOrigin(path: string): boolean {
+  try {
+    return new URL(path, document.baseURI).origin === window.location.origin;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * The token for a send. A keepalive request's first send takes the one the provider holds now, without waiting, so its
  * fetch starts in the same task: a page being left may be gone before a token that has to be asked for arrives. Its
  * retry after a 401 waits for a fresh one, as any request does, since a page that got an answer is still there.
  */
-function tokenFor(init: RequestInit, fresh: boolean): string | null | Promise<string | null> {
-  const session = currentSession();
+function tokenFor(path: string, init: RequestInit, fresh: boolean): string | null | Promise<string | null> {
+  const session = onOwnOrigin(path) ? currentSession() : null;
   if (!session) return null;
   if (!init.keepalive || fresh) return session.token(fresh ? { fresh: true } : undefined);
   const now = session.tokenNow();
@@ -55,13 +67,16 @@ function fetchWith(path: string, init: RequestInit, token: string | null | undef
   return fetch(path, { ...init, headers });
 }
 
-async function send(path: string, init: RequestInit, fresh: boolean): Promise<{ res: Response; token: string | null }> {
-  const asked = tokenFor(init, fresh);
+async function send(path: string, init: RequestInit, fresh: boolean): Promise<{ res: Response; token: string | null; own: boolean }> {
+  const asked = tokenFor(path, init, fresh);
   // A token already in hand, as a keepalive request's first send has it, starts the fetch before any await.
-  const token = asked instanceof Promise ? await asked : asked;
+  const asking = asked instanceof Promise ? await asked : asked;
+  // Read again as the fetch starts, since the page's base address may have changed while the token was asked for.
+  const own = onOwnOrigin(path);
+  const token = own ? (asking ?? null) : null;
   const response = fetchWith(path, init, token);
   try {
-    return { res: await response, token: token ?? null };
+    return { res: await response, token, own };
   } catch (error) {
     // Aborted on purpose: not the server's fault.
     if (error instanceof DOMException && error.name === 'AbortError') throw error;
@@ -76,13 +91,17 @@ async function send(path: string, init: RequestInit, fresh: boolean): Promise<{ 
  * one may have just expired; refused again, the sign-in gate brings sign-in up over the current address. A server
  * that cannot be reached, or a proxy saying it is down, shows the server-unreachable line until it is back.
  *
+ * The token goes only to the page's own origin. A request to any other goes without it, with the headers it was given,
+ * and a 401 from there is an error that leaves the session alone.
+ *
  * A request marked `keepalive`, as one sent while the page is being left, starts at once, with the token the provider
  * holds now: see tokenFor.
  */
 export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const first = await send(path, init, false);
   let res = first.res;
-  const session = currentSession();
+  // Another origin's answer says nothing about the session.
+  const session = first.own ? currentSession() : null;
   // Asked once more only when a token went, or might have: a request sent with none because nobody is signed in, as in
   // an open sign-in gate, would only be sent again without one. A keepalive request went with whatever token was held,
   // so a fresh one may still answer.

@@ -33,6 +33,7 @@ function session(overrides: Partial<CurrentSession> = {}): CurrentSession & { re
   const s = {
     refusals: 0,
     signedInAt: 0,
+    personId: 'p1',
     token: async (options?: { fresh?: boolean }) => (options?.fresh ? 'fresh-token' : 'cached-token'),
     tokenNow: (): string | null => 'held-token',
     refused() {
@@ -50,6 +51,73 @@ test('sends the session token and a JSON content type, and returns the parsed bo
   expect(body).toEqual({ tasks: [1] });
   expect(sent[0]!.headers.get('Authorization')).toBe('Bearer cached-token');
   expect(sent[0]!.headers.get('Content-Type')).toBe('application/json');
+});
+
+test("the token goes to the page's own origin, by path or in full, and to no other", async () => {
+  setCurrentSession(session());
+  const own = ['/api/tasks', 'api/tasks', '?page=2', `${window.location.origin}/api/tasks`];
+  const others = [
+    'https://other.example/api/tasks',
+    '//other.example/api/tasks',
+    // The page's own host on another port, or over https, is another origin, and so is a name that starts as its does.
+    'http://localhost:9999/api/tasks',
+    'https://localhost:5173/api/tasks',
+    'http://localhost:5173.other.example/api/tasks',
+    'http://localhost:5173@example.com/api/tasks',
+  ];
+  for (const address of [...own, ...others]) {
+    for (const keepalive of [false, true]) {
+      answer({ status: 200, body: '{}' });
+      await request(address, { keepalive });
+    }
+  }
+  const withToken = [...new Set(sent.filter((r) => r.headers.has('Authorization')).map((r) => r.url))];
+  expect(withToken).toEqual(own);
+  expect(sent).toHaveLength(2 * (own.length + others.length));
+});
+
+test("a path is read against the page's base address, as fetch reads it", async () => {
+  setCurrentSession(session());
+  const base = document.createElement('base');
+  base.href = 'https://other.example/';
+  document.head.append(base);
+  try {
+    answer({ status: 200, body: '{}' });
+    await request('/api/tasks');
+    expect(sent[0]!.headers.has('Authorization')).toBe(false);
+  } finally {
+    base.remove();
+  }
+});
+
+test("a base address that moves to another origin while the token is asked for takes no token with it", async () => {
+  let give: (token: string) => void = () => undefined;
+  setCurrentSession(session({ token: () => new Promise<string | null>((resolve) => (give = resolve)) }));
+  answer({ status: 200, body: '{}' });
+  const asked = request('/api/tasks');
+  const base = document.createElement('base');
+  base.href = 'https://other.example/';
+  document.head.append(base);
+  try {
+    give('asked-token');
+    await asked;
+    expect(sent[0]!.headers.has('Authorization')).toBe(false);
+  } finally {
+    base.remove();
+  }
+});
+
+test("another origin's request keeps the headers it was given, and its 401 is asked once and leaves the person signed in", async () => {
+  const s = session();
+  setCurrentSession(s);
+  answer({ status: 401, body: '{"error":"Key not accepted"}' });
+  await expect(request('https://other.example/api', { headers: { Authorization: 'Key k1' } })).rejects.toThrow('Key not accepted');
+  expect(sent.map((r) => r.headers.get('Authorization'))).toEqual(['Key k1']);
+  expect(s.refusals).toBe(0);
+  answer({ status: 401, body: '' });
+  await request('https://other.example/api', { keepalive: true }).catch(() => undefined);
+  expect(sent).toHaveLength(2);
+  expect(s.refusals).toBe(0);
 });
 
 test('an empty body is null', async () => {
