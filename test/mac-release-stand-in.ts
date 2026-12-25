@@ -4,9 +4,9 @@
 // (2026-11-05): a repository with no releases, and one gh cannot see, both answer "release not found" and exit 1. stapler's and spctl's are the real
 // ones' shapes on macOS 27 (2026-11-07), spctl's on standard error as it writes them.
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { commit, exit, git, ok, repository, standInRunner } from './testflight-stand-in.ts';
+import { commit, exit, git, ok, repository, scratch, standInRunner } from './testflight-stand-in.ts';
 import type { RunOptions, RunResult } from '../command-line/run.ts';
 
 export const IDENTITY = 'Example Code Signing';
@@ -58,9 +58,34 @@ export const APP_REPOSITORY = 'example/example-app';
 /**
  * An origin, and a checkout of it with the app at `folder` inside (the root by default), on main and up to date. With
  * `windowsWorkflow`, the root package.json names it, and origin is named as the app's GitHub repository, which git
- * reaches at the origin folder.
+ * reaches at the origin folder. Each kind is made once, and every test gets a copy of its own to change.
  */
-export function macApp(place: string, options: { config?: string; folder?: string; files?: Record<string, string>; windowsWorkflow?: string } = {}) {
+export function macApp(place: string, options: MacAppOptions = {}) {
+  const kind = JSON.stringify(options);
+  let first = madeApps.get(kind);
+  if (!first) {
+    first = scratch('mac-release-first-').folder;
+    makeMacApp(first, options);
+    madeApps.set(kind, first);
+  }
+  cpSync(first, place, { recursive: true });
+  const config = join(place, 'checkout/.git/config');
+  writeFileSync(config, readFileSync(config, 'utf8').replaceAll(first, place));
+  return { origin: join(place, 'origin.git'), checkout: join(place, 'checkout'), app: join(place, 'checkout', options.folder ?? '') };
+}
+
+type MacAppOptions = { config?: string; folder?: string; files?: Record<string, string>; windowsWorkflow?: string };
+
+/** The folder each kind of app was first made in, copied for every test after, since making one starts git over and over. */
+const madeApps = new Map<string, string>();
+
+/** Removes them, once a file's tests are done: bun test runs no exit handler. */
+export function removeMadeApps() {
+  for (const folder of madeApps.values()) rmSync(folder, { recursive: true, force: true });
+  madeApps.clear();
+}
+
+function makeMacApp(place: string, options: MacAppOptions) {
   const root: Record<string, string> = options.windowsWorkflow ? { 'package.json': JSON.stringify({ name: 'example', 'app-kit': { 'mac-release': '.', 'windows-release': options.windowsWorkflow } }) } : {};
   const seed = repository(join(place, 'seed'), {
     ...options.files,

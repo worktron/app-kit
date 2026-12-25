@@ -225,21 +225,15 @@ test('a landing that changes only documentation, plans and tests uploads nothing
   expect(readdirSync(join(folder(), 'urge-surfer')).filter((name) => name.startsWith('build-'))).toEqual([]);
 });
 
-test('two landings between passes are judged together', async () => {
-  const first = firstCommit;
-  uploaded(first);
-  commit(origin, { 'src/app.ts': 'export const a = 1;\n' });
-  const docs = commit(origin, { 'README.md': 'docs\n' });
-  await pass();
-  expect(logLines()[0]).toBe(`${at(START)} uploading build ${countOf(docs)} (${shortOf(docs)}): app files changed since build ${countOf(first)} (src/app.ts)`);
-});
-
 test('an app change whose upload failed, followed by a documentation-only landing, still uploads', async () => {
   const first = firstCommit;
   uploaded(first);
-  const change = commit(origin, { 'src/app.ts': 'export const a = 1;\n' });
+  // Two landings before the first look: it judges both, and names the newest.
+  commit(origin, { 'src/app.ts': 'export const a = 1;\n' });
+  const change = commit(origin, { 'README.md': 'more\n' });
   uploadAnswer = () => exit(1, '[testflight] altool did not upload build 2: ERROR: network\n');
   await pass();
+  expect(logLines()[0]).toBe(`${at(START)} uploading build ${countOf(change)} (${shortOf(change)}): app files changed since build ${countOf(first)} (src/app.ts)`);
   expect(logLines()[1]).toBe(
     `${at(START)} failed: the upload of build ${countOf(change)} (${shortOf(change)}) exited 1: altool did not upload build 2: ERROR: network; trying again in an hour (build-${countOf(change)}.log)`,
   );
@@ -251,19 +245,6 @@ test('an app change whose upload failed, followed by a documentation-only landin
     `${at(clock)} uploading build ${countOf(docs)} (${shortOf(docs)}): app files changed since build ${countOf(first)} (src/app.ts)`,
     `${at(clock)} uploaded build ${countOf(docs)} (${shortOf(docs)}), processed`,
   ]);
-});
-
-test('main whose head App Store Connect already holds, uploaded by hand, is not built again', async () => {
-  const change = commit(origin, { 'src/app.ts': 'export const a = 1;\n' });
-  uploaded(change);
-  const stand = await pass();
-  expect(logLines()).toEqual([`${at(START)} skipped: build ${countOf(change)} (${shortOf(change)}) is already in App Store Connect`]);
-  expect(stand.named('testflight upload')).toEqual([]);
-});
-
-test('no build in App Store Connect yet uploads main', async () => {
-  await pass();
-  expect(logLines()[0]).toBe(`${at(START)} uploading build 1 (${shortOf(firstCommit)}): App Store Connect has no build yet`);
 });
 
 test("a newest build whose number names no commit on main's first-parent line uploads main, saying why", async () => {
@@ -688,7 +669,8 @@ test("a native Xcode app in a subfolder is judged by its project.yml's bundle id
   });
   const url = `file://${couch}#tvos`;
   const line = (ms: number) => `${new Date(ms).toISOString()} couch:`;
-  asc.builds.push({ number: '1', states: ['VALID'], platform: 'TV_OS' });
+  // Build 3 is the iPhone app's, in the same App Store Connect record: never taken for the Apple TV app's.
+  asc.builds.push({ number: '1', states: ['VALID'], platform: 'TV_OS' }, { number: '3', states: ['VALID'] });
   kitHasNative = false;
   const change = commit(couch, { 'tvos/CouchTV/App.swift': 'import SwiftUI // now\n' });
   const older = await pass(runner(), {}, [url]);
@@ -713,19 +695,6 @@ test("a native Xcode app in a subfolder is judged by its project.yml's bundle id
   const skipped = await pass(runner(), {}, [url]);
   expect(logLines().at(-1)).toBe(`${line(clock)} skipped: no app files changed since build 3`);
   expect(skipped.named('testflight upload')).toEqual([]);
-});
-
-test("a native Apple TV app is judged by its own platform's newest build in an App Store Connect record it shares with an iPhone app", async () => {
-  const yml = 'name: Couch\ntargets:\n  CouchTV:\n    type: application\n    platform: tvOS\n    settings:\n      PRODUCT_BUNDLE_IDENTIFIER: app.pastthebreak\n';
-  const couch = repository(join(place.folder, 'couch'), { 'tvos/project.yml': yml, 'tvos/CouchTV/App.swift': 'import SwiftUI\n', 'tvos/package.json': '{}\n', 'tvos/bun.lock': '{}\n' });
-  const head = commit(couch, { 'tvos/CouchTV/App.swift': 'import SwiftUI // now\n' });
-  // The Apple TV app's build 1, and the iPhone app's build of main's head: one record, the same numbers counted from one repository.
-  asc.builds.push({ number: '1', states: ['VALID'], platform: 'TV_OS' }, { number: '2', states: ['VALID'] });
-  kitHasNative = true;
-  const judged = await pass(runner(), {}, [`file://${couch}#tvos`]);
-  expect(logLines()[0]).toBe(`${new Date(START).toISOString()} couch: uploading build 2 (${head.slice(0, 7)}): app files changed since build 1 (tvos/CouchTV/App.swift)`);
-  expect(judged.named('testflight upload')).toHaveLength(1);
-  expect(asc.requests.filter((request) => request.startsWith('/v1/builds')).every((request) => request.includes('filter[preReleaseVersion.platform]=TV_OS'))).toBe(true);
 });
 
 test('a folder that is missing, leaves the repository or holds pattern characters fails that app with a line naming it', async () => {

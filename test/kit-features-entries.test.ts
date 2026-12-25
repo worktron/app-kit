@@ -1,42 +1,15 @@
 // The entries of scripts/kit-features.ts after one-tap sign-in (test/kit-features.test.ts), each read from made-up
-// apps on both sides of it and one it does not apply to, laid out as the kit's apps are. Each app is a branch of one
-// scratch repository under node_modules/.cache, written by a single git process, so the test's own processes are the
-// entries' reads, which are what it checks. None of them asks Apple's servers.
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync } from 'fs';
-import { join } from 'path';
-import { FEATURES, landedAt } from '../scripts/kit-features.ts';
-import { GIT_IDENTITY_ENV, pathWithGitItself } from './testflight-stand-in.ts';
+// apps on both sides of it and one it does not apply to, laid out as the kit's apps are. The apps are held in
+// memory: test/kit-features-landed.test.ts holds the read of a real repository. None of them asks Apple's servers.
+import { describe, expect, test } from 'bun:test';
+import { FEATURES, landedFrom } from '../scripts/kit-features.ts';
 
-const env = { ...process.env, PATH: pathWithGitItself(process.env.PATH), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', ...GIT_IDENTITY_ENV };
-let root: string;
-
-const git = (stdin: string, ...args: string[]) => {
-  const p = Bun.spawnSync(['git', ...args], { cwd: root, env, stdin: Buffer.from(stdin), stdout: 'pipe', stderr: 'pipe' });
-  if (p.exitCode !== 0) throw new Error(`git ${args.join(' ')}: ${p.stderr}`);
-};
-
-beforeAll(() => {
-  const cache = join(import.meta.dir, '../node_modules/.cache');
-  mkdirSync(cache, { recursive: true });
-  root = mkdtempSync(join(cache, 'app-kit-feature-entries-'));
-  git('', 'init', '-q', '--bare');
-});
-
-afterAll(() => rmSync(root, { recursive: true, force: true }));
-
-// One block of git fast-import's stream: its length in bytes, then the text.
-const data = (text: string) => `data ${Buffer.byteLength(text)}\n${text}\n`;
-
-let made = 0;
 /** One entry's answer for a made-up app holding these files: has, lacks, or not asked when it does not apply. */
 async function verdict(feature: string, files: Record<string, string>) {
   const entry = FEATURES.find((each) => each.feature === feature);
   if (!entry) throw new Error(`no entry named ${feature}`);
-  const branch = `app-${++made}`;
-  const written = Object.entries(files).map(([path, text]) => `M 100644 inline ${path}\n${data(text)}`);
-  git(`commit refs/heads/${branch}\ncommitter Worktron <kit@example.com> 0 +0000\n${data('App')}${written.join('')}`, 'fast-import', '--quiet');
-  const landed = landedAt(root, branch, env);
+  const paths = Object.keys(files).sort((one, other) => Buffer.compare(Buffer.from(one), Buffer.from(other)));
+  const landed = landedFrom(paths.map((path) => ({ path, mode: '100644', type: 'blob', id: path })), (id) => Buffer.from(files[id]!));
   return entry.appliesTo(landed) ? await entry.present(landed, async () => ({ failed: 'these entries never ask Apple' })) : 'not asked';
 }
 

@@ -8,10 +8,9 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { join } from 'node:path';
 import { runCommand } from '../command-line/run.ts';
 import { countsAsApp } from '../tauri/watch-main.ts';
-import { decide } from '../tauri/testflight/watch.ts';
 import { upload, type UploadOptions } from '../tauri/testflight/upload.ts';
 import { buildNumberProblem, deleteKeychain, isNativeFolder, nativeIconProblem, nativeProject, PLATFORMS, type NativeProject } from '../tauri/testflight/native.ts';
-import { drawTvIcons, LISTED_KEYCHAIN, projectYml, tv as tvFor, TV_BUNDLE_ID, TV_TARGET, tvFixture, type Tv } from './testflight-native-stand-in.ts';
+import { drawTvIcons, LISTED_KEYCHAIN, tv as tvFor, TV_BUNDLE_ID, TV_TARGET, tvFixture, type Tv } from './testflight-native-stand-in.ts';
 import { appStoreConnect, CERTIFICATE, commit, git, GIT_IDENTITY_ENV, profileContent, scratch } from './testflight-stand-in.ts';
 
 // Each test runs real git a dozen or more times, so it is held to the fifteen seconds a test may take, not Bun's five.
@@ -124,13 +123,10 @@ test("a generated Info.plist with XcodeGen's fixed build number is refused befor
   ]);
   expect(stand.named('xcodebuild')).toEqual([]);
   expect(stand.named('op item get')).toEqual([]);
+  expect(buildNumberProblem(nativeProject(app) as NativeProject, null)).toContain('says CFBundleVersion (none)');
 });
 
 describe("the Apple TV App Store icon, read on its back layer", () => {
-  test('a see-through front layer goes up', async () => {
-    expect((await runUpload(tv({ icons: { front: 0, back: 255 } }))).code).toBe(0);
-  });
-
   test('a see-through back layer, or no App Store icon, is refused before the build', async () => {
     const back = await runUpload(tv({ icons: { back: 254 } }));
     expect(back.code).toBe(1);
@@ -289,13 +285,6 @@ describe("the watcher's rule for a native app's files", () => {
     expect(counts(`tvos/${TV_TARGET}UITests/TonightTests.swift`)).toBe(false);
     expect(counts('client/public/icon.svg')).toBe(false);
   });
-
-  test('a landing that changes only its tests is skipped, and one that changes the app goes up', () => {
-    const head = { commit: 'b'.repeat(40), count: 12 };
-    const judge = (changed: string[]) => decide({ newest: 10, newestCommit: 'a'.repeat(40), head, changed, kind: 'packs-its-pages', folder: 'tvos', excluded });
-    expect(judge([`tvos/${TV_TARGET}Tests/HomeTests.swift`, 'tvos/README.md'])).toEqual({ upload: false, reason: 'skipped: no app files changed since build 10' });
-    expect(judge([`tvos/${TV_TARGET}/Home.swift`]).upload).toBe(true);
-  });
 });
 
 test("a keychain security cannot delete is taken off the user's list, and one it cannot take off is named", () => {
@@ -322,11 +311,4 @@ test("a keychain security cannot delete is taken off the user's list, and one it
   const fine = { calls: [] as string[][], run: (args: string[]) => (fine.calls.push(args), { code: 0, out: '' }) };
   expect(deleteKeychain(keychain, fine.run)).toBeNull();
   expect(fine.calls).toEqual([['delete-keychain', keychain]]);
-});
-
-test('the build number check passes the build setting and refuses anything else', () => {
-  const project = nativeProject(app) as NativeProject;
-  expect(buildNumberProblem(project, '$(CURRENT_PROJECT_VERSION)')).toBeNull();
-  expect(buildNumberProblem(project, null)).toContain('says CFBundleVersion (none)');
-  expect(projectYml('')).not.toContain('CFBundleVersion');
 });

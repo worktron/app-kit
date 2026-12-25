@@ -8,6 +8,9 @@
 // No case has a time limit: each starts a browser, which a busy machine can take any time to start, so a limit would
 // fail a landing on load alone. Each case ends when the run it waits for ends, and the run ends each of its steps by
 // Playwright's own limits; the waits below that no run ends also end when the process they wait on exits.
+//
+// The cases marked concurrent run beside each other, so the six seconds one of them waits pass while the others work.
+// The ones after them follow or stop processes, and run one at a time.
 
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from 'bun:test'
 import { execFileSync, spawn } from 'node:child_process'
@@ -170,7 +173,7 @@ function png(file: string) {
   return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20), colorType: bytes[25] }
 }
 
-test('every step kind runs, with the page clock started at a past date and jumped an hour, and outside requests refused', async () => {
+test.concurrent('every step kind runs, with the page clock started at a past date and jumped an hour, and outside requests refused', async () => {
   const { stdout, code, folder } = await run({
     settledWhenGone: '^Loading ',
     steps: [
@@ -201,7 +204,7 @@ test('every step kind runs, with the page clock started at a past date and jumpe
   expect(png(join(folder, 'signed-in.png'))).toEqual({ width: 390, height: 844, colorType: 2 })
 })
 
-test("the steps file's initScript, a path beside it, runs in the page before the page's own scripts", async () => {
+test.concurrent("the steps file's initScript, a path beside it, runs in the page before the page's own scripts", async () => {
   writeFileSync(join(dir, 'extension-stand-in.js'), 'window.chrome = { runtime: { sendMessage: () => ({ connected: false }) } }\n')
   const { stdout, code } = await run({ initScript: 'extension-stand-in.js', steps: [{ goto: '/who' }, { read: 'who' }] })
   expect(code).toBe(0)
@@ -210,14 +213,14 @@ test("the steps file's initScript, a path beside it, runs in the page before the
   expect(plain.stdout).toContain('Extension: none')
 })
 
-test("a run that waits longer than the test runner's default limit before it starts its browser still passes", async () => {
+test.concurrent("a run that waits longer than the test runner's default limit before it starts its browser still passes", async () => {
   // A busy machine's delay: the run is kept from starting until six seconds have passed, past bun's default of five.
   const { stdout, code } = await run({ steps: [{ goto: '/who' }, { read: 'who' }] }, {}, { held: Bun.sleep(6_000) })
   expect(code).toBe(0)
   expect(stdout).toContain('heading "Person: none"')
 })
 
-test("the steps file's cookies reach the server, and its time zone and locale set how the page draws the time", async () => {
+test.concurrent("the steps file's cookies reach the server, and its time zone and locale set how the page draws the time", async () => {
   const { stdout, code } = await run({
     cookies: [{ name: 'person', value: 'new-person' }],
     timeZone: 'Asia/Tokyo',
@@ -234,7 +237,7 @@ test("the steps file's cookies reach the server, and its time zone and locale se
   expect(plain.stdout).toContain('heading "Person: none"')
 })
 
-test("each store size writes an image of that store's exact pixels, with no alpha channel, and the App Store's draw as the iPhone app", async () => {
+test.concurrent("each store size writes an image of that store's exact pixels, with no alpha channel, and the App Store's draw as the iPhone app", async () => {
   const expected = {
     'chrome-store': { width: 1280, height: 800, app: false },
     'iphone-6.3': { width: 1206, height: 2622, app: true },
@@ -250,7 +253,7 @@ test("each store size writes an image of that store's exact pixels, with no alph
   })
 })
 
-test('a step that fails exits 1 and prints the page as it was', async () => {
+test.concurrent('a step that fails exits 1 and prints the page as it was', async () => {
   const { code, stdout } = await run({ steps: [{ goto: '/' }, { fill: { role: 'button', name: 'Load the list' }, value: 'x' }] })
   expect(code).toBe(1)
   expect(stdout).toContain('[step failed:')
@@ -258,16 +261,61 @@ test('a step that fails exits 1 and prints the page as it was', async () => {
   expect(stdout).toContain('heading "Shelf"')
 })
 
-test('a store image from a page with no viewport tag, which a phone scales, fails its step rather than writing the wrong size', async () => {
+test.concurrent('a store image from a page with no viewport tag, which a phone scales, fails its step rather than writing the wrong size', async () => {
   const { code, stdout } = await run({ size: 'iphone-6.3', steps: [{ goto: '/bare' }, { shot: 'bare' }] })
   expect(code).toBe(1)
   expect(stdout).toContain('not the 1206 by 2622 iphone-6.3 asks for')
 })
 
-test('a steps file that is wrong is refused before any browser starts', async () => {
+test.concurrent('a steps file that is wrong is refused before any browser starts', async () => {
   const { code, stderr } = await run({ steps: [{ goto: '/' }, { advance: 1000 }] })
   expect(code).toBe(1)
   expect(stderr).toContain('Step 2: advance needs a clockAt step before it')
+})
+
+/** A process macOS's audio service saw with an output device open, as audio-output.swift reports it. */
+type Output = { pid: number; executable: string; parents: number[] }
+
+test.concurrent("a page's sound opens no output device on the Mac", async () => {
+  if (process.platform !== 'darwin') return
+  const recorderProgram = join(dir, 'audio-output')
+  execFileSync('swiftc', [join(import.meta.dir, 'audio-output.swift'), '-o', recorderProgram], { stdio: ['ignore', 'ignore', 'pipe'] })
+  const recorder = spawn(recorderProgram, [], { stdio: ['pipe', 'pipe', 'inherit'] })
+  const outputs: Output[] = []
+  let answered = () => {}
+  let rest = ''
+  // Every wait on the recorder also ends, as a failure, if it exits first.
+  const exited = new Promise<never>((_, reject) => recorder.on('exit', (code, signal) => reject(new Error(`audio-output ended (${code ?? signal}) before it answered`))))
+  exited.catch(() => {})
+  const ready = new Promise<void>((resolve) => {
+    recorder.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+      const lines = (rest + chunk).split('\n')
+      rest = lines.pop()!
+      for (const line of lines) {
+        if (line === 'ready') resolve()
+        else if (line === 'mark') answered()
+        else if (line) outputs.push(JSON.parse(line) as Output)
+      }
+    })
+  })
+  try {
+    await Promise.race([ready, exited])
+    const { code, stdout } = await run({ steps: [{ goto: '/audio' }, { click: { role: 'button', name: 'Play' } }, { waitFor: { text: 'Played' } }, { read: 'played' }] })
+    expect(code).toBe(0)
+    expect(stdout).toContain('Played')
+    // Every process that ran output while the page played is reported before the recorder answers a mark sent now.
+    await Promise.race([
+      new Promise<void>((resolve) => {
+        answered = resolve
+        recorder.stdin.write('mark\n')
+      }),
+      exited,
+    ])
+    expect(outputs.filter((output) => output.parents.includes(process.pid))).toEqual([])
+  } finally {
+    recorder.stdin.end()
+    recorder.kill()
+  }
 })
 
 /** Every process below `pid`, found by their parents. */
@@ -336,50 +384,5 @@ test('with the watch asked for, a run whose steps all pass exits 0 while its par
     expect(await child.exited).toBe(0)
   } finally {
     child.stdin.end()
-  }
-})
-
-/** A process macOS's audio service saw with an output device open, as audio-output.swift reports it. */
-type Output = { pid: number; executable: string; parents: number[] }
-
-test("a page's sound opens no output device on the Mac", async () => {
-  if (process.platform !== 'darwin') return
-  const recorderProgram = join(dir, 'audio-output')
-  execFileSync('swiftc', [join(import.meta.dir, 'audio-output.swift'), '-o', recorderProgram], { stdio: ['ignore', 'ignore', 'pipe'] })
-  const recorder = spawn(recorderProgram, [], { stdio: ['pipe', 'pipe', 'inherit'] })
-  const outputs: Output[] = []
-  let answered = () => {}
-  let rest = ''
-  // Every wait on the recorder also ends, as a failure, if it exits first.
-  const exited = new Promise<never>((_, reject) => recorder.on('exit', (code, signal) => reject(new Error(`audio-output ended (${code ?? signal}) before it answered`))))
-  exited.catch(() => {})
-  const ready = new Promise<void>((resolve) => {
-    recorder.stdout.setEncoding('utf8').on('data', (chunk: string) => {
-      const lines = (rest + chunk).split('\n')
-      rest = lines.pop()!
-      for (const line of lines) {
-        if (line === 'ready') resolve()
-        else if (line === 'mark') answered()
-        else if (line) outputs.push(JSON.parse(line) as Output)
-      }
-    })
-  })
-  try {
-    await Promise.race([ready, exited])
-    const { code, stdout } = await run({ steps: [{ goto: '/audio' }, { click: { role: 'button', name: 'Play' } }, { waitFor: { text: 'Played' } }, { read: 'played' }] })
-    expect(code).toBe(0)
-    expect(stdout).toContain('Played')
-    // Every process that ran output while the page played is reported before the recorder answers a mark sent now.
-    await Promise.race([
-      new Promise<void>((resolve) => {
-        answered = resolve
-        recorder.stdin.write('mark\n')
-      }),
-      exited,
-    ])
-    expect(outputs.filter((output) => output.parents.includes(process.pid))).toEqual([])
-  } finally {
-    recorder.stdin.end()
-    recorder.kill()
   }
 })

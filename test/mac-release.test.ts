@@ -2,7 +2,7 @@
 // 1Password reaching only the build, the update's signature, what is published, and a Developer ID build's notarizing,
 // against stand-ins for every program but git and tar (test/mac-release-stand-in.ts), in a real checkout of an origin
 // reached over file://.
-import { afterEach, beforeEach, expect, setDefaultTimeout, test } from 'bun:test';
+import { afterAll, afterEach, beforeEach, expect, setDefaultTimeout, test } from 'bun:test';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -31,6 +31,7 @@ import {
   REPOSITORY,
   WINDOWS_RUN_ID,
   releaseNotFound,
+  removeMadeApps,
   signatureFile,
   tauriConfig,
   type MacWorld,
@@ -49,6 +50,7 @@ beforeEach(() => {
 afterEach(() => {
   place.done();
 });
+afterAll(removeMadeApps);
 
 const DATE = new Date('2026-11-05T12:00:00.000Z');
 

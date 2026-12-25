@@ -52,7 +52,7 @@ async function shown(ext: LoadedExtension) {
 /** Whether Chrome's toolbar is dark, as Chrome tells an ordinary page. */
 const toolbarIsDark = (page: Page) => page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches)
 
-/** Waits until the icon shown is the one for `mode`, set after `since`, and gives it. */
+/** Waits until the icon shown is the one for `mode`, set after `since`, and gives it; when none newer comes in ten seconds, the one shown then. */
 async function iconFor(ext: LoadedExtension, mode: Mode, since = '') {
   const icon = await until(() => shown(ext), (found) => found?.mode === mode && found.at > since, 10_000)
   expect(icon?.mode).toBe(mode)
@@ -97,12 +97,19 @@ for (const macDark of [false, true]) {
       await tab.goto(webPage('/first'))
       expect(await toolbarIsDark(tab)).toBe(against === 'dark')
       let last = (await iconFor(ext, against)).at
+      let was = against === 'dark'
+      let held = false
 
       for (const mode of ['dark', 'light', 'device', 'dark', 'device', 'light'] as const) {
         await ext.setChromeMode(mode)
         const dark = await toolbarIsDark(tab)
         expect(dark).toBe(mode === 'device' ? macDark : mode === 'dark')
-        last = (await iconFor(ext, modeFor(dark), last)).at
+        // A mode that leaves the toolbar as it was sends no report, so no newer icon comes and the wait runs its whole ten
+        // seconds: the first such mode shows the icon holds, and the ones after it read the icon as it is.
+        const same = dark === was
+        last = (await iconFor(ext, modeFor(dark), same && held ? '' : last)).at
+        held ||= same
+        was = dark
       }
       await tab.close()
     }, 90_000)

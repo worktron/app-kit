@@ -833,7 +833,6 @@ export function landedAt(dir: string, ref: string, env: Record<string, string | 
       const [mode = '', type = '', id = ''] = record.slice(0, tab).split(' ')
       return { path: record.slice(tab + 1), mode, type, id }
     })
-  const byPath = new Map(entries.map((entry) => [entry.path, entry]))
   let read: Map<string, Buffer> | undefined
   // Every blob's bytes by its id, read in one git process the first time any is asked for.
   const bytes = (id: string): Buffer => {
@@ -855,6 +854,12 @@ export function landedAt(dir: string, ref: string, env: Record<string, string | 
     }
     return read.get(id) ?? Buffer.alloc(0)
   }
+  return landedFrom(entries, bytes)
+}
+
+/** The same answers from a list of files and what reads each one's bytes. */
+export function landedFrom(entries: { path: string; mode: string; type: string; id: string }[], bytes: (id: string) => Buffer): Landed {
+  const byPath = new Map(entries.map((entry) => [entry.path, entry]))
   return {
     tracked: entries.map((entry) => entry.path),
     show: (file) => {
