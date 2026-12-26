@@ -1691,3 +1691,18 @@ Do not touch: the 40-minute limit on a run that is still going, and the checks o
 
 Goal: the Rust build folder of a checkout that is gone does not wait for the next gates run to go. `scripts/rust-build-folder.ts` keeps one folder of about 11 GB per checkout in `~/Library/Caches/app-kit/rust-build`, and sweeps the others only from inside a gates run, so when no app-kit gates run follows, a closed checkout's folder stays for as long as that takes. On 2026-12-26 the owner's Mac was down to 34 GB free, and clearing these folders and the uv cache by hand together gave back about 26 GB; how much of it was folders of closed checkouts was not measured. To reproduce: run the gates in a worktree, close it, and look for its folder a day later with no other gates run. The sweep's own rule (gone once no git checkout is at the recorded path, or after IDLE_DAYS unused) is right; only when it runs is not. Found by metamax's low-disk-frees-space thread, 2026-12-26.
 Done when: a closed checkout's build folder goes within a day with no gates run after it, by something that already runs on the Mac rather than a new timer, and a test holds that a folder in use is kept.
+
+## testers-daily-group · Testers other than the owner get one TestFlight build of an app a day, while the owner still gets every build
+Written by: app-kit/testflight-fewer-builds
+
+Goal: a person added to an app's TestFlight is not emailed for every landing, and the owner's builds stay as quick as they are now. Start this when an app is about to get a second tester. On 2026-12-26 App Store Connect listed one tester, the owner, on every app, so nobody else gets these emails yet.
+
+Why: Apple emails a tester when a build is given to their group. The TestFlight watcher uploaded 29 builds across all apps on 2026-12-24 and 27 on 2026-12-25, and every app's one internal group gets every build, which is also how the README's TestFlight section says to set a group up. The owner chose on 2026-12-26 not to hold builds back for 4 hours, because they want builds quickly.
+
+Likely shape: a second internal group per app, made with automatic distribution off (`hasAccessToAllBuilds` false), to which the watcher adds the newest processed build once a day, with no new upload. WordPress does this for its nightly testers (https://github.com/wordpress-mobile/WordPress-iOS/blob/4a9153e06d15a307aa272c286c1ff77e0d997e46/docs/testflight-promotion.md).
+
+Known: Apple's documented update request for a group has no `hasAccessToAllBuilds`, so a group that gets every build cannot be changed into this one. `autoNotifyEnabled` is documented for external groups only, and one team's internal testers were still emailed with it off (https://github.com/caoxing9/aries/pull/384).
+
+Not proven: that a tester gets no email for a build their group was not given. Check it with the first real tester before relying on it.
+
+Done when: tests against the stand-in for Apple show the newest build is added to such a group at most once a day and that an app without one behaves as today; the log says which build was given to the group; the README says which group a new tester goes in; and a real tester confirms one email a day at most.
