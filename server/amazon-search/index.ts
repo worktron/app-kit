@@ -8,6 +8,7 @@
 // - Amazon's own "No results for your search query in Amazon Fresh" is a message whose widget is named for it
 // - a page signed out can show results too, so a header that says "Hello, sign in" throws first.
 import { dollars, parse, shownSignedOut, STORE_NAMES, STORES, textOf, type Store } from '../amazon-orders/index';
+import { isPictureId } from './picture';
 
 export type SearchResult = {
   asin: string;
@@ -21,6 +22,10 @@ export type SearchResult = {
   sponsored: boolean;
   /** Whether the result has an add-to-cart button, which Amazon shows only when the store sells it now. */
   canAdd: boolean;
+  /** The id of the product's picture, never its address: pictureUrl in app-kit/amazon-search/picture makes one. Null when the result shows none the reader knows. */
+  picture: string | null;
+  /** Its stars, 0 to 5, and how many ratings they come from, or null unless both were read. */
+  rating: { stars: number; count: number } | null;
 };
 
 /**
@@ -79,6 +84,30 @@ function resultName(item: Element): string {
 }
 
 /**
+ * The id of a result's picture, from an address on Amazon's picture server alone. A result can hold a second picture of
+ * the same class, a badge's logo, so only the one in the product's own picture box is read.
+ */
+function pictureOf(item: Element): string | null {
+  const src = item.querySelector('[data-cy="image-container"] img.s-image')?.getAttribute('src') ?? '';
+  if (!URL.canParse(src)) return null;
+  const { protocol, host, pathname } = new URL(src);
+  if (protocol !== 'https:' || host !== 'm.media-amazon.com') return null;
+  // Some addresses hold more before this ("/images/W/<a name>/images/I/<id>."), and give the same picture without it.
+  const id = pathname.match(/\/images\/I\/([^/.]+)\.[^/]+$/)?.[1];
+  return id && isPictureId(id) ? id : null;
+}
+
+/** A result's stars ("4.7 out of 5 stars") and its number of ratings ("16,887 ratings"), or null unless both are there. */
+function ratingOf(item: Element): SearchResult['rating'] {
+  const stars = textOf(item.querySelector('[data-cy="reviews-ratings-slot"] .a-icon-alt')).match(/^(\d(?:\.\d+)?) out of 5 stars$/)?.[1];
+  const count = [...item.querySelectorAll('a[aria-label]')]
+    .map((link) => link.getAttribute('aria-label')!.trim().match(/^(\d{1,3}(?:,\d{3})+|\d+) ratings?$/)?.[1])
+    .find((number) => number !== undefined);
+  if (stars === undefined || count === undefined || Number(stars) > 5) return null;
+  return { stars: Number(stars), count: Number(count.replaceAll(',', '')) };
+}
+
+/**
  * The results of one store's search, in Amazon's order, ads included and marked. A result whose name the reader cannot
  * find is left out, since nobody could be offered it. An empty list is Amazon's own "No
  * results" page and nothing else: every page that is not a search of this store, or whose results the reader does not
@@ -104,6 +133,8 @@ export function readSearch(html: string, store: Store): SearchResult[] {
         // Amazon runs its labels together ("Purchased Sep 2026Sponsored"), so no word boundary.
         sponsored: /Sponsored/.test(text),
         canAdd: !!item.querySelector('input[name="items[0.base][offerListingId]"]'),
+        picture: pictureOf(item),
+        rating: ratingOf(item),
       };
     })
     .filter((result) => result.name);

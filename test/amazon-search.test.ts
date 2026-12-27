@@ -5,6 +5,7 @@ import { readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
 import type { Store } from '../server/amazon-orders';
 import { NotTheSearch, readSearch, searchPath } from '../server/amazon-search';
+import { isPictureId, pictureUrl } from '../server/amazon-search/picture';
 
 const FIXTURES = join(import.meta.dir, 'fixtures/amazon-search');
 const fixture = (name: string) => readFileSync(join(FIXTURES, name), 'utf8');
@@ -24,10 +25,10 @@ function refusal(html: string, store: Store): { kind: string; message: string } 
   throw new Error(`readSearch read the page as a search of ${store}`);
 }
 
-test('a search result reads as product number, name, price, unit price, past purchase, ad and whether it can be added', () => {
+test('a search result reads as product number, name, price, unit price, past purchase, ad, whether it can be added, picture and rating', () => {
   expect(readSearch(fixture('search-fresh.html'), 'Amazon Fresh')).toEqual([
-    { asin: 'B0TEST0001', name: 'Example Greek Yogurt 32oz', price: 5.97, unitPrice: '$5.97 / count', purchased: 'Sep 2026', sponsored: true, canAdd: true },
-    { asin: 'B0TEST0002', name: 'Example Low-Fat Yogurt 16oz', price: 3.49, unitPrice: '$0.22 / ounce', purchased: null, sponsored: false, canAdd: false },
+    { asin: 'B0TEST0001', name: 'Example Greek Yogurt 32oz', price: 5.97, unitPrice: '$5.97 / count', purchased: 'Sep 2026', sponsored: true, canAdd: true, picture: '71EXAMPLE1L', rating: { stars: 4.7, count: 16887 } },
+    { asin: 'B0TEST0002', name: 'Example Low-Fat Yogurt 16oz', price: 3.49, unitPrice: '$0.22 / ounce', purchased: null, sponsored: false, canAdd: false, picture: '81EXAMP+E2L', rating: { stars: 5, count: 1 } },
   ]);
 });
 
@@ -47,6 +48,78 @@ test('a Whole Foods result is named by its brand and the rest of its name, joine
     // No picture to show the join: a comma.
     { asin: 'B0TEST0104', name: 'Plain Grove, Diced Tomatoes, 15 Ounce', sponsored: false, canAdd: false },
   ]);
+});
+
+test('a Whole Foods result reads with its picture and rating, and as null where it shows none', () => {
+  expect(readSearch(fixture('search-wholefoods.html'), 'Whole Foods Market').map(({ asin, picture, rating }) => ({ asin, picture, rating }))).toEqual([
+    { asin: 'B0TEST0101', picture: '61EXAMPLE-L', rating: { stars: 4.6, count: 96 } },
+    { asin: 'B0TEST0102', picture: '41EXAMPLE_L', rating: { stars: 3.9, count: 1204 } },
+    { asin: 'B0TEST0103', picture: '51EXAMPLE3L', rating: { stars: 4, count: 310 } },
+    { asin: 'B0TEST0104', picture: null, rating: null },
+  ]);
+});
+
+/** The plain Fresh result, with one part of the page changed. */
+function plainResult(from: string, to: string) {
+  const page = fixture('search-fresh.html');
+  expect(page.split(from)).toHaveLength(2);
+  return readSearch(page.replace(from, () => to), 'Amazon Fresh')[1]!;
+}
+
+test('a picture is read only from an https address on the picture server that ends in its id', () => {
+  const address = 'https://m.media-amazon.com/images/I/81EXAMP+E2L._AC_UL320_.jpg';
+  expect(plainResult(address, 'https://m.media-amazon.com/images/I/81EXAMP+E2L.jpg').picture).toBe('81EXAMP+E2L');
+  for (const other of [
+    'http://m.media-amazon.com/images/I/81EXAMP+E2L._AC_UL320_.jpg',
+    'https://example.com/images/I/81EXAMP+E2L._AC_UL320_.jpg',
+    'https://m.media-amazon.com.example.com/images/I/81EXAMP+E2L._AC_UL320_.jpg',
+    'https://m.media-amazon.com@example.com/images/I/81EXAMP+E2L._AC_UL320_.jpg',
+    'https://m.media-amazon.com:8443/images/I/81EXAMP+E2L._AC_UL320_.jpg',
+    '//m.media-amazon.com/images/I/81EXAMP+E2L._AC_UL320_.jpg',
+    '/images/I/81EXAMP+E2L._AC_UL320_.jpg',
+    'data:image/gif;base64,R0lGODlhAQABAAAAACw=',
+    '',
+    'https://m.media-amazon.com/images/G/01/81EXAMP+E2L._AC_UL320_.jpg',
+    'https://m.media-amazon.com/images/I/81EXAMP+E2L',
+    'https://m.media-amazon.com/images/I/._AC_UL320_.jpg',
+    'https://m.media-amazon.com/images/I/81EXAMP+E2L._AC_UL320_.jpg/more',
+    'https://m.media-amazon.com/images/I/81EXAMPLE%2F..%2F2L._AC_UL320_.jpg',
+    'https://m.media-amazon.com/images/I/81EXAMPLE&quot;2L._AC_UL320_.jpg',
+    'https://m.media-amazon.com/other?/images/I/81EXAMP+E2L._AC_UL320_.jpg',
+  ])
+    expect({ other, picture: plainResult(address, other).picture }).toEqual({ other, picture: null });
+});
+
+test("a badge's logo is never read as the product's picture", () => {
+  const page = fixture('search-fresh.html').replace(/<div class="s-product-image-container[\s\S]*?<\/span><\/div>/, '');
+  expect(page).toContain('01EXAMPLE-L');
+  expect(readSearch(page, 'Amazon Fresh').map((result) => result.picture)).toEqual([null, '81EXAMP+E2L']);
+});
+
+test('a rating is null unless both its stars and its count are read', () => {
+  const stars = '<span class="a-icon-alt">5.0 out of 5 stars</span>';
+  const count = 'aria-label="1 rating"';
+  for (const other of ['', '<span class="a-icon-alt"></span>', '<span class="a-icon-alt">5.1 out of 5 stars</span>', '<span class="a-icon-alt">9 out of 10 stars</span>'])
+    expect({ other, rating: plainResult(stars, other).rating }).toEqual({ other, rating: null });
+  for (const other of ['', 'aria-label="ratings"', 'aria-label="1.5 ratings"', 'aria-label="1,2 ratings"', 'aria-label="1K ratings"', 'aria-label="-1 ratings"'])
+    expect({ other, rating: plainResult(count, other).rating }).toEqual({ other, rating: null });
+  expect(plainResult(count, 'aria-label="1,234,567 ratings"').rating).toEqual({ stars: 5, count: 1234567 });
+});
+
+test("a picture's address is made from its id and a size, and from nothing else", () => {
+  expect(pictureUrl('81EXAMP+E2L', 480)).toBe('https://m.media-amazon.com/images/I/81EXAMP+E2L._AC_UL480_.jpg');
+  for (const id of ['', '81EXAMPLE2L.', '../81EXAMPLE2L', 'a/b', 'a%2Fb', 'a b', 'a"b', 'a?b', 'a#b', '81EXAMPLE2L\n', 'https://example.com/a.jpg']) {
+    expect(isPictureId(id)).toBe(false);
+    expect(() => pictureUrl(id, 480)).toThrow('Not the id of an Amazon picture');
+  }
+  for (const size of [0, -1, 1.5, NaN, Infinity]) expect(() => pictureUrl('81EXAMPLE2L', size)).toThrow('Not a picture size');
+});
+
+test("a page's browser bundle can hold the picture's address without happy-dom", async () => {
+  const byName = await import('app-kit/amazon-search/picture');
+  expect(byName.pictureUrl).toBe(pictureUrl);
+  const source = readFileSync(join(import.meta.dir, '../server/amazon-search/picture.ts'), 'utf8');
+  expect(new Bun.Transpiler({ loader: 'ts' }).scanImports(source)).toEqual([]);
 });
 
 test("Amazon's own no results page is an empty list", () => {
@@ -121,6 +194,7 @@ test('every fixture holds only made-up product numbers, offers, names and people
     for (const [, product] of text.matchAll(/(?:data-asin="|\/dp\/|\[asin\]" value=")([A-Z0-9]{10})\b/g)) expect(product).toStartWith('B0TEST');
     for (const [, offer] of text.matchAll(/\[offerListingId\]" value="([^"]+)"/g)) expect(offer).toMatch(/^OFFER-\d{4}$/);
     for (const [, title] of text.matchAll(/s-image" alt="(?:Sponsored Ad - )?([^"]+)"/g)) expect(title).toMatch(/^(Example|Sample|Tidy|Plain) /);
+    for (const [, picture] of text.matchAll(/\/I\/([^/.]+)\./g)) expect(picture).toMatch(/^\d\dEXAMP[L+]E/);
     for (const [, hello] of text.matchAll(/>Hello, ([^<]+)</g)) expect(hello).toBe('Example');
   }
 });
