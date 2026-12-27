@@ -1706,3 +1706,20 @@ Known: Apple's documented update request for a group has no `hasAccessToAllBuild
 Not proven: that a tester gets no email for a build their group was not given. Check it with the first real tester before relying on it.
 
 Done when: tests against the stand-in for Apple show the newest build is added to such a group at most once a day and that an app without one behaves as today; the log says which build was given to the group; the README says which group a new tester goes in; and a real tester confirms one email a day at most.
+
+## iphone-phone-not-found · Fault: `iphone run phone` says no iPhone is paired under Xcode 27.3
+Written by: yuzu/core
+
+Goal: `app-kit iphone run phone` finds the paired iPhone without being given its id.
+
+What happens: with Xcode 27.3 (27C47) and app-kit 0.107.1, `bun run iphone:phone` ends at once with "no iPhone is paired
+with this Mac: plug it in, unlock it and tap Trust", while `xcrun devicectl list devices` shows the iPhone "available
+(paired)". Passing the udid works.
+
+Cause: `pairedPhones` in `tauri/iphone-run/index.ts` keeps a device only when `properties.hardware.reality` is `physical`
+and `properties.hardware.deviceType` is `iPhone`. In `devicectl list devices --omit-deprecated-fields-in-json` from
+Xcode 27.3 those two fields are gone: the same facts are `properties.hardware.fidelity` (`physical`) and
+`properties.hardware.productFamily` (`iPhone`). The code is the same on main at 0.108.1.
+
+Done when: a test with an Xcode 27.3 listing finds the iPhone, one with the older field names still does, and an iPad, an
+Apple TV and a Simulator are left out.
