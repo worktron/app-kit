@@ -9,7 +9,7 @@
  * door copies it into its own folder for the repository's name and runs the entry there. A job holds no argument: the
  * door allows none with a space, and app names have them, so the worker reads the app's name from its Info.plist.
  *
- * Answers: 0 the app passed; 5 it failed, and holds until main moves, as a build that will not compile does; anything
+ * Answers: 0 the app passed; 5 it failed, and is held as a build that will not compile is (watch.ts); anything
  * else stops the release as a failure to try again (1): every worker busy for WAIT_MS (75 each time), none reachable
  * (68), the worker refused because it holds a real copy of the app (6), no `worker-run` on this Mac (127), or the
  * connection lost.

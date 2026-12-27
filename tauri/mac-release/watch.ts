@@ -9,8 +9,14 @@
  * What was released last is read from the app's releases repository, the one its updater asks, never kept here: the
  * release's notes say which commit it was built from, so a release by hand is never repeated and never causes a skip.
  * A last release whose notes name no commit on main holds the app until one release by hand from main names one, so
- * starting the watcher never publishes on its own. The record kept per app holds only the last main commit judged and
- * the last failure, so a pass on an unmoved main asks nothing and writes no line.
+ * starting the watcher never publishes on its own. The record kept per app holds only the last main commit judged, the
+ * last failure and the last build that was held, so a pass on an unmoved main asks nothing and writes no line.
+ *
+ * A build that was held (it did not compile, holds this Mac's folder paths, or failed its menu check) leaves the last
+ * release where it was, so every later landing would count the same app files as changed and build the same app again.
+ * So after one, a landing that changes the app itself since the held commit is built at once, and main with no such
+ * change at most once every six hours, counted from the held build (HELD_RETRY_MS), since the check can pass on a later
+ * try; main's newest commit is then tried without waiting for another landing.
  *
  * gh is given the token of the account `--gh-user` names, rather than whichever account another session last made
  * active on this Mac. It is asked for it again, up to three times, when it says it has none, since gh gives up on a
@@ -28,7 +34,8 @@
  *   apps.json              the apps found last, and since when asking GitHub fails
  *   <app>/checkout/        the clone it builds in, which nobody works in
  *   <app>/build-<n>.log    the install's and release's output for main's commit number n
- *   <app>/record.json      the main commit last judged and the last failure (commit, step, time)
+ *   <app>/record.json      the main commit last judged, the last failure (commit, step, time), and the last build when it
+ *                          was held (commit, time), with when main is tried again
  */
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -65,6 +72,44 @@ import {
 export type Limits = { fetch: number; install: number; release: number };
 /** The release's limit holds the build and Apple's notarization, which Tauri waits on with no limit of its own. */
 export const LIMITS: Limits = { fetch: 2 * 60_000, install: 10 * 60_000, release: 75 * 60_000 };
+
+/** How long after a held build main is built again when no file of the app itself changed since. */
+export const HELD_RETRY_MS = 6 * 60 * 60_000;
+
+/** The last build, when it was held: the commit it was built from and when it was held. */
+export type HeldBuild = { commit: string; time: string };
+
+/**
+ * What this watcher keeps per app: `heldBuild` until a later try is published or fails another way, and `tryAt`, when
+ * main, judged and not built because of it, is judged again.
+ */
+export type MacRecord = MainRecord & { heldBuild?: HeldBuild | null; tryAt?: string | null };
+
+/** The held build a record names; one an older version wrote names it only as its failure. */
+function heldBuildOf(record: MacRecord): HeldBuild | null {
+  if (record.heldBuild !== undefined) return record.heldBuild;
+  const failure = record.failure;
+  return failure?.held && failure.step === 'release' ? { commit: failure.commit, time: failure.time } : null;
+}
+
+/**
+ * Whether main's head, which has app changes since the last release, is built after a held build, and why. `changed` is
+ * the files changed from the held commit to the head; `tryAt` is when a head that waits is judged again.
+ */
+export function decideAfterHeld(input: { held: HeldBuild; changed: string[]; kind: AppKind; folder?: string; nowMs: number }): { build: boolean; reason: string; tryAt: string | null } {
+  const build = `the build of ${input.held.commit.slice(0, 7)} was held`;
+  const changed = input.changed.filter((path) => countsAsMacApp(path, input.kind, input.folder));
+  if (changed.length) return { build: true, reason: `app files changed since ${build} (${named(changed)})`, tryAt: null };
+  const due = Date.parse(input.held.time) + HELD_RETRY_MS;
+  if (input.nowMs < due) {
+    const tryAt = new Date(due).toISOString();
+    return { build: false, reason: `${build} and no app files changed since; main is tried again at ${tryAt}, or once a landing changes the app`, tryAt };
+  }
+  return { build: true, reason: `trying again, six hours or more after ${build}`, tryAt: null };
+}
+
+/** The files a decision names: the first three, and how many more. */
+const named = (files: string[]) => files.slice(0, 3).join(', ') + (files.length > 3 ? ` and ${files.length - 3} more` : '');
 
 /**
  * Whether a changed file is part of the Mac app: the iPhone watcher's rule (watch-main.ts), and also Rust test modules,
@@ -106,8 +151,7 @@ export function decide(input: { lastTag: string | null; lastCommit: string | nul
   if (input.lastCommit === input.head) return { release: false, reason: `skipped: ${short} is already released as ${input.lastTag}` };
   const changed = input.changed.filter((path) => countsAsMacApp(path, input.kind, input.folder));
   if (!changed.length) return { release: false, reason: `skipped: no app files changed since ${since}` };
-  const named = changed.slice(0, 3).join(', ') + (changed.length > 3 ? ` and ${changed.length - 3} more` : '');
-  return { release: true, reason: `releasing ${short}: app files changed since ${since} (${named})` };
+  return { release: true, reason: `releasing ${short}: app files changed since ${since} (${named(changed)})` };
 }
 
 export type WatchOptions = {
@@ -182,19 +226,21 @@ async function watchApp(url: string, state: string, options: WatchOptions, known
   const recordFile = join(folder, 'record.json');
   const line = (message: string) => appendLog(join(state, 'mac-release.log'), `${new Date(now()).toISOString()} ${name}: ${message}`);
   // A name after the folder is the TestFlight watcher's, for a second app of one repository; a Mac release is one app.
-  const named = appAddress(url);
-  if (typeof named !== 'string' && named.name) {
+  const address = appAddress(url);
+  if (typeof address !== 'string' && address.name) {
     line(`failed: ${url} gives a name after its folder, which only the TestFlight watcher takes; a repository releases one Mac app`);
     return true;
   }
-  if (typeof named !== 'string' && named.shared) {
+  if (typeof address !== 'string' && address.shared) {
     line(`failed: ${url} names shared folders after +, which only the TestFlight watcher takes`);
     return true;
   }
   mkdirSync(folder, { recursive: true });
-  const record = readRecord<MainRecord>(recordFile, { judgedHead: null, failure: null });
-  const save = (next: MainRecord) => saveRecord(recordFile, next);
-  const address = appAddress(url);
+  const record = readRecord<MacRecord>(recordFile, { judgedHead: null, failure: null });
+  let heldBuild = heldBuildOf(record);
+  // Main judged and not built after a held build is judged again once its six hours have passed, unmoved or not.
+  const due = (head: string) => retryDue(record, head, now()) || (!!record.tryAt && now() >= Date.parse(record.tryAt));
+  const save = (next: MacRecord) => saveRecord(recordFile, next);
   if (typeof address === 'string') {
     line(`failed: ${address}`);
     return true;
@@ -203,15 +249,15 @@ async function watchApp(url: string, state: string, options: WatchOptions, known
   const childEnv = watcherChildEnv(options.env ?? process.env);
   const git = cloneGit(run, checkout, folder, childEnv);
   // GitHub said where main is, and it is where this clone judged it last.
-  if (knownHead && knownHead === record.judgedHead && !record.fetchFailingSince && !retryDue(record, knownHead, now()) && existsSync(join(checkout, '.git'))) return false;
+  if (knownHead && knownHead === record.judgedHead && !record.fetchFailingSince && !due(knownHead) && existsSync(join(checkout, '.git'))) return false;
   if (!(await fetchMain({ git, checkout, url: address.url, record, save, line, now, fetchMs: limits.fetch, cloneMs: limits.install }))) return true;
 
   const head = (await git(['rev-parse', 'refs/remotes/origin/main'])).out;
-  if (head === record.judgedHead && !retryDue(record, head, now())) return false;
+  if (head === record.judgedHead && !due(head)) return false;
   const count = Number((await git(['rev-list', '--count', head])).out);
   const short = head.slice(0, 7);
-  const judged = (failure: Failure | null = null) => {
-    save({ judgedHead: head, failure, fetchFailingSince: null });
+  const judged = (failure: Failure | null = null, tryAt: string | null = null) => {
+    save({ judgedHead: head, failure, fetchFailingSince: null, heldBuild, tryAt });
     return failure !== null;
   };
   const failed = (step: string, message: string, held = false) => {
@@ -219,6 +265,12 @@ async function watchApp(url: string, state: string, options: WatchOptions, known
     return judged({ commit: head, step, time: new Date(now()).toISOString(), ...(held ? { held } : {}) });
   };
   const retry = 'trying again in an hour';
+  const heldUntil = 'held until a landing changes the app, or main has moved and six hours have passed';
+  // The release ran and its build was held: what later landings are judged against.
+  const buildHeld = (message: string) => {
+    heldBuild = { commit: head, time: new Date(now()).toISOString() };
+    return failed('release', `held: ${message}; ${heldUntil} (${buildOutput.name})`, true);
+  };
   const buildOutput = buildLog(folder, count);
 
   const cleaned = await checkOutMain(git, head, address.folder);
@@ -234,6 +286,7 @@ async function watchApp(url: string, state: string, options: WatchOptions, known
   const publishing = await ghEnv(ghAccount(options), childEnv, line);
   if (typeof publishing === 'string') return failed('gh', `failed: ${publishing}; ${retry}`);
   const last = await run(['gh', 'release', 'view', '--repo', repository, '--json', 'tagName,body'], { env: publishing, timeoutMs: 60_000 });
+  const within = async (commit: string, later: string) => (await git(['merge-base', '--is-ancestor', commit, later])).ok;
   let lastTag: string | null = null;
   let lastCommit: string | null = null;
   if (last.code === 0) {
@@ -244,22 +297,31 @@ async function watchApp(url: string, state: string, options: WatchOptions, known
       return failed('releases', `failed: gh's answer about ${repository}'s last release is not JSON: ${lastLine(last.out)}; ${retry}`);
     }
     lastTag = latest.tagName ?? '';
-    const named = builtFrom(latest.body ?? '');
-    if (named) {
-      const resolved = await git(['rev-parse', '--verify', '--quiet', `${named}^{commit}`]);
-      if (resolved.ok && (await git(['merge-base', '--is-ancestor', resolved.out, head])).ok) lastCommit = resolved.out;
+    const commit = builtFrom(latest.body ?? '');
+    if (commit) {
+      const resolved = await git(['rev-parse', '--verify', '--quiet', `${commit}^{commit}`]);
+      if (resolved.ok && (await within(resolved.out, head))) lastCommit = resolved.out;
     }
   } else if (!/release not found/.test(last.out)) {
     return failed('releases', `failed: gh could not read ${repository}'s last release: ${lastLine(last.out)}; ${retry}`);
   }
-  const changed = lastCommit && lastCommit !== head ? (await git(['diff', '--name-only', '--no-renames', lastCommit, head])).out.split('\n').filter(Boolean) : [];
-  const decision = decide({ lastTag, lastCommit, head, changed, kind: appKind(readFileSync(join(appFolder, CONFIG), 'utf8')), folder: address.folder });
+  const changedSince = async (commit: string) => (await git(['diff', '--name-only', '--no-renames', commit, head])).out.split('\n').filter(Boolean);
+  const changed = lastCommit && lastCommit !== head ? await changedSince(lastCommit) : [];
+  const kind = appKind(readFileSync(join(appFolder, CONFIG), 'utf8'));
+  const decision = decide({ lastTag, lastCommit, head, changed, kind, folder: address.folder });
+  // A release published since, by hand, holds the held commit's code; a held commit that is not on main judges nothing.
+  if (heldBuild && ((lastCommit && (await within(heldBuild.commit, lastCommit))) || !(await within(heldBuild.commit, head)))) heldBuild = null;
   // Waiting for a person's release by hand, which is not a failed step.
   if (decision.held) {
     failed('releases', decision.reason, true);
     return false;
   }
-  line(decision.reason);
+  const afterHeld = decision.release && heldBuild ? decideAfterHeld({ held: heldBuild, changed: await changedSince(heldBuild.commit), kind, folder: address.folder, nowMs: now() }) : null;
+  if (afterHeld && !afterHeld.build) {
+    line(`skipped: ${short} is not built: ${afterHeld.reason}`);
+    return judged(null, afterHeld.tryAt);
+  }
+  line(afterHeld ? `${decision.reason}; ${afterHeld.reason}` : decision.reason);
   if (!decision.release) return judged();
 
   const installed = await run(['bun', 'install', '--frozen-lockfile'], { cwd: appFolder, env: childEnv, timeoutMs: limits.install });
@@ -281,6 +343,8 @@ async function watchApp(url: string, state: string, options: WatchOptions, known
     output: (chunk) => buildOutput.append(chunk),
   });
   const said = released.out.split('\n').filter((l) => l.startsWith('[mac release] ')).pop()?.slice('[mac release] '.length) ?? lastLine(released.out);
+  // This try is the last one now; buildHeld names it when it is held too.
+  heldBuild = null;
   if (released.code === 0) {
     const version = /^\[mac release\] published .* (\d+\.\d+\.\d+): /m.exec(released.out)?.[1];
     line(`released ${version ?? 'a new version'} from ${short}`);
@@ -289,10 +353,10 @@ async function watchApp(url: string, state: string, options: WatchOptions, known
   if (released.timedOut) {
     return failed('release', `failed: the release of ${short} did not finish in ${minutes(limits.release)} and was stopped, at: ${said}; ${retry} (${buildOutput.name})`);
   }
-  if (released.code === 3) return failed('release', `held: ${short} did not compile: ${said}; held until main moves (${buildOutput.name})`, true);
+  if (released.code === 3) return buildHeld(`${short} did not compile: ${said}`);
   // The same code builds to the same paths, so it is not built and notarized again every hour.
-  if (released.code === 4) return failed('release', `held: ${short} holds this Mac's folder paths: ${said}; held until main moves (${buildOutput.name})`, true);
-  // A build that froze on a worker freezes again from the same code.
-  if (released.code === 5) return failed('release', `held: ${short}'s built app failed its menu check: ${said}; held until main moves (${buildOutput.name})`, true);
+  if (released.code === 4) return buildHeld(`${short} holds this Mac's folder paths: ${said}`);
+  // A build that froze on a worker mostly freezes again from the same code.
+  if (released.code === 5) return buildHeld(`${short}'s built app failed its menu check: ${said}`);
   return failed('release', `failed: the release of ${short} exited ${released.code}: ${said}; ${retry} (${buildOutput.name})`);
 }

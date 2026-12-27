@@ -1,7 +1,7 @@
 // `app-kit mac watch`: which landings are released, judged against the commit the releases repository's last release
-// names; a last release that names none, held; failures held or tried again; the time limit; gh's named account; an
-// app whose Tauri project is in a subfolder; and the log's exact lines. Real git repositories over file://, stand-ins
-// for gh, bun install and the app's own release.
+// names; a last release that names none, held; failures held or tried again; what is built after a held build; the time
+// limit; gh's named account; an app whose Tauri project is in a subfolder; and the log's exact lines. Real git
+// repositories over file://, stand-ins for gh, bun install and the app's own release.
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -210,12 +210,12 @@ test('a releases repository with no release yet releases main', async () => {
   expect(stand.named('mac release')).toHaveLength(1);
 });
 
-test('a release that did not compile is held until main moves', async () => {
+test('a release that did not compile is held until the app changes', async () => {
   commit(origin, { 'src/app.ts': 'broken\n' });
   releaseAnswer = () => exit(3, '[mac release] the build of 0.1.4 did not compile: error: could not compile `example`\n');
   await pass();
   const count = git(origin, 'rev-list', '--count', 'HEAD');
-  expect(logLines()[1]).toBe(`${at(START)} held: ${short(head())} did not compile: the build of 0.1.4 did not compile: error: could not compile \`example\`; held until main moves (build-${count}.log)`);
+  expect(logLines()[1]).toBe(`${at(START)} held: ${short(head())} did not compile: the build of 0.1.4 did not compile: error: could not compile \`example\`; held until a landing changes the app, or main has moved and six hours have passed (build-${count}.log)`);
   expect(failures).toBe(1);
   clock += 2 * 60 * MINUTE;
   expect((await pass()).named('mac release')).toEqual([]);
@@ -224,7 +224,7 @@ test('a release that did not compile is held until main moves', async () => {
   expect((await pass()).named('mac release')).toHaveLength(1);
 });
 
-test("a build that holds this Mac's folder paths is held until main moves, not built and notarized again every hour", async () => {
+test("a build that holds this Mac's folder paths is held until the app changes, not built and notarized again every hour", async () => {
   commit(origin, { 'src/app.ts': 'export const changed = true;\n' });
   // A made-up home folder, written in two parts, since no file here may name one (test/public.test.ts).
   const path = ['/Users', 'someone/x.rs'].join('/');
@@ -232,7 +232,7 @@ test("a build that holds this Mac's folder paths is held until main moves, not b
   await pass();
   const count = git(origin, 'rev-list', '--count', 'HEAD');
   expect(logLines()[1]).toBe(
-    `${at(START)} held: ${short(head())} holds this Mac's folder paths: the build holds 1 path of this Mac's home folder, which a public release would publish: ${path} in Example App.app/Contents/MacOS/example; held until main moves (build-${count}.log)`,
+    `${at(START)} held: ${short(head())} holds this Mac's folder paths: the build holds 1 path of this Mac's home folder, which a public release would publish: ${path} in Example App.app/Contents/MacOS/example; held until a landing changes the app, or main has moved and six hours have passed (build-${count}.log)`,
   );
   clock += 2 * 60 * MINUTE;
   expect((await pass()).named('mac release')).toEqual([]);
@@ -241,20 +241,177 @@ test("a build that holds this Mac's folder paths is held until main moves, not b
   expect((await pass()).named('mac release')).toHaveLength(1);
 });
 
-test('a build that failed its menu check on a worker Mac is held until main moves, not built and tried again every hour', async () => {
+test('a build that failed its menu check on a worker Mac is held until the app changes, not built and tried again every hour', async () => {
   commit(origin, { 'src/app.ts': 'export const changed = true;\n' });
   releaseAnswer = () =>
     exit(5, '[mac release] Example App 0.1.4 failed its menu check, so it is not published: menu check: failed on worker-a: the app stopped answering after Settings… (2 of 9) was chosen\n');
   await pass();
   const count = git(origin, 'rev-list', '--count', 'HEAD');
   expect(logLines()[1]).toBe(
-    `${at(START)} held: ${short(head())}'s built app failed its menu check: Example App 0.1.4 failed its menu check, so it is not published: menu check: failed on worker-a: the app stopped answering after Settings… (2 of 9) was chosen; held until main moves (build-${count}.log)`,
+    `${at(START)} held: ${short(head())}'s built app failed its menu check: Example App 0.1.4 failed its menu check, so it is not published: menu check: failed on worker-a: the app stopped answering after Settings… (2 of 9) was chosen; held until a landing changes the app, or main has moved and six hours have passed (build-${count}.log)`,
   );
   clock += 2 * 60 * MINUTE;
   expect((await pass()).named('mac release')).toEqual([]);
   commit(origin, { 'src/app.ts': 'export const changed = false;\n' });
   releaseAnswer = () => ok('[mac release] published Example App 0.1.4: https://example.com\n');
   expect((await pass()).named('mac release')).toHaveLength(1);
+});
+
+describe('after a build that was held', () => {
+  const HOUR = 60 * MINUTE;
+  const record = () => JSON.parse(readFileSync(join(folder(), 'example-app/record.json'), 'utf8'));
+  const menuCheckFails = () => exit(5, '[mac release] Example App 0.1.4 failed its menu check\n');
+  const publishes = () => ok('[mac release] published Example App 0.1.4: https://example.com\n');
+  const releases = async () => (await pass()).named('mac release').length;
+
+  /** An app change whose build is held at START; gives its commit. */
+  async function held(answer = menuCheckFails) {
+    commit(origin, { 'src/app.ts': 'export const changed = true;\n' });
+    releaseAnswer = answer;
+    expect(await releases()).toBe(1);
+    return head();
+  }
+
+  for (const [why, code] of [['did not compile', 3], ["holds this Mac's folder paths", 4], ['failed its menu check', 5]] as const) {
+    test(`one that ${why}: a landing that changes nothing of the app builds nothing, and one line says why and when main is tried again`, async () => {
+      const heldCommit = await held(() => exit(code, '[mac release] stopped\n'));
+      expect(record().heldBuild).toEqual({ commit: heldCommit, time: new Date(START).toISOString() });
+      clock += 5 * MINUTE;
+      commit(origin, { 'README.md': 'more\n' });
+      const lines = logLines().length;
+      const stand = await pass();
+      expect(stand.named('mac release')).toEqual([]);
+      expect(stand.named('bun install')).toEqual([]);
+      expect(failures).toBe(0);
+      expect(logLines().slice(lines)).toEqual([
+        `${at(clock)} skipped: ${short(head())} is not built: the build of ${short(heldCommit)} was held and no app files changed since; main is tried again at ${new Date(START + 6 * HOUR).toISOString()}, or once a landing changes the app`,
+      ]);
+      // The passes until then ask nothing and write nothing.
+      clock = START + 6 * HOUR - 1;
+      expect(await releases()).toBe(0);
+      expect(logLines()).toHaveLength(lines + 1);
+    });
+  }
+
+  test('a landing that changes the app builds at once, also one judged together with others', async () => {
+    const heldCommit = await held();
+    clock += 5 * MINUTE;
+    commit(origin, { 'README.md': 'more\n' });
+    expect(await releases()).toBe(0);
+    clock += 5 * MINUTE;
+    commit(origin, { 'src/app.ts': 'export const fixed = true;\n' });
+    commit(origin, { 'README.md': 'more still\n' });
+    releaseAnswer = publishes;
+    expect(await releases()).toBe(1);
+    expect(logLines().at(-2)).toBe(
+      `${at(clock)} releasing ${short(head())}: app files changed since v0.1.3 (${short(firstCommit)}) (src/app.ts); app files changed since the build of ${short(heldCommit)} was held (src/app.ts)`,
+    );
+    expect(record()).toEqual({ judgedHead: head(), failure: null, fetchFailingSince: null, heldBuild: null, tryAt: null });
+  });
+
+  test("six hours after it, main's newest commit is built with no new landing, once, and held again it waits six hours more", async () => {
+    const heldCommit = await held();
+    clock += HOUR;
+    commit(origin, { 'README.md': 'more\n' });
+    expect(await releases()).toBe(0);
+    clock += HOUR;
+    commit(origin, { 'README.md': 'more still\n' });
+    expect(await releases()).toBe(0);
+    clock = START + 6 * HOUR;
+    expect(await releases()).toBe(1);
+    expect(logLines().at(-2)).toBe(
+      `${at(clock)} releasing ${short(head())}: app files changed since v0.1.3 (${short(firstCommit)}) (src/app.ts); trying again, six hours or more after the build of ${short(heldCommit)} was held`,
+    );
+    expect(headOf(join(folder(), 'example-app/checkout'))).toBe(head());
+    // Held again: this commit is never built again unmoved, and the next landing waits six hours from this try.
+    clock += 12 * HOUR;
+    expect(await releases()).toBe(0);
+    clock = START + 7 * HOUR;
+    commit(origin, { 'README.md': 'and more\n' });
+    expect(await releases()).toBe(0);
+    expect(logLines().at(-1)).toContain(`main is tried again at ${new Date(START + 12 * HOUR).toISOString()}`);
+  });
+
+  test('a landing later than six hours after it builds at once, and main that has not moved is never built again', async () => {
+    await held();
+    clock += 30 * HOUR;
+    expect(await releases()).toBe(0);
+    commit(origin, { 'README.md': 'more\n' });
+    expect(await releases()).toBe(1);
+  });
+
+  test('an app found by its owner, whose head GitHub gives, is tried again after six hours with no new landing', async () => {
+    commit(origin, { 'package.json': declares('.') });
+    github([EXAMPLE_APP]);
+    releaseAnswer = menuCheckFails;
+    const found = async () => (await pass({ owners: ['example'] })).named('mac release').length;
+    expect(await found()).toBe(1);
+    commit(origin, { 'README.md': 'more\n' });
+    expect(await found()).toBe(0);
+    clock += 6 * HOUR;
+    expect(await found()).toBe(1);
+  });
+
+  test('a published app is judged as before: the next app change releases at once, and a landing that changes nothing of it releases nothing', async () => {
+    commit(origin, { 'src/app.ts': 'export const changed = true;\n' });
+    releaseAnswer = publishes;
+    expect(await releases()).toBe(1);
+    lastRelease = released('v0.1.4', head());
+    const publishedCommit = head();
+    commit(origin, { 'README.md': 'more\n' });
+    expect(await releases()).toBe(0);
+    expect(logLines().at(-1)).toBe(`${at(START)} skipped: no app files changed since v0.1.4 (${short(publishedCommit)})`);
+    commit(origin, { 'src/app.ts': 'export const again = true;\n' });
+    expect(await releases()).toBe(1);
+    expect(logLines().at(-2)).toBe(`${at(START)} releasing ${short(head())}: app files changed since v0.1.4 (${short(publishedCommit)}) (src/app.ts)`);
+  });
+
+  test('a release by hand from main ends the wait', async () => {
+    await held();
+    commit(origin, { 'README.md': 'more\n' });
+    lastRelease = released('v0.1.4', head());
+    expect(await releases()).toBe(0);
+    expect(logLines().at(-1)).toBe(`${at(START)} skipped: ${short(head())} is already released as v0.1.4`);
+    expect(record().heldBuild).toBeNull();
+  });
+
+  test('a try that then fails another way is tried again in an hour, as any failure', async () => {
+    await held();
+    commit(origin, { 'src/app.ts': 'export const fixed = true;\n' });
+    releaseAnswer = () => exit(1, '[mac release] gh could not publish v0.1.4: HTTP 502\n');
+    expect(await releases()).toBe(1);
+    expect(record().heldBuild).toBeNull();
+    clock += HOUR;
+    expect(await releases()).toBe(1);
+  });
+
+  test('a step that fails before the build keeps the wait, so its retry in an hour builds nothing', async () => {
+    const heldCommit = await held();
+    commit(origin, { 'README.md': 'more\n' });
+    lastRelease = exit(1, 'HTTP 502\n');
+    expect(await releases()).toBe(0);
+    expect(record().heldBuild.commit).toBe(heldCommit);
+    lastRelease = released('v0.1.3', firstCommit);
+    clock += HOUR;
+    expect(await releases()).toBe(0);
+    expect(logLines().at(-1)).toContain(`main is tried again at ${new Date(START + 6 * HOUR).toISOString()}`);
+    clock = START + 6 * HOUR;
+    expect(await releases()).toBe(1);
+  });
+
+  test('a record an older version wrote, which names the held build only as its failure, is read as one', async () => {
+    const heldCommit = await held();
+    writeFileSync(
+      join(folder(), 'example-app/record.json'),
+      JSON.stringify({ judgedHead: heldCommit, failure: { commit: heldCommit, step: 'release', time: new Date(START).toISOString(), held: true }, fetchFailingSince: null }),
+    );
+    commit(origin, { 'README.md': 'more\n' });
+    clock += HOUR;
+    expect(await releases()).toBe(0);
+    expect(logLines().at(-1)).toContain(`the build of ${short(heldCommit)} was held`);
+    clock = START + 6 * HOUR;
+    expect(await releases()).toBe(1);
+  });
 });
 
 test('any other failure is tried again after an hour, and not before', async () => {

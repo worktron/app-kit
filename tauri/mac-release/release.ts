@@ -54,7 +54,8 @@
  * a folder of its own, named for this process, removed however the build ends; a release that notarizes also removes
  * such folders of releases no longer running, which a hard kill left. Exit codes: 0 published; 3 the app did not
  * compile; 4 the build holds this Mac's folder paths; 5 the built app failed its menu check on a worker Mac; 1 anything
- * else. The watcher holds 3, 4 and 5 until main moves, since building the same code again gives the same answer.
+ * else. After 3, 4 or 5 the watcher waits for a landing that changes the app, or six hours and a moved main, since
+ * building the same code again mostly gives the same answer.
  */
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
