@@ -1743,3 +1743,16 @@ Ruled out: Clerk refusing requests (no 429 in any of those runs) and the renewal
 Reproduce: in an app on the older version, run one signed-in test with an iPhone user agent and `--trace on`, and count `client/touch` in the trace and the log.
 
 Done when: the kit requires `@clerk/testing` 2.3.11 or later, and a signed-in WebKit browser test of the kit logs no `client/touch` failure line.
+
+## android-fixture-lock-behind · Fault: the Android test app's lock file is behind the window plugin, so its check leaves the checkout changed
+Written by: app-kit/android-calls
+
+Goal: a fault, not an idea. `test/fixtures/android-app/src-tauri/Cargo.lock` on main lists the window plugin (`tauri-plugin-app-kit-window`) without `wry`, which `tauri/window/plugin/Cargo.toml` names since 4fc19b0 (December 16, 2026). Every run of `bun scripts/android-e2e.ts` therefore writes the lock file again and leaves the checkout changed, and a thread that commits everything commits it by accident. The check still passes, on crates picked by that run rather than pinned ones.
+
+Seen: each time android-calls ran that check on December 28, 2026, on v0.110.0 and after; the lock file was put back by hand each time. Nothing in the gates builds this app, so no gate says so.
+
+Reproduce: `bun scripts/android-e2e.ts` on a clean checkout of main, then `git status --short`.
+
+Done when: that command leaves the checkout clean, and a unit test fails, naming the lock file, when a test app's Cargo.lock lacks a dependency its plugin's Cargo.toml names. `test/fixtures/android-calls-app` has a lock file of the same kind, right today, which the test should hold too.
+
+Touches: test/fixtures/android-app/src-tauri/Cargo.lock, a test beside test/calls-names.test.ts.
