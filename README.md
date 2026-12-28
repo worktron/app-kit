@@ -2044,7 +2044,7 @@ iOS keeps one list of categories for the whole app, and the last plugin to set i
 
 ### Calls
 
-`app-kit/tauri/calls` for the page, `app-kit/tauri/calls/server` for the server, and a Tauri plugin for the shell, in `tauri/calls/plugin/`: an app's iPhone rings with the phone's own call screen for a call on the app's website, also when the app is closed and the phone is locked. The page carries the call itself, camera, microphone and WebRTC; this piece only rings, and opens the call's page on an answer. Android's half is not built yet, so an Android phone is told it does not ring. Yuzu is the first app.
+`app-kit/tauri/calls` for the page, `app-kit/tauri/calls/server` for the server, and a Tauri plugin for the shell, in `tauri/calls/plugin/`: an app's iPhone or Android phone rings for a call on the app's website, also when the app is closed and the phone is locked. The page carries the call itself, camera, microphone and WebRTC; this piece only rings, and opens the call's page on an answer. What follows is the iPhone's half and what both share; [Android phones](#android-phones), below, says what differs there and how an app takes it in. Yuzu is the first app.
 
 What happens in a call:
 
@@ -2055,7 +2055,7 @@ What happens in a call:
 
 A Focus or Do Not Disturb makes iOS refuse the call and show nothing at all: the phone tells the server `silenced` and leaves the missed call's notification.
 
-In `src-tauri/Cargo.toml`:
+In `src-tauri/Cargo.toml`, for an app that rings iPhones alone:
 
 ```toml
 [target.'cfg(target_os = "ios")'.dependencies]
@@ -2095,7 +2095,7 @@ import { askForMissedCallNotifications, canRing, startCalls } from 'app-kit/taur
 
 startCalls({
   open: (page) => navigate(page), // an answered call's page; without `open` the page loads the address
-  onDevice: (device) => request('/api/ringing-devices', { method: 'POST', body: JSON.stringify(device) }), // { platform: 'iphone', token, environment }
+  onDevice: (device) => request('/api/ringing-devices', { method: 'POST', body: JSON.stringify(device) }), // { platform: 'iphone', token, environment }, or { platform: 'android', token }
 });
 ```
 
@@ -2133,6 +2133,66 @@ The route a ringing phone asks, `POST <site><ring>`, is the app's own. It carrie
 Every step logs a line starting `[calls]` in the phone's log, in the page's console and on the server, and none holds the secret.
 
 Apple sends the Simulator no calls, and its CallKit ends a call at once with no call screen. So in a Simulator build `ringSimulator(ring)`, from `app-kit/tauri/calls`, takes what `ringApple` takes and rings with an alert that has Answer and Decline; the server's route, the page opening and the missed call's notification are then the real ones. `ringingDevice()` is null there. What only a phone shows: the ring on a locked phone, the unlock, a Focus, the sound passing from CallKit to the page, and the microphone while the app is in the background, which the Simulator always ends. In an app's browser tests, `fakeTauri`'s `answers` stand in for the plugin: `{ 'plugin:calls|ringing_device': { token: 'ab12', environment: 'production' }, 'plugin:calls|take_address': null }`.
+
+#### Android phones
+
+An Android phone rings through Firebase Cloud Messaging, Google's push service. The server's message wakes the app, which shows Android's own incoming call notification with the phone's ringtone, and a full screen with Answer and Decline over a locked phone. From there it goes as on an iPhone: the same route asked once a second, the same words, 45 seconds, and Answer waiting for the unlock and for the server before the page opens. An app that rings only iPhones takes none of this in, and an Android build without the plugin is unchanged.
+
+What differs:
+
+- Do Not Disturb is not reported: Android has no dependable way to read whether a call was silenced, so the phone never says `silenced`, and the ring ends as one nobody answered.
+- The person can turn the app's notifications off, which stops the ring altogether, or its full screen, which leaves the call a notification at the top of the screen.
+- A person using the phone sees the call as a notification at the top of the screen, never the full screen.
+- An app force-stopped in Android's settings does not ring until it is opened again, which is Android's rule for every push.
+
+An app takes it in with six steps, after those of [Android](#android):
+
+1. In `src-tauri/Cargo.toml` the plugin is for both phones, and the shell's lines are under the same condition:
+
+   ```toml
+   [target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
+   tauri-plugin-calls = { path = "../node_modules/app-kit/tauri/calls/plugin" }
+   ```
+
+2. A Firebase project of the app's own, with an Android app of the app's identifier added to it. The build takes no `google-services.json` and no Google Gradle plugin. It takes the four values that file holds, none of them secret, as `src-tauri/gen/android/app/src/main/res/values/firebase.xml`:
+
+   ```xml
+   <resources>
+       <string name="google_app_id" translatable="false">mobilesdk_app_id</string>
+       <string name="gcm_defaultSenderId" translatable="false">project_number</string>
+       <string name="google_api_key" translatable="false">current_key</string>
+       <string name="project_id" translatable="false">project_id</string>
+   </resources>
+   ```
+
+   Each value above is the name it has in `google-services.json`. Without them the app builds and runs, `ringingDevice()` is null, and the log says why.
+3. The page's camera and microphone, in `src-tauri/gen/android/app/src/main/AndroidManifest.xml`, which the plugin leaves to the app: `CAMERA`, `RECORD_AUDIO` and `MODIFY_AUDIO_SETTINGS`.
+4. On the server, `FIREBASE_SERVICE_ACCOUNT`: the JSON key of a service account in that project that may send its messages (the role Firebase Cloud Messaging API Admin), whole, in one variable. It is a secret.
+5. The server rings Android phones beside iPhones, with the same ring:
+
+   ```ts
+   import { ringAndroid } from 'app-kit/tauri/calls/server';
+
+   const result = await ringAndroid(androidDevices, ring); // devices whose platform is 'android'
+   for (const token of result.gone) await forgetRingingDevice(token);
+   ```
+
+   It goes through Firebase's HTTP v1 API, at once or not at all. `gone` holds the phones Firebase says will never ring again. The token is Firebase's installation id for the app on that phone, which takes the place of the registration token Google has deprecated, so a server that sends to Firebase itself sends it as `fid`.
+6. One step in the app that gets the phone ready, since Android starts with notifications off, and Google Play turns full screen calls off at install for an app that has not declared in Play Console that it takes calls:
+
+   ```ts
+   import { askForMissedCallNotifications, openRingingSetting, ringingPermissions } from 'app-kit/tauri/calls';
+
+   const allowed = await ringingPermissions(); // { notifications, fullScreen }, or null anywhere but Android
+   if (allowed && !allowed.notifications && !(await askForMissedCallNotifications())) await openRingingSetting('notifications');
+   if (allowed && !allowed.fullScreen) await openRingingSetting('fullScreen'); // Android's own page, with its switch
+   ```
+
+   Call each from a button, and ask again when the app comes back to the front. Before Android 14 full screen needs no permission and is always true. `canRing()` is false on an Android phone whose notifications are off.
+
+The words on the call screen and the two notification channels' names are string resources, in `tauri/calls/plugin/android/src/main/res/values/app_kit_calls.xml`; the app's own string of the same name takes the place of one, for another language as well.
+
+`ringSimulator(ring)` rings a debug build on an emulator or a phone with no Firebase project, through everything but Google's delivery. The kit's own check is `bun scripts/android-calls-e2e.ts`, on an emulator with no window: it hands a test app the message Firebase would deliver, with the app closed and the phone locked behind a PIN, and takes it through the answer and unlock, Decline, the caller giving up, an answer elsewhere, a call nobody answers, a phone in use, a sleeping phone and notifications turned off, leaving screenshots and the log in `test-results/android-calls-e2e/`. Two things are not proven yet, since both need a Firebase project: a phone getting its id from Firebase, and a real message arriving through it. The first app to take this in checks both.
 
 ### iPhone Health
 
@@ -2669,7 +2729,7 @@ For an agent: the same order as [Testing the iPhone app yourself](#testing-the-i
 7. **The app's log.** `adb -s <serial> logcat -d`, or `logcat -c` first to see only what follows.
 8. **Shut it down** once the check is done: `adb -s <serial> emu kill`, its own emulator only.
 
-The kit's own check of all of this is `bun scripts/android-e2e.ts`, which builds a test app on the plugin and takes it through the start page, the site, the page measured between the bars, a link to Chrome and the sign-in round trip, with the app running and after Android ended it behind Chrome, leaving a screenshot of each step and the app's log in `test-results/android-e2e/`.
+The kit's own check of all of this is `bun scripts/android-e2e.ts`, which builds a test app on the plugin and takes it through the start page, the site, the page measured between the bars, a link to Chrome and the sign-in round trip, with the app running and after Android ended it behind Chrome, leaving a screenshot of each step and the app's log in `test-results/android-e2e/`. Calls have a check of their own ([Android phones](#android-phones)).
 
 #### Shipping to Google Play
 

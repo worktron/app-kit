@@ -62,9 +62,10 @@ const FILES: Record<string, { mode: string; text: string | Buffer } | { submodul
   'server/index.ts': { mode: '100644', text: EVERY_KIND },
   '.railway/railway.ts': { mode: '100644', text: "export default defineRailway(() => project('app', { env: { RAILWAY_DEPLOYMENT_DRAINING_SECONDS: '10' } }));\n" },
   'apps/cloud/.railway/railway.ts': { mode: '100644', text: "env: { RAILWAY_DEPLOYMENT_DRAINING_SECONDS: '0' }\n" },
-  'src-tauri/Cargo.toml': { mode: '100644', text: 'tauri-plugin-app-kit-window = { git = "https://example.com/app-kit" }\n' },
+  'src-tauri/Cargo.toml': { mode: '100644', text: 'tauri-plugin-app-kit-window = { git = "https://example.com/app-kit" }\ntauri-plugin-calls = { git = "https://example.com/app-kit" }\n' },
   'src-tauri/src/lib.rs': { mode: '100644', text: RUST },
   'src-tauri/tauri.conf.json': { mode: '100644', text: JSON.stringify({ identifier: 'com.example.app', build: { frontendDist: '../node_modules/app-kit/tauri/window/start' } }) },
+  'src-tauri/gen/android/app/build.gradle.kts': { mode: '100644', text: 'android {}\n' },
   'src-tauri/gen/apple/project.yml': { mode: '100644', text: 'name: app\n' },
   // An Apple TV app's XcodeGen project, which the Apple TV entry applies to.
   'tv/project.yml': { mode: '100644', text: 'name: AppTV\ntargets:\n  AppTV:\n    type: application\n    platform: tvOS\n' },

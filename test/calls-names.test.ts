@@ -1,8 +1,9 @@
 /*
- * The calls plugin's Rust and Swift, the page half and the server half share names and limits no compiler checks across
+ * The calls plugin's Rust, Swift and Kotlin, the page half and the server half share names and limits no compiler checks across
  * them: a Rust `extern "C"` function resolves to a Swift `@_cdecl` only when an app links, and a command name or a
  * push's key is a string. The kit has no iPhone app to link or run, so this reads the sources and holds them together.
- * What the phone does and when is held by the Swift's own tests (plugin/ios/Tests/main.swift).
+ * What the phone does and when is held by the Swift's own tests (plugin/ios/Tests/main.swift) and the Kotlin's
+ * (plugin/android/src/test/java/RingRulesTest.kt).
  */
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'fs';
@@ -20,6 +21,7 @@ import {
   PLUGIN,
   RING_KEYS,
   RING_SECONDS,
+  RINGING_SETTINGS,
   TOLD,
 } from '../tauri/calls/names';
 
@@ -27,6 +29,11 @@ const plugin = join(import.meta.dir, '../tauri/calls/plugin');
 const read = (path: string) => readFileSync(join(plugin, path), 'utf8');
 const swift = read('ios/Sources/CallsPlugin.swift');
 const rules = read('ios/Sources/RingRules.swift');
+const kotlin = (file: string) => read(`android/src/main/java/${file}.kt`);
+const kotlinRules = kotlin('RingRules');
+const kotlinPlugin = kotlin('CallsPlugin');
+const kotlinCalls = kotlin('Calls');
+const androidRust = read('src/android.rs');
 const rust = ['src/lib.rs', 'src/commands.rs', 'src/native.rs'].map(read).join('\n');
 const crate = read('Cargo.toml').match(/^name = "(.+)"$/m)![1];
 
@@ -135,4 +142,51 @@ test('a phone’s build has neither the alert that stands in for the call screen
   expect(onAPhone).not.toContain('standIn');
   expect(onAPhone).not.toContain('Calls.shared.pushed(');
   expect(onAPhone).toContain('provider?.reportCall(with: id, endedAt: nil');
+});
+
+test('every Kotlin command the Rust calls is there, and the other way round', () => {
+  const called = [...androidRust.matchAll(/ask(?:::<[^>]*>)?\(app, "(\w+)"/g), ...androidRust.matchAll(/run_mobile_plugin::<\(\)>\("(\w+)"/g)].map((m) => m[1]);
+  const defined = [...kotlinPlugin.matchAll(/@Command\s+fun (\w+)\(/g)].map((m) => m[1]);
+  expect(called.length).toBe(Object.keys(COMMANDS).length + 1);
+  expect(called.sort()).toEqual(defined.sort());
+  const identifier = androidRust.match(/IDENTIFIER: &str = "(.+)"/)![1];
+  expect(read('android/build.gradle.kts')).toContain(`namespace = "${identifier}"`);
+  for (const file of ['Calls', 'CallsPlugin', 'CallMessages', 'IncomingCallActivity', 'RingingService', 'RingRules']) expect(kotlin(file)).toStartWith(`package ${identifier}\n`);
+  expect(androidRust).toContain('register_android_plugin(IDENTIFIER, "CallsPlugin")');
+  expect(kotlinPlugin).toContain('class CallsPlugin(');
+});
+
+test('the Kotlin reads the message by the keys the server writes, and says and reads the ring by the names the server knows', () => {
+  for (const key of [RING_KEYS.call, RING_KEYS.name, RING_KEYS.address, RING_KEYS.ring, RING_KEYS.secret, RING_KEYS.missed]) expect(kotlinRules).toContain(`text("${key}")`);
+  expect(kotlinRules).toContain(`words?.opt("${RING_KEYS.title}")`);
+  expect(kotlinRules).toContain(`words?.opt("${RING_KEYS.body}")`);
+  expect(kotlinRules).toContain(`.put("${ASK_KEYS.secret}", ring.secret).put("${ASK_KEYS.phone}", phone.toString())`);
+  expect(kotlinRules).toContain(`body.put("${ASK_KEYS.what}", told.name)`);
+  expect(kotlinRules).toContain(`answer.opt("${ASK_KEYS.ringing}")`);
+  expect(kotlinRules).toContain(`answer.opt("${ASK_KEYS.missed}")`);
+  // Android cannot tell a silenced phone reliably, so it never says so.
+  expect(kotlinRules.match(/enum class Told \{ (.*) \}/)![1].split(', ')).toEqual([TOLD.answered, TOLD.declined]);
+});
+
+test('the Kotlin keeps the seconds, the events, the settings and the missed call’s page the names give', () => {
+  expect(kotlinRules).toContain(`const val RING_SECONDS = ${RING_SECONDS}\n`);
+  expect(kotlinRules).toContain(`const val OPEN_SECONDS = ${OPEN_SECONDS}\n`);
+  expect(kotlinRules).toContain(`const val ASK_SECONDS = ${ASK_SECONDS}\n`);
+  expect(kotlinRules).toContain(`const val MISSED_ADDRESS = "${MISSED_ADDRESS}"`);
+  expect(kotlinPlugin).toContain(`const val ADDRESS_EVENT = "${ADDRESS_EVENT}"`);
+  expect(kotlinPlugin).toContain(`const val DEVICE_EVENT = "${DEVICE_EVENT}"`);
+  expect(kotlinPlugin).toContain(`const val NOTIFICATIONS = "${RINGING_SETTINGS.notifications}"`);
+  expect(kotlinPlugin).toContain(`const val FULL_SCREEN = "${RINGING_SETTINGS.fullScreen}"`);
+  expect(kotlinCalls).toContain(`"${LOG_PREFIX} $what`);
+});
+
+test('an Android ring’s secret follows no redirect, and a page rings only a debug build', () => {
+  expect(kotlinCalls).toContain('connection.instanceFollowRedirects = false');
+  expect(kotlinPlugin).toMatch(/fun ringSimulator\(invoke: Invoke\) \{\n\s+if \(!calls\.debuggable\(\)\) return invoke\.reject/);
+});
+
+test('an app’s Android build takes in no Firebase file and no Gradle plugin that asks for one', () => {
+  const gradle = read('android/build.gradle.kts');
+  expect(gradle).toContain('com.google.firebase:firebase-messaging');
+  expect(gradle).not.toContain('google-services');
 });

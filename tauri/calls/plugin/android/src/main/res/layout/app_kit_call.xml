@@ -1,0 +1,100 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:fitsSystemWindows="true"
+    android:gravity="center_horizontal"
+    android:orientation="vertical">
+
+    <Space
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:layout_weight="1" />
+
+    <ImageView
+        android:id="@+id/app_kit_call_app"
+        android:layout_width="72dp"
+        android:layout_height="72dp"
+        android:importantForAccessibility="no" />
+
+    <TextView
+        android:id="@+id/app_kit_call_name"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="24dp"
+        android:ellipsize="end"
+        android:gravity="center"
+        android:maxLines="3"
+        android:paddingHorizontal="24dp"
+        android:textColor="@color/app_kit_call_text"
+        android:textSize="36sp" />
+
+    <TextView
+        android:id="@+id/app_kit_call_says"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:accessibilityLiveRegion="polite"
+        android:gravity="center"
+        android:paddingHorizontal="24dp"
+        android:textColor="@color/app_kit_call_quiet"
+        android:textSize="18sp" />
+
+    <Space
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:layout_weight="2" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:baselineAligned="false"
+        android:orientation="horizontal"
+        android:paddingHorizontal="24dp"
+        android:paddingBottom="48dp">
+
+        <LinearLayout
+            android:id="@+id/app_kit_call_decline_side"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:gravity="center_horizontal"
+            android:orientation="vertical">
+
+            <ImageButton
+                android:id="@+id/app_kit_call_decline"
+                android:layout_width="76dp"
+                android:layout_height="76dp"
+                android:background="@drawable/app_kit_call_decline"
+                android:contentDescription="@string/app_kit_calls_decline"
+                android:src="@drawable/app_kit_call_end" />
+
+            <TextView
+                android:id="@+id/app_kit_call_decline_label"
+                style="@style/AppKitCallLabel"
+                android:text="@string/app_kit_calls_decline" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/app_kit_call_answer_side"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:gravity="center_horizontal"
+            android:orientation="vertical">
+
+            <ImageButton
+                android:id="@+id/app_kit_call_answer"
+                android:layout_width="76dp"
+                android:layout_height="76dp"
+                android:background="@drawable/app_kit_call_answer"
+                android:contentDescription="@string/app_kit_calls_answer"
+                android:src="@drawable/app_kit_call" />
+
+            <TextView
+                android:id="@+id/app_kit_call_answer_label"
+                style="@style/AppKitCallLabel"
+                android:text="@string/app_kit_calls_answer" />
+        </LinearLayout>
+    </LinearLayout>
+</LinearLayout>

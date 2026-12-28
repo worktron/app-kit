@@ -362,6 +362,17 @@ test('a Mac app on the window plugin finds in its page from Edit, by AppMenu or 
   expect(await verdict(FIND, { 'src-tauri/Cargo.toml': 'tauri = "2"\n', 'src-tauri/src/lib.rs': 'AppMenu::new()\n' })).toBe('not asked');
 });
 
+test('an app that rings iPhones and is built for Android rings Android phones too; one with no Android build is not asked', async () => {
+  const CALLS = 'calls that ring on Android phones';
+  const shell = { 'src-tauri/Cargo.toml': 'tauri-plugin-calls = { path = "../node_modules/app-kit/tauri/calls/plugin" }\n' };
+  const android = { ...shell, 'src-tauri/gen/android/app/build.gradle.kts': 'android {}\n' };
+  const apple = "import { ringApple } from 'app-kit/tauri/calls/server';\nawait ringApple(iphones, ring, { topic });\n";
+  expect(await verdict(CALLS, { ...android, 'server/ring-phones.ts': apple })).toBe('lacks');
+  expect(await verdict(CALLS, { ...android, 'server/ring-phones.ts': `${apple}await ringAndroid(androids, ring);\n` })).toBe('has');
+  expect(await verdict(CALLS, { ...shell, 'server/ring-phones.ts': apple })).toBe('not asked');
+  expect(await verdict(CALLS, { 'src-tauri/gen/android/app/build.gradle.kts': 'android {}\n' })).toBe('not asked');
+});
+
 test("a Mac app on the window plugin gives its reason for the Downloads folder in its Mac Info.plist, and an iPhone shell is not asked", async () => {
   const DOWNLOADS = 'its reason for the Downloads folder in the Mac Info.plist';
   const cargo = { 'src-tauri/Cargo.toml': 'tauri-plugin-app-kit-window = { path = "../node_modules/app-kit/tauri/window/plugin" }\n' };

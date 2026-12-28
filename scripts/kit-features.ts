@@ -419,6 +419,20 @@ const START_PAGE: Feature = {
   present: async (app) => has(app.grep(OPENS_THE_SITE, SHELL_RUST).length === 0),
 }
 
+// An app that rings iPhones for its calls and is built for Android too rings Android phones as well, from the version
+// that added them: until its server sends to them, those people's phones stay silent. Its shell takes the plugin on
+// Android in the same step of the README, so the sending stands for both.
+const RING_ANDROID_CALL = 'ringAndroid'
+const ANDROID_CALLS: Feature = {
+  feature: 'calls that ring on Android phones',
+  readme: 'Android phones',
+  names: ['tauri-plugin-calls', 'app-kit/tauri/calls/server', RING_ANDROID_CALL],
+  appliesTo: (app) =>
+    app.grep('tauri-plugin-calls', [':(glob)**/Cargo.toml', ':(exclude,glob)**/node_modules/**']).length > 0 &&
+    app.tracked.some((path) => /(^|\/)gen\/android\//.test(path)),
+  present: async (app) => has(ships(app, `${RING_ANDROID_CALL}\\(`)),
+}
+
 // A Mac or Windows app on the window plugin with window-state leaves out the windows a page's popup opens, or on
 // Windows window-state restoring a size it saved for one freezes the app as the window opens. An app on the plugin
 // without window-state is not asked.
@@ -796,6 +810,7 @@ export const FEATURES: Feature[] = [
   LOAD_AT_A_MOVE,
   PUBLIC_PAGES,
   START_PAGE,
+  ANDROID_CALLS,
   POPUPS_OUT_OF_WINDOW_STATE,
   OPEN_AT_LOGIN,
   DOWNLOADS,

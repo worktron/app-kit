@@ -1,8 +1,21 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { askForMissedCallNotifications, canRing, ringingDevice, ringSimulator, startCalls, type Invoke, type Ring, type RingingDevice } from '../tauri/calls';
+import {
+  askForMissedCallNotifications,
+  canRing,
+  openRingingSetting,
+  ringingDevice,
+  ringingPermissions,
+  ringSimulator,
+  startCalls,
+  type Invoke,
+  type Ring,
+  type RingingDevice,
+} from '../tauri/calls';
+import { ringData } from '../tauri/calls/server';
 import { ADDRESS_EVENT, DEVICE_EVENT } from '../tauri/calls/names';
 
 const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1';
+const ANDROID = 'Mozilla/5.0 (Linux; Android 16; Pixel 7 Build/BP2A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/133.0.0.0 Mobile Safari/537.36';
 const MAC = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15';
 const realAgent = navigator.userAgent;
 const realConsole = { log: console.log, warn: console.warn, error: console.error };
@@ -17,8 +30,8 @@ function setVisibility(state: 'visible' | 'hidden') {
   document.dispatchEvent(new Event('visibilitychange'));
 }
 
-/** The plugin's side: an address it hands over once, a token, and the permission. */
-function phone(opts: { device?: () => Promise<unknown>; granted?: boolean } = {}) {
+/** The plugin's side: an address it hands over once, a token, and what the person allows. */
+function phone(opts: { device?: () => Promise<unknown>; granted?: boolean; allows?: () => Promise<unknown> } = {}) {
   let kept: string | null = null;
   const calls: { command: string; args?: unknown }[] = [];
   const invoke: Invoke = async (command, args) => {
@@ -30,6 +43,8 @@ function phone(opts: { device?: () => Promise<unknown>; granted?: boolean } = {}
     }
     if (command === 'plugin:calls|ringing_device') return opts.device ? opts.device() : { token: 'ab12', environment: 'production' };
     if (command === 'plugin:calls|ask_for_notifications') return { granted: opts.granted ?? true };
+    if (command === 'plugin:calls|ringing_permissions') return opts.allows ? opts.allows() : { notifications: true, fullScreen: true };
+    if (command === 'plugin:calls|open_ringing_setting') return null;
     if (command === 'plugin:calls|ring_simulator') return null;
     throw new Error(`unknown command ${command}`);
   };
@@ -159,6 +174,7 @@ test('a browser and a Mac app ask the plugin nothing', async () => {
     expect(await ringingDevice({ invoke: p.invoke })).toBeNull();
     expect(await canRing({ invoke: p.invoke })).toBe(false);
     expect(await askForMissedCallNotifications({ invoke: p.invoke })).toBe(false);
+    expect(await ringingPermissions({ invoke: p.invoke })).toBeNull();
     await settled();
     expect(p.calls).toEqual([]);
   };
@@ -184,4 +200,68 @@ test('ringing the Simulator hands the plugin the push the server would send', as
   const ring: Ring = { call: '7', name: 'Sam', address: '/call/7', ring: '/api/ring/7', secret: 's', missed: { title: 'Sam', body: 'You missed a call.' } };
   await ringSimulator(ring, { invoke: p.invoke });
   expect(p.calls).toEqual([{ command: 'plugin:calls|ring_simulator', args: { push: { aps: {}, ...ring } } }]);
+});
+
+test('an Android phone gives its token with its platform alone, and an answer opens there too', async () => {
+  setAgent(ANDROID);
+  const p = phone({ device: async () => ({ token: 'fid-1' }) });
+  p.keep('/call/3');
+  const opened: string[] = [];
+  const sent: RingingDevice[] = [];
+  stop = startCalls({ open: (page) => opened.push(page), onDevice: (device) => sent.push(device), invoke: p.invoke });
+  await settled();
+  expect(opened).toEqual(['/call/3']);
+  expect(sent).toEqual([{ platform: 'android', token: 'fid-1' }]);
+});
+
+test('an Android phone rings by itself only with its notifications on, and says which of the two it lacks', async () => {
+  setAgent(ANDROID);
+  const lacking = (allows: unknown) => phone({ device: async () => ({ token: 'fid-1' }), allows: async () => allows }).invoke;
+  expect(await canRing({ invoke: lacking({ notifications: true, fullScreen: false }) })).toBe(true);
+  expect(await canRing({ invoke: lacking({ notifications: false, fullScreen: true }) })).toBe(false);
+  expect(await ringingPermissions({ invoke: lacking({ notifications: false, fullScreen: true }) })).toEqual({ notifications: false, fullScreen: true });
+  // The server keeps the phone all the same, so the app can ask for what is missing.
+  expect(await ringingDevice({ invoke: lacking({ notifications: false, fullScreen: false }) })).toEqual({ platform: 'android', token: 'fid-1' });
+});
+
+test('an Android app without the piece has no permissions to say, and does not ring', async () => {
+  setAgent(ANDROID);
+  const missing = async () => Promise.reject(new Error('plugin calls not found'));
+  const p = phone({ device: missing, allows: missing });
+  expect(await ringingPermissions({ invoke: p.invoke })).toBeNull();
+  expect(await canRing({ invoke: p.invoke })).toBe(false);
+});
+
+test('an Android app without the piece starts with no error, and does not ask again', async () => {
+  setAgent(ANDROID);
+  const errors: unknown[] = [];
+  console.error = (...said: unknown[]) => errors.push(said);
+  // Tauri's words for it: a development build's, a release's, and those of a plugin the capabilities still name.
+  for (const words of ['calls.take_address not allowed. Plugin not found', 'Command plugin:calls|take_address not allowed by ACL', 'plugin calls not found']) {
+    const asked: string[] = [];
+    const end = startCalls({ onDevice: () => {}, invoke: async (command) => (asked.push(command), Promise.reject(words)) });
+    await settled();
+    const atStart = asked.length;
+    setVisibility('visible');
+    await settled();
+    end();
+    expect(asked).toHaveLength(atStart);
+  }
+  expect(errors).toEqual([]);
+});
+
+test('Android’s settings open by name', async () => {
+  setAgent(ANDROID);
+  const p = phone();
+  await openRingingSetting('notifications', { invoke: p.invoke });
+  await openRingingSetting('fullScreen', { invoke: p.invoke });
+  expect(p.calls).toEqual(['notifications', 'fullScreen'].map((setting) => ({ command: 'plugin:calls|open_ringing_setting', args: { setting } })));
+});
+
+test('ringing a debug build on Android hands the plugin the message’s own data', async () => {
+  setAgent(ANDROID);
+  const p = phone();
+  const ring: Ring = { call: '7', name: 'Sam', address: '/call/7', ring: '/api/ring/7', secret: 's', missed: { title: 'Sam', body: 'You missed a call.' } };
+  await ringSimulator(ring, { invoke: p.invoke });
+  expect(p.calls).toEqual([{ command: 'plugin:calls|ring_simulator', args: { push: ringData(ring) } }]);
 });

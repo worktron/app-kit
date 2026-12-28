@@ -1,5 +1,5 @@
 /*
- * The names the calls page half shares with the plugin's Rust and Swift (plugin/) and with the server half.
+ * The names the calls page half shares with the plugin's Rust, Swift and Kotlin (plugin/) and with the server half.
  * test/calls-names.test.ts reads the plugin's sources and holds each to these, so a rename on one side fails a test
  * rather than every call.
  */
@@ -12,6 +12,8 @@ export const COMMANDS = {
   ringingDevice: 'ringing_device',
   takeAddress: 'take_address',
   askForNotifications: 'ask_for_notifications',
+  ringingPermissions: 'ringing_permissions',
+  openRingingSetting: 'open_ringing_setting',
   ringSimulator: 'ring_simulator',
 } as const;
 
@@ -22,10 +24,16 @@ export const COMMANDS = {
  */
 export const ADDRESS_EVENT = 'app-kit-call-address';
 
-/** The window event the plugin dispatches when Apple gives the phone a token, which can come long after the app started. */
+/** What an Android phone must allow for a call to ring: its notifications, and taking the whole screen of a locked phone. */
+export const RINGING_SETTINGS = { notifications: 'notifications', fullScreen: 'fullScreen' } as const;
+
+/**
+ * The window event the plugin dispatches when Apple or Firebase gives the phone a token, which can come long after the
+ * app started.
+ */
 export const DEVICE_EVENT = 'app-kit-ringing-device';
 
-/** The keys of the push that rings, beside an empty `aps`. */
+/** The keys of the push that rings: beside an empty `aps` for an iPhone, the message's data for Android. */
 export const RING_KEYS = {
   call: 'call',
   name: 'name',
@@ -42,7 +50,7 @@ export const ASK_KEYS = { secret: 'secret', phone: 'phone', what: 'what', ringin
 
 /**
  * What the phone tells the server, as the POST's `what`: the person answered, the person declined or hung up before the
- * page opened, or a Focus kept the phone quiet.
+ * page opened, or a Focus kept the phone quiet, which only an iPhone can say.
  */
 export const TOLD = { answered: 'answered', declined: 'declined', silenced: 'silenced' } as const;
 

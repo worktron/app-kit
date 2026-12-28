@@ -1,3 +1,3 @@
 [default]
-description = "Lets the page read what the server needs to ring this phone, take the page of an answered or missed call, ask to allow notifications, and ring the Simulator"
-permissions = ["allow-ringing-device", "allow-take-address", "allow-ask-for-notifications", "allow-ring-simulator"]
+description = "Lets the page read what the server needs to ring this phone, take the page of an answered or missed call, ask to allow notifications, read what Android allows a call and open its settings for it, and ring the Simulator"
+permissions = ["allow-ringing-device", "allow-take-address", "allow-ask-for-notifications", "allow-ringing-permissions", "allow-open-ringing-setting", "allow-ring-simulator"]

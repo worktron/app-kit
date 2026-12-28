@@ -1,6 +1,6 @@
 # app-kit's calls, for a Tauri app's phone shell: a push from the app's server rings the phone with the system's own call
 # screen, and an answer opens the call's page. An app's shell builds it from the kit bun installed, by a Cargo path into
-# node_modules. Only the iPhone's half is built; anywhere else each command answers that it is not there.
+# node_modules. The iPhone and Android ring; anywhere else each command answers that it is not there.
 [package]
 name = "tauri-plugin-calls"
 version = "0.1.0"
