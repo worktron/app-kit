@@ -3,7 +3,7 @@
 // ids here; test/equal-owners-readme.test.ts has them signed in through Clerk's middleware.
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import type { PGlite, Transaction } from '@electric-sql/pglite';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, getTableColumns, inArray, sql } from 'drizzle-orm';
 import { join } from 'path';
 import { equalOwners, sharedAccounts, sharedDeletions, sharedInvitations, sharedOwners, type Deleting, type EqualOwners, type EqualOwnersOptions } from '../server/equal-owners';
 import { closeTestDbs, openTestDb, type Db } from '../server/postgres';
@@ -401,6 +401,27 @@ describe('leaving', () => {
     expect(await shared.owns(account, 'ana')).toBe(true);
   });
 });
+
+test('an account with more deleted than one statement holds is left with all of it, joined and erased', async () => {
+  // Postgres takes at most 65,535 values in a statement: 17,000 deletions of four each are more.
+  const many = 17_000;
+  const account = await accountOf(['bo'], 'for yourself');
+  await db.execute(sql`insert into items (account_id, id, words, changed_by) select ${account}, 'item ' || n, 'w', 'ana' from generate_series(1, ${many}) n`);
+  await db.execute(sql`insert into shared_deletions (account_id, item_id, person_id, ends_at) select ${account}, 'item ' || n, person, now() + interval '30 days' from generate_series(1, ${many}) n, unnest(array['ana', 'bo']) person`);
+  const cam = (await shared.invite(account, 'ana', 'cam@example.com'))!;
+  await shared.agree(cam.id, 'bo');
+  await shared.accept(cam.id, 'cam');
+  expect(await shared.deleted(account, 'cam')).toHaveLength(many);
+  const inOne = ownersWith({
+    copy: (tx, { from, to }) => tx.insert(items).select(tx.select({ ...getTableColumns(items), accountId: sql<string>`${to}::uuid`.as('account_id') }).from(items).where(eq(items.accountId, from))).then(() => {}),
+  });
+  const left = await inOne.leave(account, 'cam');
+  if (left === null || left === 'alone') throw new Error('did not leave');
+  expect(await shared.deleted(left.copy, 'cam')).toHaveLength(many);
+  await timePasses('ana', 'bo', 'cam');
+  expect(await shared.eraseEnded()).toBe(2 * many);
+  expect(await db.$count(items)).toBe(0);
+}, 15_000);
 
 describe('three owners', () => {
   test('two yeses do not close the account, nothing removes the third, and when one leaves the other two carry on together', async () => {

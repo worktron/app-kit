@@ -3765,7 +3765,7 @@ export const items = pgTable(
 
 ```ts
 // The equal owners, with the three things only the app can do: copy, erase, and what closing needs first.
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, getTableColumns, inArray, sql } from 'drizzle-orm';
 import { equalOwners } from 'app-kit/server/equal-owners';
 import { db } from './db';
 import { items, lists } from './schema';
@@ -3775,11 +3775,11 @@ export const shared = equalOwners({
   db,
   // With Clerk, clerkVerifiedEmails from app-kit/authentication/clerk/server.
   verifiedEmailsOf,
+  // Every row of each table, with the new account's id in place of the old one's.
   copy: async (tx, { from, to }) => {
-    const everyList = await tx.select().from(lists).where(eq(lists.accountId, from));
-    if (everyList.length > 0) await tx.insert(lists).values(everyList.map((list) => ({ ...list, accountId: to })));
-    const everyItem = await tx.select().from(items).where(eq(items.accountId, from));
-    if (everyItem.length > 0) await tx.insert(items).values(everyItem.map((item) => ({ ...item, accountId: to })));
+    const accountId = sql<string>`${to}::uuid`.as('account_id');
+    await tx.insert(lists).select(tx.select({ ...getTableColumns(lists), accountId }).from(lists).where(eq(lists.accountId, from)));
+    await tx.insert(items).select(tx.select({ ...getTableColumns(items), accountId }).from(items).where(eq(items.accountId, from)));
   },
   eraseItems: (tx, accountId, itemIds) => tx.delete(items).where(and(eq(items.accountId, accountId), inArray(items.id, itemIds))),
   // An app with a paid plan ends it here. A throw keeps the account open.
@@ -3790,7 +3790,7 @@ export const shared = equalOwners({
 ```ts
 // The app's routes: who is asking always comes from the session, and every write holds the account first.
 import { Hono } from 'hono';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { db } from './db';
 import { items, lists } from './schema';
 import { shared } from './shared';
@@ -3817,8 +3817,10 @@ api.get('/api/lists/:id', async (c) => {
   const deleted = await shared.deleted(id, personOf(c));
   if (!deleted) return c.json(none, 404);
   const hidden = new Set(deleted.map((item) => item.itemId));
+  const [list] = await db.select().from(lists).where(eq(lists.accountId, id));
   const all = await db.select().from(items).where(eq(items.accountId, id)).orderBy(items.id);
   return c.json({
+    name: list?.name,
     owners: await shared.owners(id, personOf(c)),
     invitations: await shared.invitations(id, personOf(c)),
     closing: await shared.closing(id, personOf(c)),
@@ -3840,8 +3842,14 @@ api.put('/api/lists/:id/items/:item', async (c) => {
 
 // Never a delete of the app's own row: the kit's clock asks for that once its time is up.
 api.delete('/api/lists/:id/items/:item', async (c) => {
-  const removed = await db.transaction((tx) => shared.remove(tx, c.req.param('id'), personOf(c), c.req.param('item')));
-  return removed ? c.body(null, 204) : c.json(none, 404);
+  const [accountId, id] = [c.req.param('id'), c.req.param('item')];
+  const removed = await db.transaction(async (tx) => {
+    if (!(await shared.hold(tx, accountId, personOf(c)))) return false;
+    // Only what is there: a deletion of nothing would hide an item made later under the same id.
+    const [item] = await tx.select({ id: items.id }).from(items).where(and(eq(items.accountId, accountId), eq(items.id, id)));
+    return item ? shared.remove(tx, accountId, personOf(c), id) : false;
+  });
+  return removed ? c.body(null, 204) : c.json({ error: 'There is no such item on a list of yours.' }, 404);
 });
 
 api.post('/api/lists/:id/items/:item/put-back', async (c) => {
@@ -3851,8 +3859,11 @@ api.post('/api/lists/:id/items/:item/put-back', async (c) => {
 
 api.post('/api/lists/:id/invitations', async (c) => {
   const { email } = await c.req.json<{ email: string }>();
-  if (!email.includes('@')) return c.json({ error: 'Type an email address.' }, 400);
-  const invitation = await shared.invite(c.req.param('id'), personOf(c), email);
+  const invitation = await shared.invite(c.req.param('id'), personOf(c), email).catch((error: unknown) => {
+    if (error instanceof RangeError) return 'not an address' as const;
+    throw error;
+  });
+  if (invitation === 'not an address') return c.json({ error: 'Type one email address.' }, 400);
   return invitation ? c.json(invitation) : c.json(none, 404);
 });
 
@@ -3883,9 +3894,9 @@ The server's `listen` stops the clock with the database: `onStop: async () => { 
 What the app has to do, since the kit cannot do it for it:
 
 - **Hold before every write.** `hold(tx, accountId, personId)` comes first in the write's transaction. It answers whether the person owns the account and holds the account until the transaction ends, so a write is either in the copy a leaving owner takes or refused to them. `remove` and `putBack` hold it themselves. A transaction holds one account, never two, or two of them could wait on each other. Reads ask `owns`.
-- **Delete only through `remove`.** A row the app deletes itself is gone for every owner at once, with nothing to put back. An app that kept its own deleted mark on an item drops it for the kit's: a mark on the shared row would delete the item for everyone in an account that is `for yourself`. `deleted` gives everything to hide from a person; past its `endsAt` an item stays hidden, and is no longer offered back, until it is erased.
+- **Delete only through `remove`,** after checking the item is there, as the route above does. A row the app deletes itself is gone for every owner at once, with nothing to put back. An app that kept its own deleted mark on an item drops it for the kit's: a mark on the shared row would delete the item for everyone in an account that is `for yourself`. `deleted` gives everything to hide from a person; past its `endsAt` an item stays hidden, and is no longer offered back, until it is erased.
 - **Say what joining means, beside Accept.** `invitedTo` gives `deleting`. `for everyone`: "You will own this together. What one of you deletes is deleted for everyone, and can be put back for 30 days. Nobody can remove you, closing it takes all of you, and you can leave with a copy of everything." `for yourself`: "You will own this together. What you delete stays for the others. Nobody can remove you, closing it takes all of you, and you can leave with a copy of everything."
-- **Test that the copy holds everything.** Every table that hangs off the account is copied, and a table added later joins it. Anything tied to the account's id, such as content sealed for it, is opened and sealed again. When the items cannot keep their ids, `copy` gives back a `Map` from each item's old id to its new one, or what was deleted would be live again in the copy.
+- **Test that the copy holds everything.** Every table that hangs off the account is copied, and a table added later joins it. `insert ... select` takes every column, one added later included, and no account is too large for it, where rows read and written back in one statement fail past 65,535 values. Anything tied to the account's id, such as content sealed for it, is opened and sealed again. When the items cannot keep their ids, `copy` gives back a `Map` from each item's old id to its new one, or what was deleted would be live again in the copy.
 - **Files outside the database.** `copy` gives each file a copy of its own, or one side's erasing would take the other's. `eraseItems` and `beforeClose` run before the change is saved, so a file is deleted only after: note it in a table in the same transaction, and delete it from there.
 - **Settings and billing belong to the account; notices go to each owner.** Either of two owners can change the card or end the plan. When the owner whose card pays leaves, ask for a new card or end the plan. A notice goes to everyone `owners` gives, at their own address and by their own choices.
 - **Show who did what** from the app's own rows (`changedBy` above) and `deletedBy`. In an account that is `for yourself`, the kit tells nobody what another owner deleted. Anything else owners see of each other, such as when a device was last used, is the app's to show or not.

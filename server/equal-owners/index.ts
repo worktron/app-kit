@@ -23,6 +23,12 @@ export const KEEP_DAYS = 30;
 /** How often the clock looks for deleted items whose time is up. */
 export const ERASE_CLOCK_MS = 60 * 60_000;
 
+/**
+ * The most rows written, or items handed to `eraseItems`, in one go: Postgres takes at most 65,535 values in one statement,
+ * which an account with years in it would pass.
+ */
+const BATCH = 1000;
+
 /** A Drizzle database on Postgres, as app-kit/server/postgres opens it, with the app's own schema, which the kit never reads. */
 type AnyDb = PgDatabase<PgQueryResultHKT, any>;
 
@@ -39,11 +45,12 @@ export type EqualOwnersOptions<TDb extends AnyDb> = {
   verifiedEmailsOf: (personId: string) => Promise<string[]>;
   /**
    * Copies everything in the account `from` into the new account `to`, for the owner who is leaving, deleted items
-   * included, since they can still be put back. An app whose items cannot keep their ids in the copy gives back each
+   * included, since they can still be put back. It is best done as one `insert ... select` a table, which no account is too
+   * large for. An app whose items cannot keep their ids in the copy gives back each
    * item's new id by its old one, so what was deleted stays deleted. If it throws, nobody has left.
    */
   copy: (tx: TransactionOf<TDb>, leaving: { from: string; to: string; personId: string }) => Promise<ReadonlyMap<string, string> | void>;
-  /** Erases these items of the account for good: their time is up. */
+  /** Erases these items of the account for good, at most a thousand at a time: their time is up. */
   eraseItems: (tx: TransactionOf<TDb>, accountId: string, itemIds: string[]) => Promise<unknown>;
   /**
    * What has to be done before an account every owner agreed to close is erased, such as ending its paid plan. If it
@@ -118,7 +125,10 @@ export type EqualOwners<TDb extends AnyDb> = {
   accept: (invitationId: string, personId: string) => Promise<string | null>;
   decline: (invitationId: string, personId: string) => Promise<boolean>;
 
-  /** Marks an item deleted, in the app's own transaction. Deleting it again does not start its days over. */
+  /**
+   * Marks an item deleted, in the app's own transaction, which first checks that the item is there: the mark would hide one
+   * made later under the same id. Deleting it again does not start its days over.
+   */
   remove: (tx: TransactionOf<TDb>, accountId: string, personId: string, itemId: string) => Promise<boolean>;
   /** Puts a deleted item back, until it is erased. False when it is not deleted for this person. */
   putBack: (tx: TransactionOf<TDb>, accountId: string, personId: string, itemId: string) => Promise<boolean>;
@@ -193,6 +203,10 @@ export function equalOwners<TDb extends AnyDb>({
   const lockAs = async (tx: Tx, accountId: string, personId: string): Promise<Account | null> => {
     const account = await lock(tx, accountId);
     return account?.owners.includes(personId) ? account : null;
+  };
+
+  const insertDeletions = async (tx: Tx, rows: (typeof sharedDeletions.$inferInsert)[]) => {
+    for (let at = 0; at < rows.length; at += BATCH) await tx.insert(sharedDeletions).values(rows.slice(at, at + BATCH));
   };
 
   const start: EqualOwners<TDb>['start'] = async (tx, personId, { deleting = 'for everyone' } = {}) => {
@@ -326,7 +340,7 @@ export function equalOwners<TDb extends AnyDb>({
           .where(eq(sharedDeletions.accountId, account.id))
           .groupBy(sharedDeletions.itemId)
           .having(sql`count(*) = ${account.owners.length}`);
-        if (gone.length > 0) await tx.insert(sharedDeletions).values(gone.map((item) => ({ ...item, accountId: account.id, personId })));
+        await insertDeletions(tx, gone.map((item) => ({ ...item, accountId: account.id, personId })));
       }
       await tx.insert(sharedOwners).values({ accountId: account.id, personId });
       await tx.update(sharedAccounts).set({ closing: [] }).where(eq(sharedAccounts.id, account.id));
@@ -413,9 +427,7 @@ export function equalOwners<TDb extends AnyDb>({
       const to = await start(tx, personId, { deleting: account.deleting });
       const renamed = await copy(tx, { from: accountId, to, personId });
       const carried = await tx.select().from(sharedDeletions).where(countingFor(account, personId));
-      if (carried.length > 0) {
-        await tx.insert(sharedDeletions).values(carried.map((row) => ({ ...row, accountId: to, itemId: renamed?.get(row.itemId) ?? row.itemId })));
-      }
+      await insertDeletions(tx, carried.map((row) => ({ ...row, accountId: to, itemId: renamed?.get(row.itemId) ?? row.itemId })));
       // For everyone, what the leaver deleted stays deleted for the others.
       if (account.deleting === 'for yourself') await tx.delete(sharedDeletions).where(countingFor(account, personId));
       await tx.delete(sharedOwners).where(and(eq(sharedOwners.accountId, accountId), eq(sharedOwners.personId, personId)));
@@ -430,18 +442,24 @@ export function equalOwners<TDb extends AnyDb>({
   const eraseEnded = async (): Promise<number> => {
     const due = await db.selectDistinct({ accountId: sharedDeletions.accountId }).from(sharedDeletions).where(timeIsUp);
     let erased = 0;
+    /** Erases a batch of the account's items, and gives how many there were. */
+    const eraseBatch = (accountId: string) =>
+      transaction(async (tx) => {
+        if (!(await lock(tx, accountId))) return 0;
+        // Read again under the lock: an item may have been put back since.
+        const items = await tx.selectDistinct({ itemId: sharedDeletions.itemId }).from(sharedDeletions).where(and(eq(sharedDeletions.accountId, accountId), timeIsUp)).limit(BATCH);
+        const itemIds = items.map(({ itemId }) => itemId);
+        if (itemIds.length === 0) return 0;
+        await eraseItems(tx, accountId, itemIds);
+        await tx.delete(sharedDeletions).where(and(eq(sharedDeletions.accountId, accountId), inArray(sharedDeletions.itemId, itemIds)));
+        return itemIds.length;
+      });
     for (const { accountId } of due) {
       try {
-        erased += await transaction(async (tx) => {
-          if (!(await lock(tx, accountId))) return 0;
-          // Read again under the lock: an item may have been put back since.
-          const items = await tx.selectDistinct({ itemId: sharedDeletions.itemId }).from(sharedDeletions).where(and(eq(sharedDeletions.accountId, accountId), timeIsUp));
-          const itemIds = items.map(({ itemId }) => itemId);
-          if (itemIds.length === 0) return 0;
-          await eraseItems(tx, accountId, itemIds);
-          await tx.delete(sharedDeletions).where(and(eq(sharedDeletions.accountId, accountId), inArray(sharedDeletions.itemId, itemIds)));
-          return itemIds.length;
-        });
+        for (let batch = BATCH; batch === BATCH; ) {
+          batch = await eraseBatch(accountId);
+          erased += batch;
+        }
       } catch (error) {
         // Left in place, so the next run tries again; the other accounts still have theirs erased.
         print(`equal owners: erasing deleted items of account ${accountId} failed: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`);

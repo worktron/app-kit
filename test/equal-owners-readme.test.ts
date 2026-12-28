@@ -105,7 +105,7 @@ test("the README's schema is the fixture's, so its migration is the one these te
 
 test('two people, each signed in as themselves, own one list as equals', async () => {
   const { id: list } = (await ana('POST', '/api/lists', { name: 'Groceries' })).body;
-  expect((await ana('PUT', `/api/lists/${list}/items/1`, { words: 'Bread', done: false })).status).toBe(204);
+  expect((await ana('PUT', `/api/lists/${list}/items/1`, { words: 'Bread', done: true })).status).toBe(204);
   expect((await bo('GET', `/api/lists/${list}`)).status).toBe(404);
   expect((await bo('PUT', `/api/lists/${list}/items/1`, { words: 'Mine', done: false })).status).toBe(404);
 
@@ -136,7 +136,29 @@ test('two people, each signed in as themselves, own one list as equals', async (
   expect((await ana('GET', `/api/lists/${list}`)).body).toMatchObject({ owners: ['user_ana'], closing: [] });
   expect((await ana('POST', `/api/lists/${list}/leave`)).status).toBe(409);
   expect((await ana('POST', `/api/lists/${list}/close`)).body).toEqual({ state: 'closed' });
-  expect(await words(bo, left.body.copy)).toEqual(['Bread', 'Milk']);
+  // All of it, in both tables, as it was.
+  expect((await bo('GET', `/api/lists/${left.body.copy}`)).body).toEqual({
+    name: 'Groceries',
+    owners: ['user_bo'],
+    invitations: [],
+    closing: [],
+    items: [
+      { accountId: left.body.copy, id: '1', words: 'Bread', done: true, changedBy: 'user_ana' },
+      { accountId: left.body.copy, id: '2', words: 'Milk', done: false, changedBy: 'user_bo' },
+    ],
+    deleted: [],
+  });
+});
+
+test('what is typed wrong or is not there is said so, and changes nothing', async () => {
+  const { id: list } = (await ana('POST', '/api/lists', { name: 'Typing' })).body;
+  for (const email of ['bo', 'bo@', 'bo @example.com', 'bo@example.com, cam@example.com']) {
+    expect(await ana('POST', `/api/lists/${list}/invitations`, { email })).toEqual({ status: 400, body: { error: 'Type one email address.' } });
+  }
+  // A deletion of nothing hides no item made later under its id.
+  expect((await ana('DELETE', `/api/lists/${list}/items/9`)).status).toBe(404);
+  await ana('PUT', `/api/lists/${list}/items/9`, { words: 'Tea', done: false });
+  expect(await words(ana, list)).toEqual(['Tea']);
 });
 
 test('three people own one list: all of them agree to a new one and to closing, and one leaving leaves the other two together', async () => {
