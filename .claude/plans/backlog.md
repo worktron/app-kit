@@ -1792,3 +1792,9 @@ How often: seen once, on December 28, 2026, on main at a0e0643 (v0.112.0), when 
 Reproduce: `bun install` on a clean checkout of main, then `git diff bun.lock`.
 Done when: that leaves the checkout clean, and a unit test fails, naming the package, when package.json's peers and bun.lock's differ.
 Touches: bun.lock, a test in test/.
+
+## android-bars-follow-page · An Android app's strips behind the clock and the navigation bar follow the page's color
+Written by: yuzu/core
+
+Goal: in an app on the kit's window plugin, a full-screen page such as a video call keeps the start page's color behind Android's status and navigation bars. `colour_bars` in `tauri/window/plugin/src/android.rs` paints them once, with the start page's background, so Yuzu's call screen, black from edge to edge on an iPhone, has a pale blue band above and below it on Android (seen on the Android 36 emulator with v0.111.0, 2026-12-28), and a phone that turns dark with the app open keeps light bands. Let the strips take the page's own color as it changes, such as from its `theme-color` meta tag, which an app already sets for the browser, with the bars' icons light or dark to match. The first app that wants it is Yuzu.
+Done when: `bun scripts/android-e2e.ts` shows the strips and the bars' icons change with a page that changes its `theme-color`, and change back when it does, and the README's Android section says how an app uses it.
