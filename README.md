@@ -2123,7 +2123,7 @@ The route a ringing phone asks, `POST <site><ring>`, is the app's own. It carrie
 | The phone sends | When | The server answers |
 |---|---|---|
 | `{ secret, phone }` | once a second while it rings | `{ ringing: true }`, or `{ ringing: false, missed }` once the call is over |
-| the same with `what: 'answered'` | at the tap on Answer | `{ ringing: true }` to go on, or `{ ringing: false, missed }` when the caller hung up first or another phone took it, which ends the call here with no page opened |
+| the same with `what: 'answered'` | at the tap on Answer | `{ ringing: true }` to go on, or `{ ringing: false, missed }` when the caller hung up first or another phone took it, which, heard within 3 seconds of the tap, ends the call here with no page opened |
 | the same with `what: 'declined'` | at Decline, at a hang-up before the page opened, or when an answered phone was never unlocked | anything |
 | the same with `what: 'silenced'` | when a Focus refused the call | anything |
 
