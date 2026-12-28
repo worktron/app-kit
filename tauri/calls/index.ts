@@ -28,9 +28,10 @@ export interface CallsOptions extends Bridge {
   open?: (page: string) => void;
   /**
    * Send the phone's device to the server, which rings it: called at start, and again whenever Apple gives the phone
-   * another token or its first one late, as after a launch with no network. Never called where the app does not ring.
+   * another token or its first one late, as after a launch with no network. Return the request's promise: when it
+   * rejects, the device is given again the next time the app comes to the front. Never called where the app does not ring.
    */
-  onDevice?: (device: RingingDevice) => void;
+  onDevice?: (device: RingingDevice) => unknown;
 }
 
 const tauriInvoke: Invoke = async (command, args) => (await import('@tauri-apps/api/core')).invoke(command, args);
@@ -71,7 +72,12 @@ export function startCalls(options: CallsOptions = {}): () => void {
     const device = await ringingDevice({ invoke });
     if (stopped || !device || device.token === sent) return;
     sent = device.token;
-    options.onDevice(device);
+    try {
+      await options.onDevice(device);
+    } catch (err) {
+      console.error(`${LOG_PREFIX} the server did not take this phone; trying again when the app comes to the front`, err);
+      if (sent === device.token) sent = '';
+    }
   };
   const onVisible = () => {
     if (document.visibilityState !== 'visible') return;

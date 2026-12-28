@@ -2099,7 +2099,7 @@ startCalls({
 });
 ```
 
-`onDevice` is called at each launch, and again when Apple changes the token or gives it late, as after a launch with no network. `ringingDevice()` answers the same device once, for a page that asks at a time of its own: null in a browser, on a Mac, in an app built without the plugin, and when Apple has given no token, which takes up to 10 seconds to say. `canRing()` is true where it is not null: there the phone rings by itself, so the page draws no incoming call of its own. `askForMissedCallNotifications()` asks to allow notifications, for the one a missed call leaves; call it when the page is ready to ask, since iOS asks once and shares the answer with iPhone notifications. The phone rings without it. The page asks for the camera and microphone itself.
+`onDevice` is called at each launch, and again when Apple changes the token or gives it late, as after a launch with no network. It returns the request's promise, which must reject when the server did not save the phone, a 500 included: the phone is then sent again the next time the app comes to the front. `ringingDevice()` answers the same device once, for a page that asks at a time of its own: null in a browser, on a Mac, in an app built without the plugin, and when Apple has given no token, which takes up to 10 seconds to say. `canRing()` is true where it is not null: there the phone rings by itself, so the page draws no incoming call of its own. `askForMissedCallNotifications()` asks to allow notifications, for the one a missed call leaves; call it when the page is ready to ask, since iOS asks once and shares the answer with iPhone notifications. The phone rings without it. The page asks for the camera and microphone itself.
 
 The server rings:
 

@@ -130,6 +130,20 @@ test('the server hears of the phone at the start, of a token Apple gives late, a
   expect(sent).toHaveLength(2);
 });
 
+test('a phone the server did not take is sent again when the app comes to the front', async () => {
+  const p = phone();
+  const answers = [() => Promise.reject(new Error('the server is restarting')), () => { throw new Error('no network'); }, () => Promise.resolve()];
+  let tries = 0;
+  stop = startCalls({ onDevice: () => answers[tries++]!(), invoke: p.invoke });
+  await settled();
+  expect(tries).toBe(1);
+  for (const want of [2, 3, 3]) {
+    setVisibility('visible');
+    await settled();
+    expect(tries).toBe(want);
+  }
+});
+
 test('an app without the piece, or one Apple gives no token, does not ring', async () => {
   for (const device of [async () => Promise.reject(new Error('plugin calls not found')), async () => null]) {
     const p = phone({ device });
