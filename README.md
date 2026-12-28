@@ -2050,7 +2050,7 @@ What happens in a call:
 
 1. The server sends each of the person's phones Apple's call push. iOS starts the app if it is closed, and the plugin reports the call to CallKit at once, which rings.
 2. While it rings, the phone asks the server once a second whether the call still rings. The caller giving up, or an answer elsewhere, ends the ring within about a second. A server that does not answer ends nothing; the phone stops by itself after 45 seconds.
-3. On Answer the phone tells the server, and waits for the unlock and for the app to be in front. Then it ends the system's call and waits for iOS to switch that call's sound off, and only then gives the page the call's address, so the page can take the microphone and speaker at once. An answer that is not unlocked within 30 seconds is hung up, and the server told it was declined.
+3. On Answer the phone tells the server, and waits for the unlock and for the app to be in front. Then it ends the system's call and waits for iOS to switch that call's sound off and for the server to take the answer, and only then gives the page the call's address, so the page can take the microphone and speaker at once. A server that has not answered 3 seconds after the tap is not waited for, so the call's page also checks that the call is still there. An answer that is not unlocked within 30 seconds is hung up, and the server told it was declined.
 4. A ring nobody answered leaves a notification on the phone, with no sound, and a tap on it opens the app at `/`. A declined call leaves none. No call goes in the phone's Recents.
 
 A Focus or Do Not Disturb makes iOS refuse the call and show nothing at all: the phone tells the server `silenced` and leaves the missed call's notification.
@@ -2107,7 +2107,7 @@ import { ringApple } from 'app-kit/tauri/calls/server';
 
 const result = await ringApple(devices, {
   call: id,
-  name: 'Sam',                    // the caller, as the phone shows it
+  name: 'Sam',                    // the caller; empty, the phone shows the app's name
   address: `/call/${id}`,         // the page an answer opens
   ring: `/api/ring/${id}`,        // the route the phone asks, below
   secret,                         // made for this one ring
@@ -2127,7 +2127,7 @@ The route a ringing phone asks, `POST <site><ring>`, is the app's own. It carrie
 | the same with `what: 'declined'` | at Decline, at a hang-up before the page opened, or when an answered phone was never unlocked | anything |
 | the same with `what: 'silenced'` | when a Focus refused the call | anything |
 
-`missed` says whether to leave the notification: true when nobody dealt with the call, false when the person answered or declined it elsewhere. A `ringing: false` without it, and a 404, count as missed. `phone` is an id the phone makes for this one ring, so two phones of one person can be told apart. A word the server did not hear is sent again after 1, 2, 4 and 8 seconds, with the same `phone`, so the same phone saying `answered` twice is one answer. The phone follows no redirect.
+`missed` says whether to leave the notification: true when nobody dealt with the call, false when the person answered or declined it elsewhere. A `ringing: false` without it, and a 404, count as missed. `phone` is an id the phone makes for this one ring, so two phones of one person can be told apart. A word the server did not hear is sent again after 1, 2, 4 and 8 seconds, with the same `phone`, so the same phone saying `answered` twice is one answer. `declined` is a phone's last word: the phone never sends `answered` after it, and one already on its way that arrives later changes nothing. The phone follows no redirect.
 
 Every step logs a line starting `[calls]` in the phone's log, in the page's console and on the server, and none holds the secret.
 

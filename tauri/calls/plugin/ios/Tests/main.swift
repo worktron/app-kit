@@ -46,7 +46,7 @@ let answered = ringing + [.answered(a)]
 check("a push is its ring", ring, Ring(
   call: "c1", name: "Sam", address: "/call/c1", asks: URL(string: "https://app.example.com/api/ring/c1")!, secret: "s1",
   missed: MissedWords(title: "Sam", body: "You missed a call at 6:20 PM.")))
-for key in ["call", "name", "address", "ring", "secret"] {
+for key in ["call", "address", "ring", "secret"] {
   check("a push with no \(key) cannot ring", readRing(push([key: Any?.none]), site: site), nil)
   check("a push with an empty \(key) cannot ring", readRing(push([key: ""]), site: site), nil)
 }
@@ -54,6 +54,8 @@ for elsewhere in ["https://other.example.com/x", "//other.example.com/x", "call/
   check("a push whose page is \(elsewhere) cannot ring", readRing(push(["address": elsewhere]), site: site), nil)
   check("a push that asks at \(elsewhere) cannot ring", readRing(push(["ring": elsewhere]), site: site), nil)
 }
+check("a push that names no caller still rings", readRing(push(["name": Any?.none]), site: site)?.name, "")
+check("nor one with an empty name", readRing(push(["name": ""]), site: site)?.name, "")
 check("a push rings without a missed call's words", readRing(push(["missed": Any?.none]), site: site)?.missed, nil)
 check("an app with no site cannot ring", readRing(push(), site: nil), nil)
 check("the site is https", readSite("https://app.example.com/start", debug: false)?.host, "app.example.com")
@@ -94,32 +96,40 @@ check("CallKit's error 1 is neither", readRefusal(domain: "com.apple.CallKit.err
 check("another error 3 is not a Focus", readRefusal(domain: "NSCocoaErrorDomain", code: 3), .other)
 
 // After an answer: the sound on, the app in front, the system call ended, its sound off, and only then the page.
-let accepted: [RingAct] = [.stopAsking, .tell(a, ring, .answered), .startTimer(a, .soundOn), .startTimer(a, .open)]
+let answering: [RingAct] = [.stopAsking, .tell(a, ring, .answered), .startTimer(a, .soundOn), .startTimer(a, .open), .startTimer(a, .accept)]
+let taken = answered + [.heardOfAnswer(a, .yes)]
 let ending: [RingAct] = [.end(a, .remoteEnded), .startTimer(a, .soundOff)]
-check("an answer stops the asking and tells the server", after(answered), accepted)
-check("an answer with the app in front waits for the sound", after(answered, inFront: true), accepted)
+check("an answer stops the asking and tells the server", after(answered), answering)
+check("an answer with the app in front waits for the sound", after(answered, inFront: true), answering)
 check("the sound alone waits for the app", after(answered + [.soundOn]), [])
 check("the app alone waits for the sound", after(answered + [.inFront]), [])
 check("both end the system call", after(answered + [.soundOn, .inFront]), ending)
 check("in either order", after(answered + [.soundOn], inFront: true), ending)
 check("the system call ends once", after(answered + [.soundOn, .inFront, .inFront]), [])
-check("the page gets the call once the sound is off", after(answered + [.soundOn, .inFront, .soundOff]), [.open("/call/c1")])
-check("and never before", all(answered + [.soundOn, .inFront]).contains(.open("/call/c1")), false)
+check("the page gets the call once the sound is off", after(taken + [.soundOn, .inFront, .soundOff]), [.open("/call/c1")])
+check("and never before", all(taken + [.soundOn, .inFront]).contains(.open("/call/c1")), false)
 check("a sound that went off before the end is not the hand-over", after(answered + [.soundOn, .soundOff]), [])
-check("the page gets the call once", after(answered + [.soundOn, .inFront, .soundOff, .timeUp(a, .soundOff)]), [])
+check("the page gets the call once", after(taken + [.soundOn, .inFront, .soundOff, .timeUp(a, .soundOff)]), [])
 check("a sound that never comes on is not waited for past its limit", after(answered + [.timeUp(a, .soundOn)], inFront: true), ending)
-check("nor one that never goes off", after(answered + [.soundOn, .inFront, .timeUp(a, .soundOff)]), [.open("/call/c1")])
+check("nor one that never goes off", after(taken + [.soundOn, .inFront, .timeUp(a, .soundOff)]), [.open("/call/c1")])
 check("a phone never unlocked ends the call and tells the caller", after(answered + [.soundOn, .timeUp(a, .open)]), [.end(a, .failed), .tell(a, ring, .declined)])
 check("the unlock's limit does not touch a call the page is getting", after(answered + [.soundOn, .inFront, .timeUp(a, .open)]), [])
 check("the ring's limit does not touch an answered call", after(answered + [.timeUp(a, .ring)]), [])
 check("hanging up on the call screen after an answer tells the caller", after(answered + [.hungUp(a)]), [.stopAsking, .tell(a, ring, .declined)])
-check("an answered call is not missed when iOS drops it", after(answered + [.reset]), [.stopAsking])
+check("an answered call iOS drops is not missed, and the caller is told", after(answered + [.reset]), [.stopAsking, .tell(a, ring, .declined)])
+check("iOS dropping every call after the system call's end still gives the page its call", after(taken + [.soundOn, .inFront, .reset]), [.open("/call/c1")])
 check("a second answer does nothing", after(answered + [.answered(a)]), [])
 check("a sound switched on for no call is let go of", after(ringing + [.hungUp(a), .soundOn]), [.letGoOfSound])
 check("and one switched on after the system call's end", after(answered + [.timeUp(a, .soundOn), .soundOn], inFront: true), [.letGoOfSound])
 
 // The server's answer to that answer.
-check("the server taking the answer changes nothing", after(answered + [.heardOfAnswer(a, .yes)]), [])
+check("the server taking the answer opens nothing by itself", after(taken), [])
+check("the page waits for the server to take the answer", after(answered + [.soundOn, .inFront, .soundOff]), [])
+check("and gets the call when it does", after(answered + [.soundOn, .inFront, .soundOff, .heardOfAnswer(a, .yes)]), [.open("/call/c1")])
+check("but not when another phone answered first", after(answered + [.soundOn, .inFront, .soundOff, .heardOfAnswer(a, .no(missed: false))]), [])
+check("a server that says nothing is not waited for past its limit", after(answered + [.soundOn, .inFront, .soundOff, .timeUp(a, .accept)]), [.open("/call/c1")])
+check("that limit alone opens nothing", after(answered + [.timeUp(a, .accept)]), [])
+check("nor does the server's word before the sound is off", after(answered + [.soundOn, .inFront, .heardOfAnswer(a, .yes)]), [])
 check("a caller who had hung up ends the call with no page", after(answered + [.heardOfAnswer(a, .no(missed: false))]), [.end(a, .remoteEnded)])
 check("and nothing opens afterwards", after(answered + [.heardOfAnswer(a, .no(missed: false)), .soundOn, .inFront, .soundOff]), [])
 check("it does not end the system call twice", after(answered + [.soundOn, .inFront, .heardOfAnswer(a, .no(missed: false))]), [])
@@ -152,6 +162,20 @@ check("a word it refused is not repeated", tellAgain(after: 1, status: 404), nil
 check("a word it did not hear is told again", tellAgain(after: 1, status: nil), 1)
 check("and again, later each time", tellAgain(after: 4, status: 503), 8)
 check("and then no more", tellAgain(after: 5, status: nil), nil)
+
+check("a server's own failure is not a word heard", [nil, 500, 503].map { heard($0) }, [false, false, false])
+check("any other answer is", [200, 404, 401].map { heard($0) }, [true, true, true])
+var said = LastWords()
+said.say(.answered, about: a)
+check("a word stands until another", said.stands(.answered, about: a), true)
+said.say(.declined, about: a)
+check("answered is not told again after declined", said.stands(.answered, about: a), false)
+said.settle(.answered, about: a)
+check("and its end leaves declined standing", said.stands(.declined, about: a), true)
+said.settle(.declined, about: a)
+check("nor once declined was heard", said.stands(.answered, about: a), false)
+said.say(.silenced, about: b)
+check("one call's word is not another's", said.stands(.silenced, about: a), false)
 
 if failures > 0 {
   print("\(failures) failed")

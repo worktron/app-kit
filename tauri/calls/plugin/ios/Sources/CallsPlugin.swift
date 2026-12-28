@@ -50,6 +50,9 @@ final class Calls: NSObject, PKPushRegistryDelegate, CXProviderDelegate {
   private let session = URLSession(configuration: .ephemeral, delegate: NoRedirects(), delegateQueue: .main)
   private var question: URLSessionDataTask?
   private var asking: UUID?
+  /// The last word said about each call, and the request saying it.
+  private var words = LastWords()
+  private var telling: [UUID: URLSessionDataTask] = [:]
   private var ringingTime: BackgroundTime?
 
   #if targetEnvironment(simulator)
@@ -117,7 +120,7 @@ final class Calls: NSObject, PKPushRegistryDelegate, CXProviderDelegate {
     switch act {
     case .report(let id, let name): report(id, name: name)
     case .end(let id, let reason):
-      note("system call ended: \(reason)", rules.call)
+      note("system call ended: \(reason)", rules.holds(id) ? rules.call : nil)
       #if targetEnvironment(simulator)
         standIn.end(id) { [weak self] in self?.happened($0) }
       #else
@@ -133,6 +136,8 @@ final class Calls: NSObject, PKPushRegistryDelegate, CXProviderDelegate {
     case .startTimer(let id, let timer):
       DispatchQueue.main.asyncAfter(deadline: .now() + timer.seconds) { [weak self] in self?.happened(.timeUp(id, timer)) }
     case .tell(let id, let ring, let told):
+      words.say(told, about: id)
+      telling[id]?.cancel()
       tell(id, ring, told, tries: 1, time: BackgroundTime("app-kit call \(told.rawValue)"))
     case .leaveMissed(let ring): leaveMissedCall(ring)
     case .open(let address):
@@ -175,7 +180,7 @@ final class Calls: NSObject, PKPushRegistryDelegate, CXProviderDelegate {
   /// A push to ring. Apple ends an app that takes one and reports no call, so every one is reported before this returns.
   func pushed(_ payload: [AnyHashable: Any]) {
     let ring = readRing(payload, site: site)
-    if ring == nil { note("a push that cannot ring: its call, name, address, ring or secret is missing or not on the site") }
+    if ring == nil { note("a push that cannot ring: its call, address, ring or secret is missing or not on the site") }
     if ringingTime == nil { ringingTime = BackgroundTime("app-kit call ringing") }
     happened(.pushed(ring, UUID()))
   }
@@ -237,15 +242,27 @@ final class Calls: NSObject, PKPushRegistryDelegate, CXProviderDelegate {
     question?.resume()
   }
 
-  /// Tell the server what the person did, again when it did not hear, in time iOS gives the app after the call.
+  /// Tell the server what the person did, again when it did not hear and nothing has been said since, in time iOS gives
+  /// the app after the call.
   private func tell(_ id: UUID, _ ring: Ring, _ told: Told, tries: Int, time: BackgroundTime) {
-    session.dataTask(with: ringRequest(ring, phone: id, told: told)) { [weak self] body, response, _ in
+    guard words.stands(told, about: id) else {
+      note("not told again: \(told.rawValue), since something was said after it", ring.call)
+      return time.end()
+    }
+    let telling = session.dataTask(with: ringRequest(ring, phone: id, told: told)) { [weak self] body, response, _ in
+      guard let self = self, self.words.stands(told, about: id) else { return time.end() }
       let status = (response as? HTTPURLResponse)?.statusCode
       note("told the server \(told.rawValue): \(status.map(String.init) ?? "no answer")", ring.call)
-      if told == .answered { self?.happened(.heardOfAnswer(id, readAnswer(status: status, body: body))) }
-      guard let self = self, let wait = tellAgain(after: tries, status: status) else { return time.end() }
+      guard let wait = tellAgain(after: tries, status: status) else {
+        self.words.settle(told, about: id)
+        self.telling[id] = nil
+        if told == .answered, heard(status) { self.happened(.heardOfAnswer(id, readAnswer(status: status, body: body))) }
+        return time.end()
+      }
       DispatchQueue.main.asyncAfter(deadline: .now() + wait) { self.tell(id, ring, told, tries: tries + 1, time: time) }
-    }.resume()
+    }
+    self.telling[id] = telling
+    telling.resume()
   }
 
   // MARK: The system call

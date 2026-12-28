@@ -10,6 +10,9 @@ let ringSeconds: TimeInterval = 45
 let openSeconds: TimeInterval = 30
 /// How long after an answer iOS may take to switch the call's sound on before the call goes on without it.
 let soundOnSeconds: TimeInterval = 2
+/// How long after the tap on Answer the page waits for the server to take the answer, which another phone may have given
+/// first. The unlock usually takes longer, so a server that answers costs no wait.
+let acceptSeconds: TimeInterval = 3
 /// How long after the system call's end iOS may take to switch its sound off before the page gets the call anyway.
 let soundOffSeconds: TimeInterval = 1
 /// How often a ringing phone asks whether the call still rings (`ASK_SECONDS`), and how long one question may take.
@@ -28,6 +31,7 @@ struct MissedWords: Equatable {
 /// One call's ring, as the push carries it (tauri/calls/ring.ts).
 struct Ring: Equatable {
   let call: String
+  /// The caller, or empty when the push names none, and the phone then shows the app's name.
   let name: String
   /// The page an answer opens, a path on the shell's site.
   let address: String
@@ -59,7 +63,7 @@ func readRing(_ push: [AnyHashable: Any], site: URL?) -> Ring? {
     guard let value = push[key] as? String, !value.isEmpty else { return nil }
     return value
   }
-  guard let site = site, let call = text("call"), let name = text("name"), let secret = text("secret"),
+  guard let site = site, let call = text("call"), let secret = text("secret"),
     let address = text("address"), addressOnSite(address, site: site) != nil,
     let ring = text("ring"), let asks = addressOnSite(ring, site: site)
   else { return nil }
@@ -67,7 +71,7 @@ func readRing(_ push: [AnyHashable: Any], site: URL?) -> Ring? {
   if let words = push["missed"] as? [String: Any], let title = words["title"] as? String, let body = words["body"] as? String {
     missed = MissedWords(title: title, body: body)
   }
-  return Ring(call: call, name: name, address: address, asks: asks, secret: secret, missed: missed)
+  return Ring(call: call, name: text("name") ?? "", address: address, asks: asks, secret: secret, missed: missed)
 }
 
 /// What the phone tells the server about a ring (`TOLD`).
@@ -107,12 +111,30 @@ func readAnswer(status: Int?, body: Data?) -> StillRinging {
   return .no(missed: answer["missed"] as? Bool ?? true)
 }
 
+/// Whether the server heard a word: it answered, and not with a failure of its own.
+func heard(_ status: Int?) -> Bool {
+  status.map { $0 < 500 } ?? false
+}
+
 /// How long to wait before telling the server again what the person did, or none when it has been told or is not worth
 /// another try. `tries` is how many were made. The caller waits on this word, so it is tried for about 15 seconds.
 func tellAgain(after tries: Int, status: Int?) -> TimeInterval? {
-  if let status = status, status < 500 { return nil }
+  if heard(status) { return nil }
   let waits: [TimeInterval] = [1, 2, 4, 8]
   return tries >= 1 && tries <= waits.count ? waits[tries - 1] : nil
+}
+
+/// The last word this phone has for the server about each call. A word that was not heard is told again only while it is
+/// still the last: "answered" arriving after "declined" would show the caller a phone that has hung up as one that is there.
+struct LastWords {
+  private var words: [UUID: Told] = [:]
+
+  mutating func say(_ told: Told, about id: UUID) { words[id] = told }
+  func stands(_ told: Told, about id: UUID) -> Bool { words[id] == told }
+  /// The word was heard, or given up on.
+  mutating func settle(_ told: Told, about id: UUID) {
+    if stands(told, about: id) { words[id] = nil }
+  }
 }
 
 /// Why iOS would not show a call.
@@ -141,6 +163,8 @@ enum RingTimer: Equatable {
   case soundOn
   /// The phone was never unlocked, or the app never came in front, after an answer.
   case open
+  /// The server never said whether it took the answer.
+  case accept
   /// The sound never switched off after the system call's end.
   case soundOff
 
@@ -149,6 +173,7 @@ enum RingTimer: Equatable {
     case .ring: return ringSeconds
     case .soundOn: return soundOnSeconds
     case .open: return openSeconds
+    case .accept: return acceptSeconds
     case .soundOff: return soundOffSeconds
     }
   }
@@ -209,6 +234,9 @@ struct RingRules {
     var answered = false
     var soundOn = false
     var ended = false
+    var soundOff = false
+    /// The server took this phone's answer, or did not say in time.
+    var accepted = false
   }
   private var held: Held?
   /// Pushes reported only because every push must be, ended as soon as iOS has taken the report.
@@ -216,6 +244,8 @@ struct RingRules {
 
   /// The call on the phone's call screen, for the log.
   var call: String? { held?.ring.call }
+
+  func holds(_ id: UUID) -> Bool { held?.id == id }
 
   func canAnswer(_ id: UUID) -> Bool {
     held?.id == id && held?.answered == false
@@ -262,13 +292,17 @@ struct RingRules {
       guard let now = held, now.id == id else { return [] }
       held = nil
       return (now.ended ? [] : [.end(id, .remoteEnded)]) + (missed ? [.leaveMissed(now.ring)] : [])
-    case .heard(_, .yes), .heardOfAnswer(_, .yes):
+    case .heardOfAnswer(let id, .yes):
+      guard held?.id == id else { return [] }
+      held?.accepted = true
+      return handOver()
+    case .heard(_, .yes):
       return []
 
     case .answered(let id):
       guard let now = held, canAnswer(id) else { return [] }
       held?.answered = true
-      return [.stopAsking, .tell(id, now.ring, .answered), .startTimer(id, .soundOn), .startTimer(id, .open)] + endOnceReady(inFront)
+      return [.stopAsking, .tell(id, now.ring, .answered), .startTimer(id, .soundOn), .startTimer(id, .open), .startTimer(id, .accept)] + endOnceReady(inFront)
 
     case .hungUp(let id):
       guard let now = held, now.id == id else { return [] }
@@ -281,7 +315,7 @@ struct RingRules {
       return endOnceReady(inFront)
 
     case .soundOff:
-      return handOver()
+      return soundWentOff()
 
     case .inFront:
       return endOnceReady(true)
@@ -301,15 +335,20 @@ struct RingRules {
         guard !now.ended else { return [] }
         held = nil
         return [.end(id, .failed), .tell(id, now.ring, .declined)]
-      case .soundOff:
+      case .accept:
+        held?.accepted = true
         return handOver()
+      case .soundOff:
+        return soundWentOff()
       }
 
     case .reset:
       passing = [:]
       guard let now = held else { return [] }
+      // The system call is over already, and its sound with it: the page still gets the call.
+      if now.ended { return soundWentOff() }
       held = nil
-      return now.answered ? [.stopAsking] : [.stopAsking, .leaveMissed(now.ring)]
+      return [.stopAsking] + (now.answered ? [.tell(now.id, now.ring, .declined)] : [.leaveMissed(now.ring)])
     }
   }
 
@@ -320,8 +359,15 @@ struct RingRules {
     return [.end(now.id, .remoteEnded), .startTimer(now.id, .soundOff)]
   }
 
+  private mutating func soundWentOff() -> [RingAct] {
+    guard held?.ended == true else { return [] }
+    held?.soundOff = true
+    return handOver()
+  }
+
+  /// Gives the page the call once its sound is free and the server has taken the answer.
   private mutating func handOver() -> [RingAct] {
-    guard let now = held, now.ended else { return [] }
+    guard let now = held, now.ended, now.soundOff, now.accepted else { return [] }
     held = nil
     return [.open(now.ring.address)]
   }

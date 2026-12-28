@@ -106,6 +106,12 @@ test('CallKit’s answer is fulfilled, and its sound switching on and off is wha
   expect(swift).toMatch(/didDeactivate audioSession: AVAudioSession\) \{[^}]*happened\(\.soundOff\)/);
 });
 
+test('a word is told again only while it is the last one said about the call', () => {
+  const tell = swift.match(/private func tell\([\s\S]*?\n  \}/)![0];
+  expect(tell).toMatch(/^[^\n]*\n\s+guard words\.stands\(told, about: id\)/);
+  expect(swift).toMatch(/case \.tell\([^)]*\):\s+words\.say\(told, about: id\)\s+telling\[id\]\?\.cancel\(\)/);
+});
+
 test('a ring’s secret follows no redirect', () => {
   expect(swift).toMatch(/willPerformHTTPRedirection[\s\S]*?completionHandler\(nil\)/);
   expect(swift).toContain('delegate: NoRedirects()');
