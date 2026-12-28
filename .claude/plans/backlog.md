@@ -1756,3 +1756,16 @@ Reproduce: `bun scripts/android-e2e.ts` on a clean checkout of main, then `git s
 Done when: that command leaves the checkout clean, and a unit test fails, naming the lock file, when a test app's Cargo.lock lacks a dependency its plugin's Cargo.toml names. `test/fixtures/android-calls-app` has a lock file of the same kind, right today, which the test should hold too.
 
 Touches: test/fixtures/android-app/src-tauri/Cargo.lock, a test beside test/calls-names.test.ts.
+
+## calls-build-without-firebase · play upload says when an app that rings Android phones has no Firebase values
+Written by: app-kit/android-calls
+
+Goal: an app never ships an Android build that can ring no phone without its owner hearing of it. The calls plugin reads four public Firebase values from the app's string resources (README, Calls, "Android phones"). A build that lacks them, or has one missing, works in every other way: `ringingDevice()` gives null, one log line on the phone says why, and nobody's phone ever rings. The person who finds out is the one who missed a call.
+
+Shape: `app-kit play upload` reads the app's Cargo.toml for the calls plugin and its `src-tauri/gen/android/app/src/main/res/values/` for the four names, and stops before the build, naming what is missing and the README's section.
+
+Why not by itself in the plugin's build: an app that rings only iPhones may ship an Android build with the plugin in it and no Firebase project, so the upload needs a way for that app to say so.
+
+Done when: an upload of a made-up app with the plugin and without the values stops with those words, one with them goes on, and one that says it does not ring on Android goes on, each held by a test.
+
+Touches: tauri/play/upload.ts, tauri/play/app.ts, README.md.
