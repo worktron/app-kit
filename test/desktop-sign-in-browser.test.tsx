@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, jest, setSystemTime, spyOn, test } from 'bun:test';
+import { afterEach, beforeAll, beforeEach, expect, jest, setSystemTime, spyOn, test } from 'bun:test';
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { useEffect } from 'react';
 import { ASK_TAKEN_EVERY_MS, backLink, desktopSignInRequest, googleStartedHere, startGoogleHere, stoppedForATap, useDesktopSignInBrowserPage } from '../tauri/sign-in';
@@ -15,6 +15,12 @@ let closed = 0;
 
 /** happy-dom moves to whatever address the page sets, the app's own link included; each test starts back on the site. */
 const goTo = (address: string) => (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL(`http://localhost:5173${address}`);
+
+/**
+ * Every test file shares one simulated page, and the wait after each test below is for the whole page: what an earlier
+ * file left running there, as the time limit on the sign-in screen's "Try again", would hold the first one past its limit.
+ */
+beforeAll(() => (window as unknown as { happyDOM: { abort(): Promise<void> } }).happyDOM.abort());
 
 const NONCE = fingerprint(randomHex());
 const PAGE = `/desktop-sign-in?nonce=${NONCE}&account=ana%40example.com`;
