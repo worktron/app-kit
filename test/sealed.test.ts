@@ -39,5 +39,9 @@ test('sealing one secret twice gives two different texts', async () => {
 
 test('a sealing secret of the wrong size is refused at once, and so is a text nothing sealed', async () => {
   await expect(sealer(Buffer.alloc(16).toString('base64'))).rejects.toThrow(/32 bytes/);
-  await expect((await sealer(SECRET)).open('not sealed')).rejects.toThrow(/not sealed by this app/);
+  const sealing = await sealer(SECRET);
+  const sealed = await sealing.seal('made-up-key');
+  for (const text of ['not sealed', '', `${sealed}.more`, `${sealed}\n`, sealed.replace('v1.', 'v2.'), sealed.replace('v1.', 'v1.!')]) {
+    await expect(sealing.open(text)).rejects.toThrow(/not sealed by this app/);
+  }
 });
