@@ -12,6 +12,7 @@ import {
   ASK_KEYS,
   ASK_SECONDS,
   COMMANDS,
+  DEVICE_EVENT,
   LOG_PREFIX,
   MISSED_ADDRESS,
   MISSED_ADDRESS_KEY,
@@ -82,12 +83,17 @@ test('the Swift keeps the seconds, the event and the missed call’s page the na
   expect(rules).toContain(`let missedAddress = "${MISSED_ADDRESS}"`);
   expect(rules).toContain(`let missedAddressKey = "${MISSED_ADDRESS_KEY}"`);
   expect(swift).toContain(`private let addressEvent = "${ADDRESS_EVENT}"`);
+  expect(swift).toContain(`private let deviceEvent = "${DEVICE_EVENT}"`);
   expect(swift).toContain(`NSLog("${LOG_PREFIX} %@"`);
 });
 
 test('a call is reported as video, or a locked phone never opens the app, and stays out of Recents', () => {
   expect(swift).toContain('update.hasVideo = true');
   expect(swift).toContain('includesCallsInRecents = false');
+});
+
+test('the page is told when Apple gives the phone a token, however late', () => {
+  expect(swift.match(/didUpdate credentials[\s\S]*?\n  \}/)![0]).toMatch(/setToken\([\s\S]*tellPage\(deviceEvent\)/);
 });
 
 test('every push is reported before anything else, and only then is Apple told it was handled', () => {

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { askForMissedCallNotifications, canRing, ringingDevice, ringSimulator, startCalls, type Invoke, type Ring } from '../tauri/calls';
-import { ADDRESS_EVENT } from '../tauri/calls/names';
+import { askForMissedCallNotifications, canRing, ringingDevice, ringSimulator, startCalls, type Invoke, type Ring, type RingingDevice } from '../tauri/calls';
+import { ADDRESS_EVENT, DEVICE_EVENT } from '../tauri/calls/names';
 
 const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1';
 const MAC = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15';
@@ -105,6 +105,31 @@ test('the phone’s token comes with its platform and Apple’s environment, and
   expect(await canRing({ invoke: p.invoke })).toBe(true);
 });
 
+test('the server hears of the phone at the start, of a token Apple gives late, and of another one, once each', async () => {
+  let token: string | null = null;
+  const p = phone({ device: async () => token && { token, environment: 'production' } });
+  const sent: RingingDevice[] = [];
+  stop = startCalls({ onDevice: (device) => sent.push(device), invoke: p.invoke });
+  await settled();
+  expect(sent).toEqual([]);
+  token = 'ab12';
+  window.dispatchEvent(new Event(DEVICE_EVENT));
+  window.dispatchEvent(new Event(DEVICE_EVENT));
+  await settled();
+  setVisibility('visible');
+  await settled();
+  expect(sent.map((d) => d.token)).toEqual(['ab12']);
+  token = 'cd34';
+  setVisibility('visible');
+  await settled();
+  expect(sent.map((d) => d.token)).toEqual(['ab12', 'cd34']);
+  stop();
+  token = 'ef56';
+  window.dispatchEvent(new Event(DEVICE_EVENT));
+  await settled();
+  expect(sent).toHaveLength(2);
+});
+
 test('an app without the piece, or one Apple gives no token, does not ring', async () => {
   for (const device of [async () => Promise.reject(new Error('plugin calls not found')), async () => null]) {
     const p = phone({ device });
@@ -116,7 +141,7 @@ test('an app without the piece, or one Apple gives no token, does not ring', asy
 test('a browser and a Mac app ask the plugin nothing', async () => {
   const p = phone();
   const check = async () => {
-    stop = startCalls({ invoke: p.invoke });
+    stop = startCalls({ onDevice: () => {}, invoke: p.invoke });
     expect(await ringingDevice({ invoke: p.invoke })).toBeNull();
     expect(await canRing({ invoke: p.invoke })).toBe(false);
     expect(await askForMissedCallNotifications({ invoke: p.invoke })).toBe(false);

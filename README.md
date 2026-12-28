@@ -2091,14 +2091,15 @@ Without `voip` or the entitlement the phone never rings. Without `audio`, WebKit
 The page, from its first script after sign-in:
 
 ```ts
-import { askForMissedCallNotifications, canRing, ringingDevice, startCalls } from 'app-kit/tauri/calls';
+import { askForMissedCallNotifications, canRing, startCalls } from 'app-kit/tauri/calls';
 
-startCalls({ open: (page) => navigate(page) }); // opens an answered call's page; without `open` the page loads the address
-const device = await ringingDevice(); // { platform: 'iphone', token, environment }, or null
-if (device) await request('/api/ringing-devices', { method: 'POST', body: JSON.stringify(device) });
+startCalls({
+  open: (page) => navigate(page), // an answered call's page; without `open` the page loads the address
+  onDevice: (device) => request('/api/ringing-devices', { method: 'POST', body: JSON.stringify(device) }), // { platform: 'iphone', token, environment }
+});
 ```
 
-Send the device on every launch, since Apple can change the token. It is null in a browser, on a Mac, in an app built without the plugin, and when Apple gives no token, which takes up to 10 seconds to say. `canRing()` is true where it is not null: there the phone rings by itself, so the page draws no incoming call of its own. `askForMissedCallNotifications()` asks to allow notifications, for the one a missed call leaves; call it when the page is ready to ask, since iOS asks once and shares the answer with iPhone notifications. The phone rings without it. The page asks for the camera and microphone itself.
+`onDevice` is called at each launch, and again when Apple changes the token or gives it late, as after a launch with no network. `ringingDevice()` answers the same device once, for a page that asks at a time of its own: null in a browser, on a Mac, in an app built without the plugin, and when Apple has given no token, which takes up to 10 seconds to say. `canRing()` is true where it is not null: there the phone rings by itself, so the page draws no incoming call of its own. `askForMissedCallNotifications()` asks to allow notifications, for the one a missed call leaves; call it when the page is ready to ask, since iOS asks once and shares the answer with iPhone notifications. The phone rings without it. The page asks for the camera and microphone itself.
 
 The server rings:
 

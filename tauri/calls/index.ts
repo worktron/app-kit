@@ -12,7 +12,7 @@
 import { isIphoneApp } from '../../web/installed-app';
 import { tappedPage, type AppleEnvironment, type Invoke } from '../iphone-notifications';
 import { ringPayload, type Ring } from './ring';
-import { ADDRESS_EVENT, COMMANDS, LOG_PREFIX, PLUGIN } from './names';
+import { ADDRESS_EVENT, COMMANDS, DEVICE_EVENT, LOG_PREFIX, PLUGIN } from './names';
 
 export type { AppleEnvironment, Invoke } from '../iphone-notifications';
 export type { Ring } from './ring';
@@ -26,6 +26,11 @@ type Bridge = { invoke?: Invoke };
 export interface CallsOptions extends Bridge {
   /** Open a page of the app: its path, query and fragment. Pass the router's navigate; the default loads the page. */
   open?: (page: string) => void;
+  /**
+   * Send the phone's device to the server, which rings it: called at start, and again whenever Apple gives the phone
+   * another token or its first one late, as after a launch with no network. Never called where the app does not ring.
+   */
+  onDevice?: (device: RingingDevice) => void;
 }
 
 const tauriInvoke: Invoke = async (command, args) => (await import('@tauri-apps/api/core')).invoke(command, args);
@@ -59,22 +64,38 @@ export function startCalls(options: CallsOptions = {}): () => void {
     console.log(`${LOG_PREFIX} opened ${page}`);
     open(page);
   };
+  let sent = '';
+  let stopped = false;
+  const send = async () => {
+    if (!options.onDevice) return;
+    const device = await ringingDevice({ invoke });
+    if (stopped || !device || device.token === sent) return;
+    sent = device.token;
+    options.onDevice(device);
+  };
   const onVisible = () => {
-    if (document.visibilityState === 'visible') void take();
+    if (document.visibilityState !== 'visible') return;
+    void take();
+    void send();
   };
   const onAddress = () => void take();
+  const onDevice = () => void send();
 
   document.addEventListener('visibilitychange', onVisible);
   window.addEventListener(ADDRESS_EVENT, onAddress);
+  window.addEventListener(DEVICE_EVENT, onDevice);
   void take();
+  void send();
   return () => {
+    stopped = true;
     document.removeEventListener('visibilitychange', onVisible);
     window.removeEventListener(ADDRESS_EVENT, onAddress);
+    window.removeEventListener(DEVICE_EVENT, onDevice);
   };
 }
 
 /**
- * What the server needs to ring this phone, for the page to send it on every launch, since Apple can change the token.
+ * What the server needs to ring this phone, now. `startCalls`' `onDevice` is told of it, and of each change.
  * Null in a browser, on a Mac, in an app without the plugin, and while Apple has given the phone no token, which takes
  * up to ten seconds to say.
  */

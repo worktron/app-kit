@@ -22,6 +22,9 @@ export const COMMANDS = {
  */
 export const ADDRESS_EVENT = 'app-kit-call-address';
 
+/** The window event the plugin dispatches when Apple gives the phone a token, which can come long after the app started. */
+export const DEVICE_EVENT = 'app-kit-ringing-device';
+
 /** The keys of the push that rings, beside an empty `aps`. */
 export const RING_KEYS = {
   call: 'call',

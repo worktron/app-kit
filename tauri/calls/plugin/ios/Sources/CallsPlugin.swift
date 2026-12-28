@@ -162,6 +162,7 @@ final class Calls: NSObject, PKPushRegistryDelegate, CXProviderDelegate {
   func pushRegistry(_ registry: PKPushRegistry, didUpdate credentials: PKPushCredentials, for type: PKPushType) {
     setToken(credentials.token.map { String(format: "%02x", $0) }.joined())
     note("Apple gave this phone a token")
+    tellPage(deviceEvent)
   }
 
   func pushRegistry(_ registry: PKPushRegistry, didInvalidatePushTokenFor type: PKPushType) {
@@ -410,6 +411,8 @@ private final class MissedCalls: NSObject, UNUserNotificationCenterDelegate {
 /// The event that tells an open page to take the address now (`ADDRESS_EVENT` in tauri/calls/names.ts). It carries
 /// nothing: the page asks for the address, so nothing from a push is written into a script.
 private let addressEvent = "app-kit-call-address"
+/// The event that tells an open page Apple gave the phone a token (`DEVICE_EVENT`), for its server to hear of it.
+private let deviceEvent = "app-kit-ringing-device"
 
 /// The address the page is to open, kept until it takes it. Not the plugin instance's, since a call can be answered, or
 /// a notification tapped, before the window exists.
@@ -421,8 +424,12 @@ private func keepAddress(_ address: String) {
   keptLock.lock()
   keptAddress = address
   keptLock.unlock()
+  tellPage(addressEvent)
+}
+
+private func tellPage(_ event: String) {
   DispatchQueue.main.async {
-    pageWebview?.evaluateJavaScript("window.dispatchEvent(new Event('\(addressEvent)'))")
+    pageWebview?.evaluateJavaScript("window.dispatchEvent(new Event('\(event)'))")
   }
 }
 
