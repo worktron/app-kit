@@ -1798,3 +1798,9 @@ Written by: yuzu/core
 
 Goal: in an app on the kit's window plugin, a full-screen page such as a video call keeps the start page's color behind Android's status and navigation bars. `colour_bars` in `tauri/window/plugin/src/android.rs` paints them once, with the start page's background, so Yuzu's call screen, black from edge to edge on an iPhone, has a pale blue band above and below it on Android (seen on the Android 36 emulator with v0.111.0, 2026-12-28), and a phone that turns dark with the app open keeps light bands. Let the strips take the page's own color as it changes, such as from its `theme-color` meta tag, which an app already sets for the browser, with the bars' icons light or dark to match. The first app that wants it is Yuzu.
 Done when: `bun scripts/android-e2e.ts` shows the strips and the bars' icons change with a page that changes its `theme-color`, and change back when it does, and the README's Android section says how an app uses it.
+
+## android-ring-notifications-off · Fault: a caller is told an Android phone is ringing when its notifications were turned off with the app closed
+Written by: yuzu/core
+
+Goal: with an app's notifications off, `Calls.kt`'s `ring` (tauri/calls/plugin, v0.111.0) drops a ring message with a line in the log and tells the server nothing. The app's page takes the phone off the server's list only the next time it opens, so until then the caller sees "Calling…" for the whole ring and nobody's phone shows anything. Found by a review of Yuzu's Android app, 2026-12-28. Let the phone say so to the call's own ring address, which it already has and which its secret opens, so the server can tell the caller and drop the phone.
+Done when: `bun scripts/android-e2e.ts` turns notifications off with the app closed, sends a ring, and sees the phone tell the ring address it cannot show it, and tauri/calls' README and server half say what an app does with that.
