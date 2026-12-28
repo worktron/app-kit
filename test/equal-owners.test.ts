@@ -193,6 +193,8 @@ describe('deleting', () => {
 
     await remove(account, 'bo', 'milk');
     await timePasses('bo');
+    // Too late, though the clock has not come round yet.
+    expect(await putBack(account, 'ana', 'milk')).toBe(false);
     expect(await shared.eraseEnded()).toBe(1);
     expect(await kept(account)).toEqual(['bread']);
     expect(await shared.deleted(account, 'ana')).toEqual([]);
@@ -209,8 +211,10 @@ describe('deleting', () => {
     expect(await shared.deleted(account, 'bo')).toEqual([]);
     expect(await putBack(account, 'bo', 'drawing')).toBe(false);
 
+    // Its days over, it cannot be put back, though the other has it still: that it could would say so.
     await timePasses('ana');
     expect(await shared.eraseEnded()).toBe(0);
+    expect(await putBack(account, 'ana', 'drawing')).toBe(false);
     expect(await seen(account, 'bo')).toEqual(['drawing']);
     expect(await seen(account, 'ana')).toEqual([]);
 
@@ -246,7 +250,7 @@ describe('deleting', () => {
     expect(await kept(account)).toEqual(['by one']);
   });
 
-  test('erasing that fails is written, leaves the items to put back, and the other accounts still have theirs erased', async () => {
+  test('erasing that fails is written, is tried again at the next run, and the other accounts still have theirs erased', async () => {
     const [bad, good] = [await start(), await start()];
     for (const account of [bad, good]) {
       await put(account, 'ana', 'milk');
@@ -263,7 +267,9 @@ describe('deleting', () => {
     expect(await kept(good)).toEqual([]);
     expect(await kept(bad)).toEqual(['milk']);
     expect(lines.filter((line) => line.includes(`${bad} failed: Error: no disk`))).toHaveLength(1);
-    expect(await putBack(bad, 'ana', 'milk')).toBe(true);
+    // The next run tries it again.
+    expect(await shared.eraseEnded()).toBe(1);
+    expect(await kept(bad)).toEqual([]);
   });
 });
 
@@ -483,6 +489,23 @@ test('an id that is not one, and an account that is not there, answer as an acco
     expect(await shared.accept(id, 'ana')).toBeNull();
     expect(await shared.agree(id, 'ana')).toBe(false);
   }
+});
+
+test('every question about an account can be asked inside a transaction, which on PGlite has the only connection', async () => {
+  const account = await accountOf(['bo']);
+  const answers = await db.transaction(async (tx) => {
+    await shared.hold(tx, account, 'ana');
+    await shared.remove(tx, account, 'ana', 'milk');
+    return {
+      owns: await shared.owns(account, 'ana', tx),
+      accounts: (await shared.accountsOf('ana', tx)).length,
+      owners: await shared.owners(account, 'ana', tx),
+      invitations: await shared.invitations(account, 'ana', tx),
+      deleted: (await shared.deleted(account, 'ana', tx))!.map((item) => item.itemId),
+      closing: await shared.closing(account, 'ana', tx),
+    };
+  });
+  expect(answers).toEqual({ owns: true, accounts: 1, owners: ['ana', 'bo'], invitations: [], deleted: ['milk'], closing: [] });
 });
 
 // PGlite runs one transaction at a time, so two changes at once cannot be raced here; what is held is that each locks the

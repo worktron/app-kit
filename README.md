@@ -3834,9 +3834,12 @@ api.put('/api/lists/:id/items/:item', async (c) => {
   const { words, done } = await c.req.json<{ words: string; done: boolean }>();
   const written = await db.transaction(async (tx) => {
     if (!(await shared.hold(tx, accountId, changedBy))) return false;
+    // An edit from a page that still showed it would be hidden, and erased with the item.
+    if ((await shared.deleted(accountId, changedBy, tx))!.some((item) => item.itemId === id)) return 'deleted';
     await tx.insert(items).values({ accountId, id, words, done, changedBy }).onConflictDoUpdate({ target: [items.accountId, items.id], set: { words, done, changedBy } });
     return true;
   });
+  if (written === 'deleted') return c.json({ error: 'It was deleted. Put it back to change it.' }, 409);
   return written ? c.body(null, 204) : c.json(none, 404);
 });
 
@@ -3854,7 +3857,7 @@ api.delete('/api/lists/:id/items/:item', async (c) => {
 
 api.post('/api/lists/:id/items/:item/put-back', async (c) => {
   const back = await db.transaction((tx) => shared.putBack(tx, c.req.param('id'), personOf(c), c.req.param('item')));
-  return back ? c.body(null, 204) : c.json({ error: 'It is not deleted, or it is gone for good.' }, 404);
+  return back ? c.body(null, 204) : c.json({ error: 'It is not deleted, or its days are over.' }, 404);
 });
 
 api.post('/api/lists/:id/invitations', async (c) => {
@@ -3893,8 +3896,8 @@ The server's `listen` stops the clock with the database: `onStop: async () => { 
 
 What the app has to do, since the kit cannot do it for it:
 
-- **Hold before every write.** `hold(tx, accountId, personId)` comes first in the write's transaction. It answers whether the person owns the account and holds the account until the transaction ends, so a write is either in the copy a leaving owner takes or refused to them. `remove` and `putBack` hold it themselves. A transaction holds one account, never two, or two of them could wait on each other. Reads ask `owns`.
-- **Delete only through `remove`,** after checking the item is there, as the route above does. A row the app deletes itself is gone for every owner at once, with nothing to put back. An app that kept its own deleted mark on an item drops it for the kit's: a mark on the shared row would delete the item for everyone in an account that is `for yourself`. `deleted` gives everything to hide from a person; past its `endsAt` an item stays hidden, and is no longer offered back, until it is erased.
+- **Hold before every write.** `hold(tx, accountId, personId)` comes first in the write's transaction. It answers whether the person owns the account and holds the account until the transaction ends, so a write is either in the copy a leaving owner takes or refused to them. `remove` and `putBack` hold it themselves. A transaction holds one account, never two, or two of them could wait on each other. Reads ask `owns`. A read made inside a transaction is given it as its last argument, `owns(accountId, personId, tx)`, as the write above does with `deleted`: without it, it waits for a second connection to the database, and on PGlite waits forever.
+- **Delete only through `remove`,** after checking the item is there, as the route above does. A row the app deletes itself is gone for every owner at once, with nothing to put back. An app that kept its own deleted mark on an item drops it for the kit's: a mark on the shared row would delete the item for everyone in an account that is `for yourself`. `deleted` gives everything to hide from a person; past its `endsAt` an item stays hidden and cannot be put back, though the clock may take up to an hour to erase it, or, in an account that is `for yourself`, until the others have deleted it too. An edit to a deleted item is refused, as the route above does, or it would be hidden with it.
 - **Say what joining means, beside Accept.** `invitedTo` gives `deleting`. `for everyone`: "You will own this together. What one of you deletes is deleted for everyone, and can be put back for 30 days. Nobody can remove you, closing it takes all of you, and you can leave with a copy of everything." `for yourself`: "You will own this together. What you delete stays for the others. Nobody can remove you, closing it takes all of you, and you can leave with a copy of everything."
 - **Test that the copy holds everything.** Every table that hangs off the account is copied, and a table added later joins it. `insert ... select` takes every column, one added later included, and no account is too large for it, where rows read and written back in one statement fail past 65,535 values. Anything tied to the account's id, such as content sealed for it, is opened and sealed again. When the items cannot keep their ids, `copy` gives back a `Map` from each item's old id to its new one, or what was deleted would be live again in the copy.
 - **Files outside the database.** `copy` gives each file a copy of its own, or one side's erasing would take the other's. `eraseItems` and `beforeClose` run before the change is saved, so a file is deleted only after: note it in a table in the same transaction, and delete it from there.
@@ -3903,7 +3906,21 @@ What the app has to do, since the kit cannot do it for it:
 - **Edits are not held back.** An owner can still empty an item rather than delete it. An app where that matters keeps earlier versions.
 - **Being invited does not let anyone into the app.** An app with an invited list (Invited only, above) still refuses an address that is not on it.
 - **Someone closing their sign-in** leaves each account they share, then closes the copies and their other accounts. A person who is gone but still an owner would hold up every later yes.
-- **An account for each person at first sign-in** is made under a lock on the person, so two requests at once make one: `select pg_advisory_xact_lock(hashtextextended(<person id>, 0))`, then `accountsOf`, then `start`.
+- **An account for each person at first sign-in**, for an app where everyone has one, is made under a lock on the person, so two requests at once make one:
+
+```ts
+// The account a person has, or a new one of their own the first time they are here.
+import { sql } from 'drizzle-orm';
+import { db } from './db';
+import { shared } from './shared';
+
+export const accountFor = (personId: string) =>
+  db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${personId}, 0))`);
+    const [mine] = await shared.accountsOf(personId, tx);
+    return mine?.id ?? (await shared.start(tx, personId));
+  });
+```
 
 When one owner of several stops answering, the others cannot close the account or add anyone, and cannot remove them. One of them leaves with a copy and invites the rest into it.
 

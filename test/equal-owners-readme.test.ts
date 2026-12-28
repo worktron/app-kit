@@ -42,6 +42,7 @@ let app: Hono;
 let shared: Shared;
 let db: Database;
 let schema: Record<string, PgTable>;
+let accountFor: (personId: string) => Promise<string>;
 
 beforeAll(async () => {
   clerk = fakeClerkApi();
@@ -49,6 +50,7 @@ beforeAll(async () => {
   clerk.setEmails('user_mallory', { verified: ['mallory@example.com'], unverified: ['bo@example.com'] });
   write('schema.ts', block("// The app's schema, with the kit's four tables beside its own."));
   write('shared.ts', block('// The equal owners, with the three things only the app can do'));
+  write('account.ts', block('// The account a person has, or a new one of their own'));
   write('routes.ts', block("// The app's routes: who is asking always comes from the session"));
   write(
     'sign-in.ts',
@@ -69,6 +71,7 @@ export const db = await openTestDb({ schema, migrationsFolder: '${join(root, 'te
   schema = (await import(join(folder, 'schema.ts'))) as typeof schema;
   ({ db } = (await import(join(folder, 'db.ts'))) as { db: Database });
   ({ shared } = (await import(join(folder, 'shared.ts'))) as { shared: Shared });
+  ({ accountFor } = (await import(join(folder, 'account.ts'))) as { accountFor: typeof accountFor });
   const { api } = (await import(join(folder, 'routes.ts'))) as { api: Hono };
   app = new Hono();
   app.use('*', clerkMiddleware());
@@ -152,13 +155,25 @@ test('two people, each signed in as themselves, own one list as equals', async (
 
 test('what is typed wrong or is not there is said so, and changes nothing', async () => {
   const { id: list } = (await ana('POST', '/api/lists', { name: 'Typing' })).body;
-  for (const email of ['bo', 'bo@', 'bo @example.com', 'bo@example.com, cam@example.com']) {
+  for (const email of ['bo', 'bo@', 'bo @example.com', 'bo@example.com, cam@example.com', 7, null, undefined]) {
     expect(await ana('POST', `/api/lists/${list}/invitations`, { email })).toEqual({ status: 400, body: { error: 'Type one email address.' } });
   }
   // A deletion of nothing hides no item made later under its id.
   expect((await ana('DELETE', `/api/lists/${list}/items/9`)).status).toBe(404);
   await ana('PUT', `/api/lists/${list}/items/9`, { words: 'Tea', done: false });
   expect(await words(ana, list)).toEqual(['Tea']);
+  // An edit to what is deleted is refused, not hidden with it.
+  await ana('DELETE', `/api/lists/${list}/items/9`);
+  expect((await ana('PUT', `/api/lists/${list}/items/9`, { words: 'Coffee', done: false })).status).toBe(409);
+  await ana('POST', `/api/lists/${list}/items/9/put-back`);
+  expect(await words(ana, list)).toEqual(['Tea']);
+});
+
+test('two first requests at once give a person one account, and later ones the same', async () => {
+  const [one, two] = await Promise.all([accountFor('user_dee'), accountFor('user_dee')]);
+  expect(two).toBe(one);
+  expect(await accountFor('user_dee')).toBe(one);
+  expect(await accountFor('user_eve')).not.toBe(one);
 });
 
 test('three people own one list: all of them agree to a new one and to closing, and one leaving leaves the other two together', async () => {

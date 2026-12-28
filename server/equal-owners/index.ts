@@ -91,30 +91,31 @@ export type ReceivedInvitation = {
 export type DeletedItem = {
   itemId: string;
   deletedBy: string;
-  /** Until when the app offers to put it back. Past it, the item stays hidden until it is erased. */
+  /** Until when it can be put back. Past it, the item stays hidden until it is erased. */
   endsAt: string;
 };
 
 /**
  * Every question about an account answers null, and every change to one null or false, for someone who does not own it, as
- * for an account that is not there.
+ * for an account that is not there. A question asked inside a transaction is given it, as its last argument: asked of the
+ * database instead, it waits for a second connection, which on PGlite never comes, since it has one.
  */
 export type EqualOwners<TDb extends AnyDb> = {
   /** Starts an account with one owner and gives its id. `deleting` is 'for everyone' unless given, and never changes. */
   start: (tx: TransactionOf<TDb>, personId: string, options?: { deleting?: Deleting }) => Promise<string>;
   /** Whether a person owns an account, for the app's reads. */
-  owns: (accountId: string, personId: string) => Promise<boolean>;
+  owns: (accountId: string, personId: string, tx?: TransactionOf<TDb>) => Promise<boolean>;
   /** Whether a person owns an account, for the app's writes: called first in the write's transaction, it holds the account until that ends. */
   hold: (tx: TransactionOf<TDb>, accountId: string, personId: string) => Promise<boolean>;
   /** The accounts a person owns. */
-  accountsOf: (personId: string) => Promise<{ id: string; deleting: Deleting }[]>;
+  accountsOf: (personId: string, tx?: TransactionOf<TDb>) => Promise<{ id: string; deleting: Deleting }[]>;
   /** Everyone who owns an account, in no order that says who came first. */
-  owners: (accountId: string, personId: string) => Promise<string[] | null>;
+  owners: (accountId: string, personId: string, tx?: TransactionOf<TDb>) => Promise<string[] | null>;
 
   /** Invites an address, for INVITATION_DAYS. Inviting it again starts those days over. Throws a RangeError for what is not an address. */
   invite: (accountId: string, personId: string, email: string) => Promise<SentInvitation | null>;
   /** The account's open invitations. */
-  invitations: (accountId: string, personId: string) => Promise<SentInvitation[] | null>;
+  invitations: (accountId: string, personId: string, tx?: TransactionOf<TDb>) => Promise<SentInvitation[] | null>;
   /** An owner's yes to an invitation another owner sent. */
   agree: (invitationId: string, personId: string) => Promise<boolean>;
   /** Takes an invitation back, whoever sent it. */
@@ -130,17 +131,17 @@ export type EqualOwners<TDb extends AnyDb> = {
    * made later under the same id. Deleting it again does not start its days over.
    */
   remove: (tx: TransactionOf<TDb>, accountId: string, personId: string, itemId: string) => Promise<boolean>;
-  /** Puts a deleted item back, until it is erased. False when it is not deleted for this person. */
+  /** Puts a deleted item back, until its days are over. False when it is not deleted for this person, or it is too late. */
   putBack: (tx: TransactionOf<TDb>, accountId: string, personId: string, itemId: string) => Promise<boolean>;
   /** Every item the app hides from this person as deleted. */
-  deleted: (accountId: string, personId: string) => Promise<DeletedItem[] | null>;
+  deleted: (accountId: string, personId: string, tx?: TransactionOf<TDb>) => Promise<DeletedItem[] | null>;
 
   /** An owner's yes to closing the account: 'closed', and all of it erased, once every owner has said it. */
   close: (accountId: string, personId: string) => Promise<'waiting' | 'closed' | null>;
   /** Takes that yes back. */
   keepOpen: (accountId: string, personId: string) => Promise<boolean>;
   /** The owners who have agreed to close the account. */
-  closing: (accountId: string, personId: string) => Promise<string[] | null>;
+  closing: (accountId: string, personId: string, tx?: TransactionOf<TDb>) => Promise<string[] | null>;
   /** Leaves, and gives the id of a new account, theirs alone, with a copy of everything. 'alone' for the only owner, who closes it instead. */
   leave: (accountId: string, personId: string) => Promise<{ copy: string } | 'alone' | null>;
 
@@ -216,25 +217,25 @@ export function equalOwners<TDb extends AnyDb>({
     return account!.id;
   };
 
-  const owns: EqualOwners<TDb>['owns'] = async (accountId, personId) => {
+  const owns: EqualOwners<TDb>['owns'] = async (accountId, personId, tx) => {
     if (!isId(accountId)) return false;
-    const found = await db.select({ personId: sharedOwners.personId }).from(sharedOwners).where(and(eq(sharedOwners.accountId, accountId), eq(sharedOwners.personId, personId)));
+    const found = await (tx ?? db).select({ personId: sharedOwners.personId }).from(sharedOwners).where(and(eq(sharedOwners.accountId, accountId), eq(sharedOwners.personId, personId)));
     return found.length > 0;
   };
 
   const hold: EqualOwners<TDb>['hold'] = async (tx, accountId, personId) => (await lockAs(tx, accountId, personId)) !== null;
 
-  const accountsOf: EqualOwners<TDb>['accountsOf'] = (personId) =>
-    db
+  const accountsOf: EqualOwners<TDb>['accountsOf'] = (personId, tx) =>
+    (tx ?? db)
       .select({ id: sharedAccounts.id, deleting: sharedAccounts.deleting })
       .from(sharedOwners)
       .innerJoin(sharedAccounts, eq(sharedAccounts.id, sharedOwners.accountId))
       .where(eq(sharedOwners.personId, personId))
       .orderBy(sharedAccounts.id);
 
-  const owners: EqualOwners<TDb>['owners'] = async (accountId, personId) => {
+  const owners: EqualOwners<TDb>['owners'] = async (accountId, personId, tx) => {
     if (!isId(accountId)) return null;
-    const all = await ownersOf(db, accountId);
+    const all = await ownersOf(tx ?? db, accountId);
     return all.includes(personId) ? all : null;
   };
 
@@ -247,7 +248,8 @@ export function equalOwners<TDb extends AnyDb>({
   });
 
   const invite: EqualOwners<TDb>['invite'] = async (accountId, personId, typed) => {
-    const email = plainEmail(typed);
+    // What a request's body holds is only said to be text.
+    const email = typeof typed === 'string' ? plainEmail(typed) : '';
     if (!/^[^\s@]+@[^\s@]+$/.test(email)) throw new RangeError('equal owners: an invitation goes to one email address');
     return transaction(async (tx) => {
       const account = await lockAs(tx, accountId, personId);
@@ -263,10 +265,10 @@ export function equalOwners<TDb extends AnyDb>({
     });
   };
 
-  const invitations: EqualOwners<TDb>['invitations'] = async (accountId, personId) => {
-    const everyone = await owners(accountId, personId);
+  const invitations: EqualOwners<TDb>['invitations'] = async (accountId, personId, tx) => {
+    const everyone = await owners(accountId, personId, tx);
     if (!everyone) return null;
-    const open = await db
+    const open = await (tx ?? db)
       .select()
       .from(sharedInvitations)
       .where(and(eq(sharedInvitations.accountId, accountId), gt(sharedInvitations.expiresAt, sql`now()`)))
@@ -376,15 +378,18 @@ export function equalOwners<TDb extends AnyDb>({
   const putBack: EqualOwners<TDb>['putBack'] = async (tx, accountId, personId, itemId) => {
     const account = await lockAs(tx, accountId, personId);
     if (!account) return false;
-    const back = await tx.delete(sharedDeletions).where(and(countingFor(account, personId), eq(sharedDeletions.itemId, itemId))).returning({ itemId: sharedDeletions.itemId });
+    // Not past its days, even while it is still there: in an account that is for yourself, that would tell this person that
+    // another owner has it still.
+    const back = await tx.delete(sharedDeletions).where(and(countingFor(account, personId), eq(sharedDeletions.itemId, itemId), gt(sharedDeletions.endsAt, sql`now()`))).returning({ itemId: sharedDeletions.itemId });
     return back.length > 0;
   };
 
-  const deleted: EqualOwners<TDb>['deleted'] = async (accountId, personId) => {
-    if (!(await owns(accountId, personId))) return null;
-    const [account] = await db.select().from(sharedAccounts).where(eq(sharedAccounts.id, accountId));
+  const deleted: EqualOwners<TDb>['deleted'] = async (accountId, personId, tx) => {
+    const on = tx ?? db;
+    if (!(await owns(accountId, personId, tx))) return null;
+    const [account] = await on.select().from(sharedAccounts).where(eq(sharedAccounts.id, accountId));
     if (!account) return null;
-    const rows = await db.select().from(sharedDeletions).where(countingFor(account, personId)).orderBy(sharedDeletions.endsAt, sharedDeletions.itemId);
+    const rows = await on.select().from(sharedDeletions).where(countingFor(account, personId)).orderBy(sharedDeletions.endsAt, sharedDeletions.itemId);
     return rows.map((row) => ({ itemId: row.itemId, deletedBy: row.personId, endsAt: row.endsAt.toISOString() }));
   };
 
@@ -413,9 +418,9 @@ export function equalOwners<TDb extends AnyDb>({
       return true;
     });
 
-  const closing: EqualOwners<TDb>['closing'] = async (accountId, personId) => {
-    if (!(await owns(accountId, personId))) return null;
-    const [account] = await db.select({ closing: sharedAccounts.closing }).from(sharedAccounts).where(eq(sharedAccounts.id, accountId));
+  const closing: EqualOwners<TDb>['closing'] = async (accountId, personId, tx) => {
+    if (!(await owns(accountId, personId, tx))) return null;
+    const [account] = await (tx ?? db).select({ closing: sharedAccounts.closing }).from(sharedAccounts).where(eq(sharedAccounts.id, accountId));
     return account?.closing ?? null;
   };
 
