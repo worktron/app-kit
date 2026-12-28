@@ -7,8 +7,8 @@
  *
  * The grant is a demo-only one: an Internal OAuth app in a Google Cloud project of its own, in the demo account's
  * Workspace, allowed once by the demo account (`app-kit google demo-grant`), never a service account, which can act as
- * every person in the domain. Its client and refresh token are one 1Password item in the agents vault, "Google demo
- * grant <address>", with the fields `client id`, `client secret` and `refresh token`.
+ * every person in the domain. Its client and refresh token are one 1Password item in the agents vault, named by
+ * `demoGrantItem`, with the fields `client id`, `client secret` and `refresh token`.
  */
 import { readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
@@ -54,9 +54,9 @@ export function readDemoFixtures(file: string): DemoFixtures {
   return fixtures as DemoFixtures;
 }
 
-/** The demo grant's 1Password item. */
+/** The demo grant's 1Password item. The address is written with " at ", since `op read` refuses a reference with an @. */
 export function demoGrantItem(address: string): string {
-  return `Google demo grant ${address}`;
+  return `Google demo grant ${address.replace('@', ' at ')}`;
 }
 
 export type DemoGrant = { clientId: string; clientSecret: string; refreshToken: string };

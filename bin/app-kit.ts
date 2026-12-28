@@ -100,7 +100,7 @@ const USAGE = `app-kit <part> <command>
                               goes to Trash and every event on its calendar is deleted
                               first; acts only on the account the demo grant is for
   google demo-grant <address> the owner's one-time step: allow the demo app (its client id
-                              and secret in 1Password, "Google demo grant <address>") in
+                              and secret in 1Password, "Google demo grant <address, with ' at ' for @>") in
                               <address>'s own Chrome, and save the refresh token beside them
   icons render [<drawings>] [--icon-set <set>]... [--tauri <src-tauri>] [--menu-bar <imageset>]
                [--extension <folder>] [--toolbar-color <#hex>] [--web <folder>]

@@ -142,7 +142,9 @@ test('the grant is read from its 1Password item in the agents vault', async () =
     read.push(reference)
     return `${reference.split('/').pop()}\n`
   })
-  expect(read).toEqual(['op://agents/Google demo grant demo@example.com/client id', 'op://agents/Google demo grant demo@example.com/client secret', 'op://agents/Google demo grant demo@example.com/refresh token'])
+  expect(read).toEqual(['op://agents/Google demo grant demo at example.com/client id', 'op://agents/Google demo grant demo at example.com/client secret', 'op://agents/Google demo grant demo at example.com/refresh token'])
+  // What 1Password's `op read` takes in a name; an @ is refused as "invalid character in secret reference".
+  for (const reference of read) expect(reference).toMatch(/^op:\/\/[\w .-]+\/[\w .-]+\/[\w .-]+$/)
   expect(got).toEqual({ clientId: 'client id', clientSecret: 'client secret', refreshToken: 'refresh token' })
 })
 
