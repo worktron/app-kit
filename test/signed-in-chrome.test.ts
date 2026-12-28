@@ -2,7 +2,7 @@ import { afterAll, expect, test } from 'bun:test'
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { driveArguments, keepSignedIn, lastUsedProfile, ordinaryUserAgent, signedInProfileFolder, signIn, staysSignedIn, windowWhereAsked, withProfile } from '../command-line/signed-in-chrome.ts'
+import { driveArguments, insideSandbox, keepSignedIn, lastUsedProfile, ordinaryUserAgent, signedInProfileFolder, signIn, staysSignedIn, windowWhereAsked, withProfile } from '../command-line/signed-in-chrome.ts'
 
 const dir = realpathSync(mkdtempSync(join(tmpdir(), 'app-kit-signed-in-chrome-')))
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
@@ -27,6 +27,14 @@ test('a headless run opens no window and keeps the debugging port on this Mac', 
   expect(args).toContain('--headless=new')
   expect(args).toContain('--remote-debugging-address=127.0.0.1')
   expect(args).not.toContain('--no-startup-window')
+})
+
+test('Chrome goes without its own sandbox only headless and only where the command says it is inside one, never with a window', () => {
+  expect(insideSandbox({ PUPPETEER_DANGEROUS_NO_SANDBOX: 'true' })).toBe(true)
+  expect(insideSandbox({})).toBe(false)
+  expect(driveArguments({ ...options, insideSandbox: true })).toContain('--no-sandbox')
+  expect(driveArguments(options)).not.toContain('--no-sandbox')
+  expect(driveArguments({ ...options, insideSandbox: true, window: { left: 0, top: 0, width: 800, height: 600 } })).not.toContain('--no-sandbox')
 })
 
 test('a run with a window opens none of its own, keeps drawing when covered, and has no automation switch', () => {

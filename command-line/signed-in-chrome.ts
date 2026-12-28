@@ -144,15 +144,25 @@ export function staysSignedIn(folder: string): string[] {
   return readFileSync(file, 'utf8').split('\n').map((line) => line.trim()).filter(Boolean)
 }
 
+/**
+ * Whether this command says it runs inside a sandbox where Chrome cannot start its own, as metamax's threads do, by the
+ * variable Puppeteer reads for the same thing.
+ */
+export function insideSandbox(env: Record<string, string | undefined> = process.env): boolean {
+  return env.PUPPETEER_DANGEROUS_NO_SANDBOX === 'true'
+}
+
 /** Where a run's one window goes and its size, in the screen's points, measured from the top left of the main display. */
 export type WindowPlace = { left: number; top: number; width: number; height: number }
 
 /**
  * Chrome's arguments for a run of `profile` at its inside profile `inside`, with DevTools on `port`. Headless with no
  * `window`; with one, an ordinary Chrome that opens no window of its own, so the run makes its one window where it
- * wants it, and that keeps drawing when nothing on the screen shows it.
+ * wants it, and that keeps drawing when nothing on the screen shows it. With `insideSandbox`, a headless Chrome starts
+ * without its own sandbox, which macOS refuses inside another one, so Chrome would crash as its first page opens (seen
+ * 2026-12-28). A run with a window, the owner's, always keeps Chrome's sandbox.
  */
-export function driveArguments(options: { profile: string; inside: string; port: number; userAgent: string; window?: WindowPlace }): string[] {
+export function driveArguments(options: { profile: string; inside: string; port: number; userAgent: string; window?: WindowPlace; insideSandbox?: boolean }): string[] {
   const common = [
     `--user-data-dir=${options.profile}`,
     `--profile-directory=${options.inside}`,
@@ -162,7 +172,7 @@ export function driveArguments(options: { profile: string; inside: string; port:
     '--no-first-run',
     '--no-default-browser-check',
   ]
-  if (!options.window) return ['--headless=new', ...common, '--window-size=1280,2000']
+  if (!options.window) return ['--headless=new', ...common, '--window-size=1280,2000', ...(options.insideSandbox ? ['--no-sandbox'] : [])]
   return [
     ...common,
     // Chrome opens a window of its own at start, in front, taking focus; with none, the run's window is made through
@@ -274,9 +284,10 @@ export async function drive(profile: string, log: Log, window?: WindowPlace): Pr
   const inside = lastUsedProfile(profile)
   const version = spawnSync(CHROME, ['--version'], { encoding: 'utf8' })
   if (version.status !== 0) throw new Error(`Google Chrome is not at ${CHROME}; install it from google.com/chrome.`)
-  const how = window ? `with one window at ${window.left},${window.top} sized ${window.width} by ${window.height}` : 'headless'
+  const sandboxed = insideSandbox()
+  const how = window ? `with one window at ${window.left},${window.top} sized ${window.width} by ${window.height}` : sandboxed ? 'headless, without its own sandbox since this command runs inside one,' : 'headless'
   log(`drive: starting Chrome ${how} at its profile "${inside}" with DevTools on 127.0.0.1:${port}`)
-  const chrome = spawn(CHROME, driveArguments({ profile, inside, port, userAgent: ordinaryUserAgent(version.stdout), window }), { stdio: 'ignore' })
+  const chrome = spawn(CHROME, driveArguments({ profile, inside, port, userAgent: ordinaryUserAgent(version.stdout), window, insideSandbox: sandboxed }), { stdio: 'ignore' })
   // Started at once, with nothing waited on between, so a caller killed while Chrome is still starting takes it too.
   let guard: Guard | undefined
   try {
