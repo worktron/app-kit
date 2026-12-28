@@ -72,6 +72,9 @@
     </main>
     <script>
       const settings = window.__APP_KIT_START_PAGE__;
+      // In an app that works in the background on Windows, an update asks the page before it ends the app: this page
+      // holds nothing to lose.
+      if (settings?.mayRestart) window.__APP_KIT_MAY_RESTART__ = () => 'yes';
       // How long a try waits for an answer, and how long before this page says what it is waiting for.
       const GIVE_UP_MS = 15000;
       const SAY_REACHING_MS = 2000;

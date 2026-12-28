@@ -57,7 +57,7 @@ export const APP_REPOSITORY = 'example/example-app';
 
 /**
  * An origin, and a checkout of it with the app at `folder` inside (the root by default), on main and up to date. With
- * `windowsWorkflow`, the root package.json names it, and origin is named as the app's GitHub repository, which git
+ * `windowsWorkflow`, the root package.json names it, beside a Mac release unless `windowsAlone`, and origin is named as the app's GitHub repository, which git
  * reaches at the origin folder. Each kind is made once, and every test gets a copy of its own to change.
  */
 export function macApp(place: string, options: MacAppOptions = {}) {
@@ -74,7 +74,7 @@ export function macApp(place: string, options: MacAppOptions = {}) {
   return { origin: join(place, 'origin.git'), checkout: join(place, 'checkout'), app: join(place, 'checkout', options.folder ?? '') };
 }
 
-type MacAppOptions = { config?: string; folder?: string; files?: Record<string, string>; windowsWorkflow?: string };
+type MacAppOptions = { config?: string; folder?: string; files?: Record<string, string>; windowsWorkflow?: string; windowsAlone?: boolean };
 
 /** The folder each kind of app was first made in, copied for every test after, since making one starts git over and over. */
 const madeApps = new Map<string, string>();
@@ -86,7 +86,7 @@ export function removeMadeApps() {
 }
 
 function makeMacApp(place: string, options: MacAppOptions) {
-  const root: Record<string, string> = options.windowsWorkflow ? { 'package.json': JSON.stringify({ name: 'example', 'app-kit': { 'mac-release': '.', 'windows-release': options.windowsWorkflow } }) } : {};
+  const root: Record<string, string> = options.windowsWorkflow ? { 'package.json': JSON.stringify({ name: 'example', 'app-kit': { ...(options.windowsAlone ? {} : { 'mac-release': '.' }), 'windows-release': options.windowsWorkflow } }) } : {};
   const seed = repository(join(place, 'seed'), {
     ...options.files,
     [join(options.folder ?? '', 'src-tauri/tauri.conf.json')]: options.config ?? tauriConfig(),
@@ -124,6 +124,10 @@ export type WindowsWorld = {
   dispatch?: RunResult;
   /** gh run watch's answer, or what answers it, which may hold it. */
   watch?: RunResult | (() => Promise<RunResult>);
+  /** gh run view's answer about a run whose watch failed: that it ended in failure by default. */
+  view?: RunResult;
+  /** gh run download's answer, when it fails. */
+  download?: RunResult;
   /** Changes made to the report the run writes. */
   report?: Record<string, unknown>;
   /** The installers the artifact holds, by name; the one signed installer by default. */
@@ -243,9 +247,11 @@ export function macRunner(app: string, world: MacWorld = {}) {
       if (typeof watch === 'function') return watch();
       return watch ?? ok(`Run Windows release (${WINDOWS_RUN_ID}) completed with 'Success'\n`);
     }
+    if (program === 'gh' && words.startsWith('run view')) return windows.view ?? ok('completed failure\n');
     if (program === 'gh' && words.startsWith('run cancel') && windows.cancel) return windows.cancel(command);
     if (program === 'gh' && words.startsWith('run cancel')) return ok(`Request to cancel workflow ${args[2]} submitted.\n`);
     if (program === 'gh' && words.startsWith('run download')) {
+      if (windows.download) return windows.download;
       const folder = flag('-D');
       mkdirSync(folder, { recursive: true });
       const installers = windows.installers ?? { [`Example App_${dispatched!.version}_x64-setup.exe`]: INSTALLER };

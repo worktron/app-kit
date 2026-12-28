@@ -37,12 +37,20 @@ pub(crate) const MISSING_DEEP_LINK: &str = "app-kit's window on Windows takes de
 #[cfg(target_os = "windows")]
 pub fn single_instance<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     builder
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            // The arguments can hold a sign-in ticket, so they are not logged.
-            log::info!("another copy of the app was started, so it handed over and quit, and this window comes forward");
-            bring_forward(app);
-        }))
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| another_copy(app, &args)))
         .plugin(registered_first())
+}
+
+/// Another copy of the app was started with `args` and quit: the person opened the app, so the window comes forward,
+/// unless Windows started that copy at sign-in, when nobody asked for a window. The arguments can hold a sign-in ticket,
+/// so they are not logged.
+fn another_copy<R: Runtime>(app: &AppHandle<R>, args: &[String]) {
+    if crate::launch::at_sign_in(args) {
+        log::info!("Windows started another copy of the app at sign-in, so it quit, and this window stays as it is");
+        return;
+    }
+    log::info!("another copy of the app was started, so it handed over and quit, and this window comes forward");
+    bring_forward(app);
 }
 
 /// The plugin after single-instance that marks it registered first: a plugin of the app's started before it means the
@@ -107,9 +115,10 @@ pub(crate) fn close_opened<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// Brings the window to the front, out of the taskbar if it was minimized.
+/// Brings the window to the front, out of the taskbar if it was minimized, and back if it was hidden.
 pub(crate) fn bring_forward<R: Runtime>(app: &AppHandle<R>) {
     if let Some(window) = app.get_webview_window(MAIN) {
+        crate::background::showing(app);
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
@@ -125,6 +134,17 @@ mod tests {
 
     fn site() -> Site {
         Site::new("https://app.example.com".parse().unwrap()).scheme("com.example.app")
+    }
+
+    #[test]
+    fn a_second_copy_opens_the_window_unless_windows_started_it_at_sign_in() {
+        use crate::background::stand_in::{app, StandIn, PACE};
+        let data = crate::test_support::Folder::new("second-copy");
+        let app = app(&StandIn::default(), &["--app-kit-hidden"], true, &data, None, PACE);
+        another_copy(app.handle(), &["app.exe".into(), "--app-kit-hidden".into()]);
+        assert!(crate::background::never_shown(app.handle()));
+        another_copy(app.handle(), &["app.exe".into()]);
+        assert!(!crate::background::never_shown(app.handle()));
     }
 
     const LINK: &str = "com.example.app://sign-in?ticket=abc.def_1&nonce=0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0";

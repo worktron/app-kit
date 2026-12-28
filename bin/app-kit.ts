@@ -156,13 +156,19 @@ const USAGE = `app-kit <part> <command>
                               as the next release in the public GitHub repository its
                               updater asks, which every installed copy then offers as an
                               update; --token-only reads the keys only through the
-                              keychain's 1Password token, never the signed-in op
+                              keychain's 1Password token, never the signed-in op;
+                              an app whose root package.json declares
+                              "app-kit": { "windows-release": "<workflow file>" } and no
+                              Mac release ships only on Windows: its workflow's signed
+                              installer is what is published, and nothing when it fails
   mac watch [--gh-user <login>] [--owner <login>]... [<git url>[#<folder>]...]
                               one pass: for each app whose main moved and changed its Mac
                               app since its last release, release main's commit from a
                               clone of its own; the apps are those named, and each one in
                               an --owner account's own repositories whose root package.json
-                              declares "app-kit": { "mac-release": "<folder>" }; gh asks and
+                              declares "app-kit": { "mac-release": "<folder>" }, or
+                              "windows-release" alone for an app that ships only on
+                              Windows; gh asks and
                               publishes as <login>; one line per decision in
                               ~/.local/state/app-kit/mac-release/mac-release.log;
                               exits 1 when a step failed for any app
@@ -217,12 +223,15 @@ const USAGE = `app-kit <part> <command>
                               ~/.local/state/app-kit/testflight/testflight.log;
                               exits 1 when a step failed for any app
   updates set-up [--identity <fingerprint>]
-                              from an app's checkout: set up every Mac and iPhone or
-                              Apple TV shell it holds so each landing reaches installed
+                              from an app's checkout: set up every Mac, Windows and
+                              iPhone or Apple TV shell it holds so each landing reaches installed
                               copies and TestFlight with nobody running anything: a Mac
                               app's public releases repository, its update key in
                               1Password's TestFlight vault, its updater settings and
                               signing identity, then "app-kit": { "mac-release": … }; an
+                              app that ships only on Windows the same, less the
+                              identity, then "windows-release" once its workflow is
+                              there; an
                               iPhone app's "app-kit": { "testflight": … } and its
                               export-compliance answer; checks the App Store icon and
                               App Store Connect's app record and tester group; never

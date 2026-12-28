@@ -369,6 +369,9 @@ function writtenOut(item: unknown): string | null {
   return `${own}${name === undefined ? '' : `=${name}`}${((shared as string[] | undefined) ?? []).map((each) => `+${each}`).join('')}`;
 }
 
+/** Which entries a root package.json declares for a watcher, `cloneUrl` the address its repository is cloned from. */
+export type Declared = (packageJson: string, cloneUrl: string) => string[];
+
 /** The address a found app is cloned from: SSH, since fetching over https would go through gh's active account. */
 export const sshCloneUrl = (nameWithOwner: string) => `git@github.com:${nameWithOwner}.git`;
 
@@ -403,13 +406,13 @@ type DeclaredAppsPage = {
 };
 
 /**
- * The apps the owners' repositories declare for `key` in their root package.json on main, by asking GitHub's GraphQL API
+ * The apps the owners' repositories declare in their root package.json on main, as `declared` reads it, by asking GitHub's GraphQL API
  * through gh, whose environment `env` holds the token that reads them; or why the question failed. A repository another
  * account owns is never one of them, whatever GitHub answers, since the watcher signs and publishes what it builds.
  */
 export async function declaredApps(input: {
   owners: string[];
-  key: string;
+  declared: Declared;
   run: Run;
   env: Env;
   cloneUrl?: (nameWithOwner: string) => string;
@@ -434,7 +437,7 @@ export async function declaredApps(input: {
       if (page.errors?.length || !repositories) return { failed: `GitHub did not list ${owner}'s repositories: ${page.errors?.[0]?.message ?? 'no such account'}` };
       for (const node of repositories.nodes) {
         if (node.owner.login.toLowerCase() !== owner.toLowerCase() || typeof node.object?.text !== 'string') continue;
-        for (const entry of declaredEntries(node.object.text, input.key, cloneUrl(node.nameWithOwner))) apps.push({ entry, head: node.ref?.target.oid ?? null });
+        for (const entry of input.declared(node.object.text, cloneUrl(node.nameWithOwner))) apps.push({ entry, head: node.ref?.target.oid ?? null });
       }
       after = repositories.pageInfo.hasNextPage ? repositories.pageInfo.endCursor : null;
     } while (after);
@@ -498,14 +501,14 @@ export async function ghEnv(account: GhAccount, env: Env, line: (message: string
 type FoundRecord = { apps: string[]; githubFailingSince: string | null };
 
 /**
- * The apps the owners' repositories declare for `key`, with a line for each app that starts or stops being watched,
+ * The apps the owners' repositories declare, as `declared` reads each package.json, with a line for each app that starts or stops being watched,
  * `what` naming the declaration in those lines ("a Mac release"). When GitHub cannot be asked, the apps found last,
  * with their heads unknown so each is fetched as before, and a line when the failing starts and one when it ends.
  * `recordFile` keeps the apps found last.
  */
 export async function findDeclaredApps(input: GhAccount & {
   owners: string[];
-  key: string;
+  declared: Declared;
   what: string;
   env: Env;
   cloneUrl?: (nameWithOwner: string) => string;
@@ -521,7 +524,7 @@ export async function findDeclaredApps(input: GhAccount & {
   }
   const save = (record: FoundRecord) => writeFileSync(input.recordFile, `${JSON.stringify(record, null, 2)}\n`);
   const env = await ghEnv(input, input.env, (message) => line('github', message));
-  const found = typeof env === 'string' ? { failed: env } : await declaredApps({ owners: input.owners, key: input.key, run: input.run, env, cloneUrl: input.cloneUrl });
+  const found = typeof env === 'string' ? { failed: env } : await declaredApps({ owners: input.owners, declared: input.declared, run: input.run, env, cloneUrl: input.cloneUrl });
   const asking = `asking GitHub which apps declare ${input.what}`;
   if ('failed' in found) {
     if (!last.githubFailingSince) {

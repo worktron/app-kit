@@ -6,7 +6,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, setDefaul
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { RunOptions, RunResult } from '../command-line/run.ts';
-import { builtFrom, countsAsMacApp, decide, watch, type Limits } from '../tauri/mac-release/watch.ts';
+import { builtFrom, countsAsMacApp, decide, releasedEntries, watch, type Limits } from '../tauri/mac-release/watch.ts';
 import { declaredEntries, repositoryOf } from '../tauri/watch-main.ts';
 import { tauriConfig, releaseNotFound } from './mac-release-stand-in.ts';
 import { commit, exit, git, GIT_IDENTITY_ENV, headOf, ok, pathWithGitItself, repository, scratch, standInRunner } from './testflight-stand-in.ts';
@@ -545,7 +545,7 @@ describe('apps that declare a Mac release in their own repository', () => {
     github([EXAMPLE_APP]);
     const stand = await pass({ owners: ['example'] });
     expect(logLines()).toEqual([
-      `${at(START)} watching: main's package.json declares a Mac release from the repository's root`,
+      `${at(START)} watching: main's package.json declares a Mac or Windows release from the repository's root`,
       `${at(START)} releasing ${short(head())}: app files changed since v0.1.3 (${short(firstCommit)}) (package.json, src/app.ts)`,
       `${at(START)} released 0.1.4 from ${short(head())}`,
     ]);
@@ -565,7 +565,7 @@ describe('apps that declare a Mac release in their own repository', () => {
     );
     const stand = await pass({ owners: ['example'] });
     expect(stand.named('graphql')).toHaveLength(2);
-    expect(logLines().filter((line) => line.includes('watching'))).toEqual([`${at(START)} watching: main's package.json declares a Mac release from the repository's root`]);
+    expect(logLines().filter((line) => line.includes('watching'))).toEqual([`${at(START)} watching: main's package.json declares a Mac or Windows release from the repository's root`]);
     expect(stand.named('git clone').map((call) => call.command.at(-2))).toEqual([`file://${origin}`]);
   });
 
@@ -576,7 +576,7 @@ describe('apps that declare a Mac release in their own repository', () => {
     commit(timescale, { 'desktop/src/app.ts': 'export {};\n' });
     github([{ nameWithOwner: 'example/timescale' }]);
     const stand = await pass({ owners: ['example'] });
-    expect(logLines()[0]).toBe(`${new Date(START).toISOString()} timescale: watching: main's package.json declares a Mac release from desktop/`);
+    expect(logLines()[0]).toBe(`${new Date(START).toISOString()} timescale: watching: main's package.json declares a Mac or Windows release from desktop/`);
     expect(stand.named('mac release')[0]!.options.cwd).toBe(join(folder(), 'timescale/checkout/desktop'));
   });
 
@@ -596,7 +596,7 @@ describe('apps that declare a Mac release in their own repository', () => {
     await pass({ owners: ['example'] });
     commit(origin, { 'package.json': '{}\n' });
     const stand = await pass({ owners: ['example'] });
-    expect(logLines().at(-1)).toBe(`${at(START)} no longer watching: main's package.json declares no Mac release, or the repository is archived or gone`);
+    expect(logLines().at(-1)).toBe(`${at(START)} no longer watching: main's package.json declares no Mac or Windows release, or the repository is archived or gone`);
     expect(stand.named('git fetch')).toEqual([]);
   });
 
@@ -612,16 +612,16 @@ describe('apps that declare a Mac release in their own repository', () => {
     // The pass says it had a failure, though the app it watched released.
     expect(failures).toBe(1);
     expect(logLines().filter((line) => line.includes(' github: '))).toEqual([
-      `${new Date(START).toISOString()} github: failed: asking GitHub which apps declare a Mac release: gh could not ask GitHub about example's repositories: HTTP 502: Bad Gateway (https://api.github.com/graphql); watching the 1 apps found last, with a line when it works`,
+      `${new Date(START).toISOString()} github: failed: asking GitHub which apps declare a Mac or Windows release: gh could not ask GitHub about example's repositories: HTTP 502: Bad Gateway (https://api.github.com/graphql); watching the 1 apps found last, with a line when it works`,
     ]);
     await pass({ owners: ['example'] });
     expect(logLines().filter((line) => line.includes(' github: '))).toHaveLength(1);
     githubAnswer = working;
     await pass({ owners: ['example'] });
     expect(logLines().filter((line) => line.includes('github: ') || line.includes('watching'))).toEqual([
-      `${at(START)} watching: main's package.json declares a Mac release from the repository's root`,
+      `${at(START)} watching: main's package.json declares a Mac or Windows release from the repository's root`,
       expect.stringContaining('github: failed: asking GitHub'),
-      `${new Date(START).toISOString()} github: asking GitHub which apps declare a Mac release works again (failing since ${new Date(START).toISOString()})`,
+      `${new Date(START).toISOString()} github: asking GitHub which apps declare a Mac or Windows release works again (failing since ${new Date(START).toISOString()})`,
     ]);
   });
 
@@ -637,7 +637,7 @@ describe('apps that declare a Mac release in their own repository', () => {
     ];
     const stand = await pass({ owners: ['example'] });
     expect(logLines().filter((line) => line.includes(' github: '))).toEqual([
-      `${new Date(START + 33_200).toISOString()} github: failed: asking GitHub which apps declare a Mac release: gh has no token for example-owner: no output (asked 3 times, 5 seconds apart: stopped after 30.0 seconds, at its limit of 30 seconds, exited 0 with no token after 0.2 seconds, exited 1 after 3.0 seconds); watching the 1 apps found last, with a line when it works`,
+      `${new Date(START + 33_200).toISOString()} github: failed: asking GitHub which apps declare a Mac or Windows release: gh has no token for example-owner: no output (asked 3 times, 5 seconds apart: stopped after 30.0 seconds, at its limit of 30 seconds, exited 0 with no token after 0.2 seconds, exited 1 after 3.0 seconds); watching the 1 apps found last, with a line when it works`,
     ]);
     expect(stand.named('graphql')).toEqual([]);
     expect(stand.named('mac release')).toHaveLength(1);
@@ -650,7 +650,7 @@ describe('apps that declare a Mac release in their own repository', () => {
     await pass({ owners: ['nobody'] });
     expect(failures).toBe(1);
     expect(logLines()).toEqual([
-      `${new Date(START).toISOString()} github: failed: asking GitHub which apps declare a Mac release: GitHub did not list nobody's repositories: no such account; watching the 0 apps found last, with a line when it works`,
+      `${new Date(START).toISOString()} github: failed: asking GitHub which apps declare a Mac or Windows release: GitHub did not list nobody's repositories: no such account; watching the 0 apps found last, with a line when it works`,
     ]);
   });
 
@@ -734,6 +734,58 @@ describe('apps that declare a Mac release in their own repository', () => {
     for (const item of [{ folder: 'ipad', shard: ['x'] }, { folder: 'ipad', shared: 'x' }, { folder: 7 }, { name: 'x' }]) {
       expect(declaredEntries(JSON.stringify({ 'app-kit': { testflight: [item] } }), 'testflight', 'u')).toEqual([`u#${JSON.stringify(item)}`]);
     }
+  });
+});
+
+describe('apps that ship only on Windows', () => {
+  const windows = (extra: Record<string, unknown> = {}) => `${JSON.stringify({ name: 'example-app', 'app-kit': { 'windows-release': 'windows-release.yml', ...extra } }, null, 2)}\n`;
+  const config = tauriConfig((settings) => {
+    settings.bundle = { active: true, targets: ['nsis'] };
+    // A window onto a hosted site: only its Tauri folder, its package file and its workflow are the app.
+    settings.build = { frontendDist: 'https://app.example.com' };
+  });
+
+  test('one that declares a Windows release and no Mac one is found and released from its root, with no Mac identity', async () => {
+    commit(origin, { 'package.json': windows(), 'src-tauri/tauri.conf.json': config });
+    github([EXAMPLE_APP]);
+    const stand = await pass({ owners: ['example'] });
+    expect(logLines()).toEqual([
+      `${at(START)} watching: main's package.json declares a Mac or Windows release from the repository's root`,
+      `${at(START)} releasing ${short(head())}: app files changed since v0.1.3 (${short(firstCommit)}) (package.json, src-tauri/tauri.conf.json)`,
+      `${at(START)} released 0.1.4 from ${short(head())}`,
+    ]);
+    expect(failures).toBe(0);
+    expect(stand.named('mac release')[0]!.options.cwd).toBe(join(folder(), 'example-app/checkout'));
+  });
+
+  test('a build that failed is held, and a landed fix to its workflow is built at once', async () => {
+    commit(origin, { 'package.json': windows(), 'src-tauri/tauri.conf.json': config });
+    github([EXAMPLE_APP]);
+    releaseAnswer = () => exit(3, '[mac release] Example App 0.1.4 ships only on Windows and its installer is not ready, so nothing is published: the Windows run 4242 failed\n');
+    await pass({ owners: ['example'] });
+    expect(logLines().at(-1)).toStartWith(`${at(START)} held: ${short(head())}'s Windows installer was not built or was refused: Example App 0.1.4 ships only on Windows`);
+    commit(origin, { '.github/workflows/test.yml': 'name: Tests\n' });
+    expect((await pass({ owners: ['example'] })).named('mac release')).toEqual([]);
+    releaseAnswer = () => ok('[mac release] published Example App 0.1.4: https://example.com\n');
+    commit(origin, { '.github/workflows/windows-release.yml': 'name: Windows release\n' });
+    const stand = await pass({ owners: ['example'] });
+    expect(stand.named('mac release')).toHaveLength(1);
+    expect(logLines().at(-1)).toBe(`${at(START)} released 0.1.4 from ${short(head())}`);
+  });
+
+  test('one whose config names a Mac signing identity is held until it says which it means, never released for the Mac undeclared', async () => {
+    commit(origin, { 'package.json': windows() });
+    github([EXAMPLE_APP]);
+    const stand = await pass({ owners: ['example'] });
+    expect(stand.named('mac release')).toEqual([]);
+    expect(logLines().at(-1)).toBe(`${at(START)} held: ${short(head())}: the root package.json declares only a Windows release, and src-tauri/tauri.conf.json names a Mac signing identity: add "mac-release" beside it, or take the identity out; held until main moves`);
+  });
+
+  test('an app that declares both is one entry, its Mac release, and one that declares Windows alone is its root', () => {
+    expect(releasedEntries(windows({ 'mac-release': 'app' }), 'u')).toEqual(['u#app']);
+    expect(releasedEntries(windows(), 'u')).toEqual(['u']);
+    expect(releasedEntries(declares('.'), 'u')).toEqual(['u']);
+    for (const none of ['{}', 'null', '[1]', 'not json', '{ "app-kit": 3 }']) expect(releasedEntries(none, 'u')).toEqual([]);
   });
 });
 

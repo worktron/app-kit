@@ -113,9 +113,8 @@ test('the Mac window tells the page where an update stands under the names its h
   expect(constant(rust, 'MAY_RESTART')).toBe(MAY_RESTART);
   const answers = rust.match(/const MAY_RESTART_ANSWERS: \[&str; \d\] = \[([^\]]*)\];/)?.[1];
   expect(answers?.split(',').map((answer) => answer.trim().replaceAll('"', ''))).toEqual([...MAY_RESTART_ANSWERS]);
-  const mac = read('src/mac.rs');
-  expect(constant(mac, 'UPDATED_FLAG')).toBe(UPDATED_FLAG);
-  expect(constant(mac, 'UPDATED_EVENT')).toBe(UPDATED_EVENT);
+  expect(constant(rust, 'UPDATED_FLAG')).toBe(UPDATED_FLAG);
+  expect(constant(rust, 'UPDATED_EVENT')).toBe(UPDATED_EVENT);
 });
 
 test("the Mac menu hands the page Settings, Sign Out and Find under the names its hook reads", () => {
@@ -163,6 +162,9 @@ test('the window hands the start page its settings under the name the page reads
     expect(startPage).toContain(`settings.${key}`);
     expect(rust).toContain(`"${key}": `);
   }
+  // An app that works in the background on Windows asks the page before an update ends the app, and this one never holds it.
+  expect(rust).toContain('settings["mayRestart"] = true.into();');
+  expect(startPage).toContain(`if (settings?.mayRestart) window.${MAY_RESTART} = () => '${MAY_RESTART_ANSWERS[0]}';`);
   expect(readFileSync(join(import.meta.dir, '../server/start/index.ts'), 'utf8')).toContain(`app.get('${START_PAGE_HEALTH}'`);
 });
 
@@ -334,6 +336,14 @@ test('the README shows the shell that plugin/tests/readme.rs compiles', () => {
   const section = readme.split('### A window onto the hosted site')[1]!.split('\n### ')[0]!;
   const shell = section.match(/```rust\n([\s\S]*?)```/)![1]!;
   expect(read('tests/readme.rs')).toContain(shell);
+});
+
+test('the README shows the menu by the clock that plugin/tests/readme_background.rs compiles', () => {
+  const readme = readFileSync(join(import.meta.dir, '../README.md'), 'utf8');
+  const section = readme.split('#### Working in the background on Windows')[1]!.split('\n### ')[0]!;
+  const menu = section.match(/```rust\n([\s\S]*?)```/)![1]!;
+  expect(read('tests/readme_background.rs')).toContain(menu);
+  expect(readFileSync(join(import.meta.dir, '../.github/workflows/windows-window-test.yml'), 'utf8')).toContain('--test readme_background');
 });
 
 // On Windows a second copy of the app runs every plugin registered before single-instance before it quits, and the

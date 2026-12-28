@@ -881,6 +881,82 @@ test('a Mac release that fails after starting the Windows run cancels it and pub
   expect(result.named('run cancel').map((call) => call.command.slice(0, 6))).toEqual([['gh', 'run', 'cancel', String(WINDOWS_RUN_ID), '--repo', APP_REPOSITORY]]);
 });
 
+// An app that ships only on Windows: its root package.json names a Windows workflow and no Mac release.
+
+/** tauri.conf.json as such an app writes it, with no Mac signing identity. */
+const windowsConfig = tauriConfig((config) => {
+  config.bundle = { active: true, targets: ['nsis'] };
+});
+
+async function windowsAloneRelease(windows: MacWorld['windows'] = {}, world: MacWorld = {}, where = place.folder) {
+  const { checkout, app } = macApp(where, { windowsWorkflow: WORKFLOW, windowsAlone: true, config: windowsConfig });
+  const head = git(checkout, 'rev-parse', 'HEAD');
+  const result = await runRelease(app, { ...world, windows }, noWait);
+  const files = result.published[0]?.files ?? {};
+  const latest = files['latest.json'] ? (JSON.parse(files['latest.json']) as { version: string; platforms: Record<string, { signature: string; url: string }> }) : null;
+  return { ...result, head, files, latest };
+}
+
+test('an app that ships only on Windows is released by the same command: its checked installer, signed here, and nothing of the Mac', async () => {
+  const result = await windowsAloneRelease();
+  expect(result.failed).toEqual([]);
+  expect(result.code).toBe(0);
+  expect(result.named('workflow run')[0]!.command).toEqual(['gh', 'workflow', 'run', WORKFLOW, '--repo', APP_REPOSITORY, '--ref', 'main', '-f', 'version=0.1.9', '-f', `commit=${result.head}`]);
+  expect(Object.keys(result.files)).toEqual([INSTALLER_NAME, `${INSTALLER_NAME}.sig`, 'latest.json']);
+  expect(result.files[INSTALLER_NAME]).toBe(INSTALLER);
+  expect(result.latest).toEqual({
+    version: '0.1.9',
+    pub_date: '2026-11-05T12:00:00Z',
+    platforms: { 'windows-x86_64': { signature: signatureFile('0.1.9'), url: `https://github.com/${REPOSITORY}/releases/download/v0.1.9/${INSTALLER_NAME}` } },
+  } as typeof result.latest);
+  // The watcher reads the commit from the notes, and the version from the published line.
+  expect(result.published[0]!.command).toContain(`Example App for Windows 0.1.9, built from ${result.head.slice(0, 7)} (${result.head}).`);
+  expect(result.printed.join('\n')).toMatch(/^published .* (\d+\.\d+\.\d+): /m);
+  // No identity is looked for, nothing is built here, notarized or tried on a worker Mac.
+  for (const program of ['security', 'tauri build', 'codesign', 'stapler', 'spctl', 'worker-run', 'run cancel']) expect(result.named(program)).toEqual([]);
+  // The update key reaches the signer's environment alone.
+  const [signer] = result.named('signer sign');
+  expect(signer!.options.env?.TAURI_SIGNING_PRIVATE_KEY).toBe(PRIVATE_KEY);
+  for (const call of result.calls.filter((call) => call !== signer)) expect(Object.values(call.options.env ?? {})).not.toContain(PRIVATE_KEY);
+});
+
+test.each([
+  ['the run failed', { watch: exit(1, 'completed with failure\n') }, 3, /the Windows run 4242 failed/],
+  ['the run was not done in its time', { watch: { ...exit(-1, ''), timedOut: true } }, 3, /not done 40 minutes after/],
+  ['Windows does not call the signature valid', { report: { status: 'NotSigned' } }, 3, /"NotSigned", not Valid/],
+  ['the run kept no installer', { download: exit(1, 'no artifact matches any of the names or patterns provided\n') }, 3, /could not download/],
+  ['the workflow names its run otherwise', { listed: false }, 3, /but no run titled/],
+  ['the connection was lost while the run went on', { watch: exit(1, 'error connecting to api.github.com\n'), view: ok('in_progress \n') }, 1, /error connecting/],
+  ['GitHub cannot be asked how the run ended', { watch: exit(1, 'error connecting to api.github.com\n'), view: exit(1, 'error connecting to api.github.com\n') }, 1, /error connecting/],
+  ['the download broke off', { download: exit(1, 'unexpected EOF\n') }, 1, /unexpected EOF/],
+  ['the workflow could not be started', { dispatch: exit(1, 'HTTP 502: Bad Gateway\n') }, 1, /gh could not start/],
+] as const)('when %s, an app that ships only on Windows publishes nothing, and the exit says whether the same code would fail again', async (_case, windows, code, why) => {
+  const result = await windowsAloneRelease(windows);
+  expect(result.published).toEqual([]);
+  expect(result.failed[0]).toStartWith('Example App 0.1.9 ships only on Windows and its installer is not ready, so nothing is published: ');
+  expect(result.failed[0]).toMatch(why);
+  expect(result.code).toBe(code);
+  expect(result.named('release download')).toEqual([]);
+});
+
+test('its releases repository must still be public, and its workflow a plain file name', async () => {
+  const hidden = await windowsAloneRelease({}, { repo: ok('{"isEmpty":false,"viewerPermission":"ADMIN","visibility":"PRIVATE"}\n') });
+  expect(hidden.code).toBe(1);
+  expect(hidden.failed[0]).toContain('is private, so installed copies could not read its releases: make it public');
+  const { app } = macApp(join(place.folder, 'named'), { windowsWorkflow: '../steal.yml', windowsAlone: true, config: windowsConfig });
+  const named = await runRelease(app, {}, noWait);
+  expect(named.code).toBe(3);
+  expect(named.failed[0]).toContain('not a workflow file');
+  expect(named.named('workflow run')).toEqual([]);
+});
+
+test('an app whose config names a Mac signing identity is still released for the Mac by hand, with no Mac release declared', async () => {
+  const { app } = macApp(place.folder, { windowsWorkflow: WORKFLOW, windowsAlone: true });
+  const result = await runRelease(app, {}, noWait);
+  expect(result.code).toBe(0);
+  expect(result.published[0]!.command).toContain('Example App for Mac and Windows 0.1.9');
+});
+
 test('the Windows workflow is read from the root package.json, and the app repository from origin', () => {
   expect(readWindowsWorkflow(join(place.folder, 'none'))).toBeNull();
   writeFileSync(join(place.folder, 'package.json'), JSON.stringify({ 'app-kit': { 'windows-release': '../steal.yml' } }));

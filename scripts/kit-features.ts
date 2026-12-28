@@ -8,7 +8,7 @@
 // It reads what landed (the ref scripts/apps.ts reads) and Apple's copy of a site's association file; it changes nothing.
 
 import { posix } from 'node:path'
-import { ENCRYPTION_KEY, MAC_RELEASE_KEY, shellsOf, TESTFLIGHT_KEY, type Shell } from '../tauri/updates-set-up/needs.ts'
+import { ENCRYPTION_KEY, MAC_RELEASE_KEY, shellsOf, TESTFLIGHT_KEY, WINDOWS_RELEASE_KEY, type Shell } from '../tauri/updates-set-up/needs.ts'
 
 /** An app's files as they landed at one ref. */
 export type Landed = {
@@ -558,7 +558,6 @@ const FIND: Feature = {
 // a GitHub workflow has the Mac release sign and publish that installer too, so its Windows copies update themselves,
 // once the root package.json names the workflow (README's "Windows releases"). An app with no workflow that runs on
 // Windows is not asked.
-const WINDOWS_RELEASE_KEY = 'windows-release'
 /** The root package.json's `"app-kit"` settings, or none when it is missing or not JSON. */
 function rootAppKit(app: Landed): Record<string, unknown> {
   if (!app.tracked.includes('package.json')) return {}
@@ -594,6 +593,14 @@ const MAC_UPDATES_SET_UP: Feature = {
   names: [MAC_RELEASE_KEY, 'requireSignedVersion', 'updates set-up'],
   appliesTo: (app) => shellsOf(app).some((shell) => shell.kind === 'mac'),
   present: async (app) => shellLacks(app, 'mac'),
+}
+// An app that ships only on Windows is released by the same command and watcher once its files name its workflow.
+const WINDOWS_SET_UP: Feature = {
+  feature: 'Windows releases set up in its files',
+  readme: 'Windows releases',
+  names: [WINDOWS_RELEASE_KEY, 'requireSignedVersion', 'updates set-up'],
+  appliesTo: (app) => shellsOf(app).some((shell) => shell.kind === 'windows'),
+  present: async (app) => shellLacks(app, 'windows'),
 }
 const TESTFLIGHT_SET_UP: Feature = {
   feature: 'TestFlight set up in its files',
@@ -818,6 +825,7 @@ export const FEATURES: Feature[] = [
   FIND,
   WINDOWS_UPDATES,
   MAC_UPDATES_SET_UP,
+  WINDOWS_SET_UP,
   TESTFLIGHT_SET_UP,
   SWIFT_UPDATES,
   TOOLBAR_ICON,

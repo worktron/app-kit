@@ -14,9 +14,6 @@ const NEWER_BUILD_EVENT: &str = "app-kit-newer-build";
 /// The flag and window event that tell the page whether the window is in full screen, where its buttons hide.
 const FULL_SCREEN_FLAG: &str = "__APP_KIT_FULL_SCREEN__";
 const FULL_SCREEN_EVENT: &str = "app-kit-full-screen";
-/// The flag and window event that tell the page the version the app updated to, after a restart from an older one.
-const UPDATED_FLAG: &str = "__APP_KIT_UPDATED__";
-const UPDATED_EVENT: &str = "app-kit-updated";
 
 pub(crate) fn is_restart_link(url: &Url, scheme: Option<&str>) -> bool {
     scheme.is_some_and(|scheme| url.scheme() == scheme) && url.host_str() == Some(RESTART_HOST)
@@ -62,11 +59,6 @@ impl Launched {
 
 pub(crate) fn newer_build_script() -> String {
     format!("window.{NEWER_BUILD_FLAG} = true; window.dispatchEvent(new Event({NEWER_BUILD_EVENT:?}));")
-}
-
-/// The script that tells the page the app updated to `version` since the copy before it: the update line says so.
-pub(crate) fn updated_script(version: &str) -> String {
-    format!("window.{UPDATED_FLAG} = {version:?}; window.dispatchEvent(new Event({UPDATED_EVENT:?}));")
 }
 
 pub(crate) fn full_screen_script(full_screen: bool) -> String {

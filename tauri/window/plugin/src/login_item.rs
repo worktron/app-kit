@@ -206,13 +206,9 @@ impl LoginItems for ThisMac {
     }
 }
 
-/// Writes the mark that the app has set open at login once, with why, under another name first and renamed into
-/// place, so no launch reads half of one.
+/// Writes the mark that the app has set open at login once, with why.
 fn write_mark(data: &Path, why: &str) -> std::io::Result<()> {
-    std::fs::create_dir_all(data)?;
-    let writing = data.join(format!("{MARK}.writing"));
-    std::fs::write(&writing, format!("{why}\n"))?;
-    std::fs::rename(&writing, data.join(MARK))
+    crate::kept::write_whole(data, MARK, &format!("{why}\n"))
 }
 
 /// Writes the mark, and says in the log when it could not.

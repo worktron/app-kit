@@ -27,7 +27,8 @@
 //!   selected in Finder, never opened (downloads.rs);
 //! - on Windows: one copy of the app, so desktop sign-in's link, which Windows hands a second copy, reaches the window,
 //!   which comes forward (windows.rs), and the window shown only once it is back where it was and inside its screen. Closing it quits the app,
-//!   as Windows apps do, and the Mac's menu bar, Settings window and updates are not there.
+//!   as Windows apps do, unless the app asks to work in the background, which adds an icon by the clock, a start at
+//!   sign-in and updates by themselves (background.rs). The Mac's menu bar and Settings window are not there.
 //!
 //! Each decision is logged by host only, never a path, query or fragment, where a sign-in ticket can be. README.md's
 //! "A window onto the hosted site" shows an app's shell.
@@ -37,6 +38,11 @@ mod fit;
 mod links;
 mod sign_in;
 
+#[cfg(target_os = "windows")]
+pub mod background;
+#[cfg(all(test, not(target_os = "windows")))]
+mod background;
+
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(any(target_os = "ios", target_os = "android"))]
@@ -45,6 +51,10 @@ mod iphone;
 mod downloads;
 #[cfg(target_os = "macos")]
 mod find;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod kept;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod launch;
 #[cfg(target_os = "macos")]
 mod login_item;
 #[cfg(target_os = "macos")]
@@ -59,6 +69,8 @@ mod menu_walk;
 mod relaunch;
 #[cfg(target_os = "macos")]
 mod settings;
+#[cfg(any(target_os = "windows", test))]
+mod sign_in_entry;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod updates;
 #[cfg(any(target_os = "windows", test))]
@@ -158,6 +170,8 @@ pub struct Site {
     select_download: fn(&std::path::Path),
     #[cfg(target_os = "macos")]
     update_test: Option<UpdateTest>,
+    #[cfg(any(target_os = "windows", test))]
+    background: background::Asked,
 }
 
 /// What a test of installing by itself puts in place of the real thing: the program the app counts as launched from,
@@ -188,7 +202,30 @@ impl Site {
             select_download: downloads::select_in_finder,
             #[cfg(target_os = "macos")]
             update_test: None,
+            #[cfg(any(target_os = "windows", test))]
+            background: background::Asked::default(),
         }
+    }
+
+    /// Has the app work in the background on Windows (background.rs): closing its window hides it, an icon by the clock
+    /// opens it again and shows the menu `menu` builds, it opens hidden when the person signs in, and it installs
+    /// updates by itself while its window is closed. `menu` is called once the app's own setup is done, on the main
+    /// thread, and again each time something it can read from `background` changes; the app answers its items' events
+    /// itself, as any menu's. README.md, "Working in the background on Windows".
+    #[cfg(any(target_os = "windows", test))]
+    pub fn in_background<R: Runtime>(mut self, menu: fn(&AppHandle<R>) -> tauri::Result<tauri::menu::Menu<R>>) -> Self {
+        self.background.menu = Some(std::sync::Arc::new(menu));
+        self
+    }
+
+    /// Asks the app itself, after its page, whether an update may end it now, for work the page knows nothing of. By
+    /// itself an update waits until it says yes; a pressed Update waits up to ten minutes, asking every second, then
+    /// stands as failed. Called on a thread of its own, never the main one. `background::update` already says
+    /// `Installing` as it is called, so an app that reads that before starting such work never starts it too late.
+    #[cfg(any(target_os = "windows", test))]
+    pub fn may_restart<R: Runtime>(mut self, may_restart: fn(&AppHandle<R>) -> bool) -> Self {
+        self.background.may_restart = Some(std::sync::Arc::new(may_restart));
+        self
     }
 
     /// What the window does with a download once it has arrived, in place of selecting it in Finder: for a test, which
@@ -388,13 +425,20 @@ impl Site {
     /// it loads, so it sets them only off the site, which never sees them. Each value is JSON, so no name or address
     /// can end the string it is in.
     fn start_page_script(&self, name: &str, page: &StartPage) -> String {
-        let settings = serde_json::json!({
+        #[cfg_attr(not(any(target_os = "windows", test)), allow(unused_mut))]
+        let mut settings = serde_json::json!({
             "address": self.address.as_str(),
             "health": page.health,
             "name": name,
             "background": css(page.background),
             "text": css(page.text),
         });
+        // An app that works in the background asks its page before an update by itself. This one holds nothing to lose,
+        // and says so, or an app whose site is down could never take the update that mends it.
+        #[cfg(any(target_os = "windows", test))]
+        if self.background.menu.is_some() {
+            settings["mayRestart"] = true.into();
+        }
         let origin = serde_json::Value::from(self.address.origin().ascii_serialization());
         format!("if (location.origin !== {origin}) window.{START_PAGE_SETTINGS} = {settings};")
     }
@@ -446,7 +490,7 @@ impl Site {
                 #[cfg(target_os = "macos")]
                 {
                     let (program, opener, timing) = for_setup.update_settings();
-                    let after = relaunch::launched_after(std::env::args_os().skip(1).collect::<Vec<_>>().iter());
+                    let after = launch::launched_after(std::env::args_os().skip(1).collect::<Vec<_>>().iter());
                     log_launched_after(app, after.as_ref());
                     app.manage(MacWindow {
                         launched: mac::Launched::at(program.clone()),
@@ -465,7 +509,15 @@ impl Site {
                 {
                     windows::check_order(app, &for_setup)?;
                     windows::listen(app, &for_setup);
-                    updates::start(app, std::env::current_exe().ok());
+                    let program = std::env::current_exe().ok();
+                    let args: Vec<_> = std::env::args_os().skip(1).collect();
+                    let installed = program.as_deref().is_some_and(updates::installed);
+                    let started = background::Started::new(&args, installed, app.path().app_data_dir().ok());
+                    if for_setup.background.menu.is_some() {
+                        log_launched_after(app, started.after.as_ref());
+                    }
+                    background::start(app, &for_setup.background, started, Box::new(background::ThisPc), updates::in_background::PACE)?;
+                    updates::start(app, program);
                 }
                 Ok(())
             })
@@ -476,7 +528,7 @@ impl Site {
                     #[cfg(target_os = "macos")]
                     mac_page_loaded(webview);
                     #[cfg(target_os = "windows")]
-                    if let Some(script) = updates::page_loaded_script(webview.app_handle()) {
+                    for script in [background::updated_script(webview.app_handle()), updates::page_loaded_script(webview.app_handle())].into_iter().flatten() {
                         let _ = webview.eval(script);
                     }
                     // The site's page has loaded and listens for a sign-in, so one kept while the start page waited
@@ -594,7 +646,8 @@ fn bring_forward<R: Runtime>(app: AppHandle<R>, label: String) {
 /// never below the app's minimum size, whether its size is the one the app asked for or the one the window-state plugin
 /// put back (fit.rs). A window that fits is shown where it is.
 /// After a quiet restart, into an update installed by itself while the window was closed, the window stays closed, as
-/// the person left it, until the Dock, the app's link or its shortcut brings it forward.
+/// the person left it, until the Dock, the app's link or its shortcut brings it forward. So does the window of an app
+/// that works in the background on Windows, which also starts so when the person signs in (background.rs).
 pub fn show_once_placed<R: Runtime>(window: &WebviewWindow<R>) {
     #[cfg(target_os = "macos")]
     {
@@ -609,7 +662,13 @@ pub fn show_once_placed<R: Runtime>(window: &WebviewWindow<R>) {
         });
     }
     #[cfg(target_os = "windows")]
-    fit::fit_to_screen(window);
+    {
+        if background::stays_closed(window.app_handle()) {
+            log::info!("the window stays closed, as the app started; the icon by the clock opens it");
+            return;
+        }
+        fit::fit_to_screen(window);
+    }
     #[cfg(not(target_os = "macos"))]
     let _ = window.show();
 }
@@ -790,14 +849,23 @@ fn run_event<R: Runtime>(app: &AppHandle<R>, event: &RunEvent, site: &Site) {
         #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
         RunEvent::Opened { urls } => opened(app, site, urls),
         #[cfg(target_os = "windows")]
-        RunEvent::Ready => windows::launched_with_link(app, site),
+        RunEvent::Ready => {
+            background::ready(app);
+            windows::launched_with_link(app, site);
+        }
         // Each time the window comes forward it asks the releases for a newer version, at most once an hour.
         #[cfg(target_os = "windows")]
         RunEvent::WindowEvent { label, event: tauri::WindowEvent::Focused(true), .. } if on_main(label) => updates::came_forward(app),
-        // Closing the main window quits the app on Windows, so the windows its pages opened close with it, or the app
+        // Closing the main window hides it in an app that works in the background. Otherwise it quits the app on Windows, so the windows its pages opened close with it, or the app
         // would run on with no window that desktop sign-in or the open link can reach.
         #[cfg(target_os = "windows")]
-        RunEvent::WindowEvent { label, event: tauri::WindowEvent::CloseRequested { .. }, .. } if on_main(label) => windows::close_opened(app),
+        RunEvent::WindowEvent { label, event: tauri::WindowEvent::CloseRequested { api, .. }, .. } if on_main(label) => {
+            if background::hide_instead(app) {
+                api.prevent_close();
+            } else {
+                windows::close_opened(app);
+            }
+        }
         #[cfg(target_os = "macos")]
         RunEvent::WindowEvent { label, event, .. } if on_main(label) => mac_window_event(app, event),
         #[cfg(target_os = "macos")]
@@ -930,7 +998,7 @@ fn launched_program<R: Runtime>(app: &AppHandle<R>) -> Option<std::path::PathBuf
 struct MacWindow {
     launched: mac::Launched,
     opener: std::path::PathBuf,
-    after: Option<relaunch::Relaunch>,
+    after: Option<launch::Relaunch>,
     full_screen_told: Mutex<Option<bool>>,
     zoom: Mutex<Option<f64>>,
 }
@@ -1007,7 +1075,7 @@ fn mac_page_loaded<R: Runtime>(webview: &Webview<R>) {
         let _ = webview.eval(mac::newer_build_script());
     }
     if let Some(version) = updated_to(app) {
-        let _ = webview.eval(mac::updated_script(&version));
+        let _ = webview.eval(updates::updated_script(&version));
     }
     if let Some(script) = updates::page_loaded_script(app) {
         let _ = webview.eval(script);
@@ -1025,15 +1093,12 @@ fn restarted_quietly<R: Runtime>(app: &AppHandle<R>) -> bool {
 /// The version this copy updated to, when a restart brought it from another one: the page says so in the update line.
 #[cfg(target_os = "macos")]
 fn updated_to<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
-    let running = app.package_info().version.to_string();
-    let state = app.try_state::<MacWindow>()?;
-    let after = state.after.as_ref()?;
-    (after.from != running).then_some(running)
+    app.try_state::<MacWindow>()?.after.as_ref()?.updated_to(app.package_info().version.to_string())
 }
 
 /// Logs the restart this copy was started by, if any.
-#[cfg(target_os = "macos")]
-fn log_launched_after<R: Runtime>(app: &AppHandle<R>, after: Option<&relaunch::Relaunch>) {
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn log_launched_after<R: Runtime>(app: &AppHandle<R>, after: Option<&launch::Relaunch>) {
     let Some(after) = after else { return };
     let running = app.package_info().version.to_string();
     let how = if after.quiet { ", by itself while the window was closed, so the window stays closed" } else { "" };
@@ -1052,7 +1117,7 @@ fn restart<R: Runtime>(app: &AppHandle<R>) {
     if app.state::<MacWindow>().launched.newer_build_installed() {
         log::info!("Restart asked for with a newer build installed, restarting into it");
         let from = app.package_info().version.to_string();
-        relaunch::request(app, launched_program(app).as_deref(), relaunch::Relaunch { quiet: false, from });
+        relaunch::request(app, launched_program(app).as_deref(), launch::Relaunch { quiet: false, from });
     } else {
         log::info!("Restart asked for with no newer build installed, so there is nothing to restart into; ignored");
     }

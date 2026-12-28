@@ -7,11 +7,9 @@
 //! the old copy is gone keeps it in the icon the person pinned. Once Tauri fixes its restart, this file can go, and
 //! its tests say what it held.
 //!
-//! The restart also tells the new copy what it restarted from, in two arguments of its own after the app's: the version
-//! it ran (`--app-kit-updated-from=0.1.18`), so the new copy can tell the page it updated, and, after an update installed
-//! by itself, that it comes back quietly (`--app-kit-quiet-restart`), opened in the background with its window left
-//! closed. Each restart drops the ones it was started with before adding its own.
+//! The restart also tells the new copy what it restarted from, in arguments of its own after the app's (launch.rs).
 
+use crate::launch::{relaunch_args, Relaunch};
 use std::ffi::OsString;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -43,37 +41,6 @@ if [ "$quiet" = 1 ]; then
 else
   "$opener" -n "$bundle" --args "$@"
 fi || exec "$program" "$@""#;
-
-/// The argument that names the version a restart came from, `--app-kit-updated-from=<version>`, and the one that says
-/// it came back quietly, after an update installed by itself.
-const UPDATED_FROM: &str = "--app-kit-updated-from=";
-const QUIET: &str = "--app-kit-quiet-restart";
-
-/// A restart asked for: from the version running now, and whether quietly, in the background with the window closed.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Relaunch {
-    pub(crate) quiet: bool,
-    pub(crate) from: String,
-}
-
-/// The arguments the new copy is opened with: the app's own, without the ones an earlier restart added, then this
-/// restart's.
-pub(crate) fn relaunch_args<'a>(args: impl IntoIterator<Item = &'a OsString>, relaunch: &Relaunch) -> Vec<OsString> {
-    let ours = |arg: &OsString| arg.to_str().is_some_and(|arg| arg == QUIET || arg.starts_with(UPDATED_FROM));
-    let mut kept: Vec<OsString> = args.into_iter().filter(|arg| !ours(arg)).cloned().collect();
-    kept.push(format!("{UPDATED_FROM}{}", relaunch.from).into());
-    if relaunch.quiet {
-        kept.push(QUIET.into());
-    }
-    kept
-}
-
-/// What a copy was started after, read from its arguments: the restart it came from, if any.
-pub(crate) fn launched_after<'a>(args: impl IntoIterator<Item = &'a OsString>) -> Option<Relaunch> {
-    let args: Vec<&str> = args.into_iter().filter_map(|arg| arg.to_str()).collect();
-    let from = args.iter().find_map(|arg| arg.strip_prefix(UPDATED_FROM))?;
-    Some(Relaunch { quiet: args.contains(&QUIET), from: from.to_string() })
-}
 
 /// The app bundle a program runs from, `<name>.app` for `<name>.app/Contents/MacOS/<program>`, or none outside one, as
 /// a dev run is.
@@ -276,21 +243,6 @@ mod tests {
         wait_for("the helper finishing", || waiter.try_wait().unwrap().is_some());
         assert_eq!(record(&folder), format!("exited\nopen\n-n\n-g\n/Applications/Example.app\n--args\n{ARGS}"));
         let _ = std::fs::remove_dir_all(&folder);
-    }
-
-    #[test]
-    fn the_new_copy_is_told_what_it_restarted_from_and_an_earlier_restarts_words_are_dropped() {
-        let quiet = Relaunch { quiet: true, from: "0.1.18".into() };
-        let pressed = Relaunch { quiet: false, from: "0.1.20".into() };
-        let first = relaunch_args(&args(), &quiet);
-        assert_eq!(first[..3], args()[..]);
-        assert_eq!(first[3..], [OsString::from("--app-kit-updated-from=0.1.18"), OsString::from("--app-kit-quiet-restart")]);
-        assert_eq!(launched_after(&first), Some(quiet));
-        // The copy that came back quietly restarts again for Update: only the new restart's words are passed on.
-        let second = relaunch_args(&first, &pressed);
-        assert_eq!(second[3..], [OsString::from("--app-kit-updated-from=0.1.20")]);
-        assert_eq!(launched_after(&second), Some(pressed));
-        assert_eq!(launched_after(&args()), None);
     }
 
     #[test]

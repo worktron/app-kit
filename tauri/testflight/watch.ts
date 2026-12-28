@@ -46,6 +46,7 @@ import {
   checkOutMain,
   cloneGit,
   countsAsApp,
+  declaredEntries,
   entryName,
   fetchMain,
   findDeclaredApps,
@@ -181,7 +182,7 @@ export async function watch(options: WatchOptions): Promise<number> {
     if (!options.owners?.length) return options.urls;
     const found = await findDeclaredApps({
       owners: options.owners,
-      key: DECLARATION_KEY,
+      declared: (packageJson, cloneUrl) => declaredEntries(packageJson, DECLARATION_KEY, cloneUrl),
       what: 'an app for TestFlight',
       env: watcherChildEnv(options.env ?? process.env),
       cloneUrl: options.cloneUrl,

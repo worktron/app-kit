@@ -603,6 +603,23 @@ test("a Mac shell's files carry its updater, identity and release line, and an i
   expect(await verdict(IPHONE, { 'ios/project.yml': host })).toBe('not asked')
 })
 
+test("an app that ships only on Windows carries its updater and its workflow; one that also signs a Mac app is a Mac app", async () => {
+  const WINDOWS = 'Windows releases set up in its files';
+  const updater = { pubkey: 'RWQkey', endpoints: ['https://github.com/example/demo-releases/releases/latest/download/latest.json'], requireSignedVersion: true };
+  const conf = (extra: Record<string, unknown> = {}) => ({ 'src-tauri/tauri.conf.json': JSON.stringify({ productName: 'Demo', bundle: { targets: ['nsis'] }, ...extra }) });
+  const root = (appKit: Record<string, unknown>) => ({ 'package.json': JSON.stringify({ name: 'demo', 'app-kit': appKit }) });
+  const workflow = { '.github/workflows/windows-release.yml': 'on:\n  workflow_dispatch:\njobs:\n  windows:\n    runs-on: windows-latest\n    steps:\n      - with:\n          name: windows-installer\n' };
+  const declared = root({ 'windows-release': 'windows-release.yml' });
+  expect(await verdict(WINDOWS, { ...conf({ plugins: { updater } }), ...declared, ...workflow })).toBe('has');
+  expect(await verdict(WINDOWS, { ...conf(), ...root({}), ...workflow })).toEqual({ lacks: expect.stringMatching(/plugins\.updater\.pubkey.*"windows-release": "<its workflow file>"/) });
+  // A name with no workflow behind it, or one that no release can start, releases nothing.
+  expect(await verdict(WINDOWS, { ...conf({ plugins: { updater } }), ...declared })).toEqual({ lacks: expect.stringContaining('.github/workflows/windows-release.yml') });
+  // A Mac app that also builds for Windows is asked as a Mac app.
+  const both = { ...conf({ bundle: { targets: ['app', 'nsis'], macOS: { signingIdentity: 'Example' } } }), ...root({ 'mac-release': '.', 'windows-release': 'windows-release.yml' }), ...workflow };
+  expect(await verdict(WINDOWS, both)).toBe('not asked');
+  expect(await verdict('Windows copies updated by the Mac release', { ...conf({ plugins: { updater } }), ...declared, ...workflow })).toBe('not asked');
+});
+
 test("an Apple TV app running its own check or install script is told where; one calling the kit's apple-tv commands has it", async () => {
   const APPLE_TV = "an Apple TV app checked and installed by the kit's apple-tv commands";
   const project = 'name: Couch\ntargets:\n  Sofa:\n    type: application\n    platform: tvOS\n';

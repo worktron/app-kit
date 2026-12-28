@@ -14,18 +14,25 @@
  * release's, which prove the installer holds the release's code, not what main held when the run began. The update's
  * own signature must name the release's version too. The run is started as soon as the version is known, so it works
  * while the Mac app builds and is tried, and is given until 40 minutes after it was started; a release that stops or
- * fails cancels it. Each step answers `{ ok }` or `{ failed: why }`, and a failed Windows step never stops the Mac release.
+ * fails cancels it. Each step answers `{ ok }` or `{ failed: why, sameCodeFails }`. A failed Windows step never stops a Mac
+ * release. An app that ships only on Windows publishes nothing without it, and `sameCodeFails` is what its release tells
+ * the watcher by: a run that failed or an installer refused fails again from the same code, and GitHub out of reach does not.
  */
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { signedVersion, windowsAssetName } from './app.ts';
+import { signedVersion, WINDOWS_DECLARATION_KEY, windowsAssetName } from './app.ts';
 import { lastLine } from '../testflight/key.ts';
 import type { Env } from '../build-env.ts';
 import type { Run } from '../../command-line/run.ts';
 
-/** The key in the root package.json's `"app-kit"` that names the app's Windows workflow file. */
-export const WINDOWS_DECLARATION_KEY = 'windows-release';
+/** Why a Windows step failed, and whether building the same code again would mostly fail the same way. */
+export type WindowsFailure = { failed: string; sameCodeFails: boolean };
+
+/** GitHub, or the way to it, failed: the same code may well build on the next try. */
+const outOfReach = (failed: string): WindowsFailure => ({ failed, sameCodeFails: false });
+/** The run itself failed, or what it made is not what the release takes. */
+const refused = (failed: string): WindowsFailure => ({ failed, sameCodeFails: true });
 
 /** The artifact the Windows run leaves, holding the signed installer and its report. */
 export const INSTALLER_ARTIFACT = 'windows-installer';
@@ -103,18 +110,18 @@ async function listRuns(context: Context, repository: string, workflow: string):
 export async function startWindowsRun(
   context: Context,
   target: { repository: string; workflow: string; version: string; commit: string },
-): Promise<{ ok: WindowsRun } | { failed: string }> {
+): Promise<{ ok: WindowsRun } | WindowsFailure> {
   const { repository, workflow, version, commit } = target;
   const title = runTitle(version, commit);
   const before = await listRuns(context, repository, workflow);
-  if (typeof before === 'string') return { failed: before };
+  if (typeof before === 'string') return outOfReach(before);
   const earlier = new Set(before.filter((run) => run.displayTitle === title).map((run) => run.databaseId));
   const startedAt = context.now().getTime();
   const started = await context.run(['gh', 'workflow', 'run', workflow, '--repo', repository, '--ref', 'main', '-f', `version=${version}`, '-f', `commit=${commit}`], {
     env: context.env,
     timeoutMs: 60_000,
   });
-  if (started.code !== 0) return { failed: `gh could not start ${workflow} in ${repository}: ${lastLine(started.out)}` };
+  if (started.code !== 0) return outOfReach(`gh could not start ${workflow} in ${repository}: ${lastLine(started.out)}`);
   // Once GitHub has taken the start, a list that fails is asked again, since the run is cancelled only once it is found.
   let lastProblem = '';
   for (let tries = 0; tries < FIND_TRIES; tries++) {
@@ -127,6 +134,8 @@ export async function startWindowsRun(
     await context.wait(FIND_EVERY_MS);
   }
   return {
+    // A run-name the release cannot find is the workflow's own fault, unless the lists themselves failed.
+    sameCodeFails: !lastProblem,
     failed: `${workflow} was started in ${repository}, but no run titled "${title}" was found in 2 minutes, so it is not cancelled and nothing it builds is used${lastProblem}: its run-name must be "Windows release \${{ inputs.version }} \${{ inputs.commit }}"`,
   };
 }
@@ -143,38 +152,44 @@ export async function collectWindowsRun(
   context: Context & { cwd: string },
   windows: WindowsRun,
   release: { version: string; commit: string; productName: string; folder: string; key: { privateKey: string; password: string } },
-): Promise<{ ok: { installer: string; signature: string } } | { failed: string }> {
+): Promise<{ ok: { installer: string; signature: string } } | WindowsFailure> {
   const { repository, id } = windows;
   const left = windows.startedAt + WINDOWS_RUN_MS - context.now().getTime();
-  if (left <= 0) return { failed: `the Windows run ${id} was not done 40 minutes after it was started` };
+  if (left <= 0) return refused(`the Windows run ${id} was not done 40 minutes after it was started`);
   const watched = await context.run(['gh', 'run', 'watch', String(id), '--repo', repository, '--exit-status', '--interval', '30'], { env: context.env, timeoutMs: left });
-  if (watched.timedOut) return { failed: `the Windows run ${id} was not done 40 minutes after it was started` };
-  if (watched.code !== 0) return { failed: `the Windows run ${id} failed: ${lastLine(watched.out)} (https://github.com/${repository}/actions/runs/${id})` };
+  if (watched.timedOut) return refused(`the Windows run ${id} was not done 40 minutes after it was started`);
+  if (watched.code !== 0) {
+    // gh exits 1 for a run that failed and for a connection lost while watching, so GitHub is asked which it was.
+    const viewed = await context.run(['gh', 'run', 'view', String(id), '--repo', repository, '--json', 'status,conclusion', '--jq', '.status + " " + .conclusion'], { env: context.env, timeoutMs: 60_000 });
+    const failed = viewed.code === 0 && viewed.stdout.startsWith('completed ') && viewed.stdout.trim() !== 'completed success';
+    return (failed ? refused : outOfReach)(`the Windows run ${id} failed: ${lastLine(watched.out)} (https://github.com/${repository}/actions/runs/${id})`);
+  }
 
   const downloads = join(release.folder, 'windows-run');
   const downloaded = await context.run(['gh', 'run', 'download', String(id), '--repo', repository, '-n', INSTALLER_ARTIFACT, '-D', downloads], { env: context.env, timeoutMs: 10 * 60_000 });
-  if (downloaded.code !== 0) return { failed: `gh could not download the Windows run's ${INSTALLER_ARTIFACT} artifact: ${lastLine(downloaded.out)}` };
+  // A run that kept no such artifact says so; anything else is the download itself.
+  if (downloaded.code !== 0) return (/no (valid )?artifact/i.test(downloaded.out) ? refused : outOfReach)(`gh could not download the Windows run's ${INSTALLER_ARTIFACT} artifact: ${lastLine(downloaded.out)}`);
   const files = existsSync(downloads) ? readdirSync(downloads) : [];
   const installers = files.filter((file) => file.endsWith('-setup.exe'));
-  if (installers.length !== 1) return { failed: `the ${INSTALLER_ARTIFACT} artifact holds ${installers.length} installers ending in -setup.exe, not one` };
-  if (!files.includes(REPORT_FILE)) return { failed: `the ${INSTALLER_ARTIFACT} artifact holds no ${REPORT_FILE}` };
+  if (installers.length !== 1) return refused(`the ${INSTALLER_ARTIFACT} artifact holds ${installers.length} installers ending in -setup.exe, not one`);
+  if (!files.includes(REPORT_FILE)) return refused(`the ${INSTALLER_ARTIFACT} artifact holds no ${REPORT_FILE}`);
   let parsed: unknown;
   try {
     parsed = JSON.parse(readFileSync(join(downloads, REPORT_FILE), 'utf8'));
   } catch {
-    return { failed: `the Windows run's ${REPORT_FILE} is not JSON` };
+    return refused(`the Windows run's ${REPORT_FILE} is not JSON`);
   }
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return { failed: `the Windows run's ${REPORT_FILE} is not an object` };
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return refused(`the Windows run's ${REPORT_FILE} is not an object`);
   const report: Report = parsed;
   const downloadedInstaller = join(downloads, installers[0]!);
-  if (report.status !== 'Valid') return { failed: `Windows called the installer's signature ${JSON.stringify(report.status)}, not Valid` };
+  if (report.status !== 'Valid') return refused(`Windows called the installer's signature ${JSON.stringify(report.status)}, not Valid`);
   const sha256 = createHash('sha256').update(readFileSync(downloadedInstaller)).digest('hex');
   if (typeof report.sha256 !== 'string' || report.sha256.toLowerCase() !== sha256) {
-    return { failed: `the report's checksum ${JSON.stringify(report.sha256)} is not the installer's (${sha256}), so the report is not of this file` };
+    return refused(`the report's checksum ${JSON.stringify(report.sha256)} is not the installer's (${sha256}), so the report is not of this file`);
   }
-  if (report.builtCommit !== release.commit) return { failed: `the installer was built from ${JSON.stringify(report.builtCommit)}, not the release's commit ${release.commit}` };
+  if (report.builtCommit !== release.commit) return refused(`the installer was built from ${JSON.stringify(report.builtCommit)}, not the release's commit ${release.commit}`);
   if (report.builtVersion !== release.version && report.builtVersion !== `${release.version}.0`) {
-    return { failed: `the installer's version is ${JSON.stringify(report.builtVersion)}, not ${release.version}` };
+    return refused(`the installer's version is ${JSON.stringify(report.builtVersion)}, not ${release.version}`);
   }
 
   const installer = join(release.folder, windowsAssetName(release.productName));
@@ -188,7 +203,7 @@ export async function collectWindowsRun(
   const refuse = (why: string) => {
     rmSync(installer, { force: true });
     rmSync(`${installer}.sig`, { force: true });
-    return { failed: why };
+    return refused(why);
   };
   if (signed.code !== 0 || !existsSync(`${installer}.sig`)) return refuse(`the update key could not sign the installer: ${lastLine(signed.out)}`);
   const signature = readFileSync(`${installer}.sig`, 'utf8').trim();

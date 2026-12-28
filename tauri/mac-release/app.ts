@@ -27,12 +27,36 @@ export function keyItem(productName: string): string {
 
 export const CONFIG = 'src-tauri/tauri.conf.json';
 
+/** The key the root package.json's `"app-kit"` names a Mac release's folder under: `{ "mac-release": "shell" }`. */
+export const MAC_DECLARATION_KEY = 'mac-release';
+/** The key it names the app's Windows workflow file under: `{ "windows-release": "windows-release.yml" }`. */
+export const WINDOWS_DECLARATION_KEY = 'windows-release';
+
+/**
+ * Whether a root package.json declares a Windows release and no Mac release: an app that ships only on Windows, whose
+ * Tauri project is at the repository's root. The one rule the release, the watcher and `app-kit updates` all read.
+ */
+export function declaresWindowsAlone(packageJson: string): boolean {
+  let settings: unknown;
+  try {
+    settings = (JSON.parse(packageJson) as { 'app-kit'?: unknown } | null)?.['app-kit'];
+  } catch {
+    return false;
+  }
+  if (!settings || typeof settings !== 'object') return false;
+  const declared = new Map(Object.entries(settings));
+  return (declared.get(WINDOWS_DECLARATION_KEY) ?? null) !== null && (declared.get(MAC_DECLARATION_KEY) ?? null) === null;
+}
+
 /** The settings the release needs from tauri.conf.json, each as written there. */
 export type AppConfig = {
   productName: string;
   version: string;
-  /** bundle.macOS.signingIdentity, the code signing identity every build is signed with: its name, or its certificate's SHA-1 fingerprint. */
-  identity: string;
+  /**
+   * bundle.macOS.signingIdentity, the code signing identity every Mac build is signed with: its name, or its
+   * certificate's SHA-1 fingerprint. Null for an app that ships only on Windows (declaresWindowsAlone), which has none.
+   */
+  identity: string | null;
   pubkey: string;
   /** plugins.updater.endpoints[0], where the installed app asks for the newest release. */
   endpoint: string;
@@ -65,7 +89,9 @@ export function readConfig(cwd: string): AppConfig | string {
   const object = (value: unknown) => (value && typeof value === 'object' ? (value as Record<string, unknown>) : {});
   const macOS = object(object(config.bundle).macOS);
   const identity = typeof macOS.signingIdentity === 'string' ? macOS.signingIdentity.trim() : '';
-  if (!identity || identity === '-') {
+  // A config that names an identity is a Mac app's, which a release by hand still builds for the Mac.
+  const windowsAlone = !identity && existsSync(join(cwd, 'package.json')) && declaresWindowsAlone(readFileSync(join(cwd, 'package.json'), 'utf8'));
+  if (!windowsAlone && (!identity || identity === '-')) {
     return `${CONFIG} names no bundle.macOS.signingIdentity, so every build would be signed differently and macOS would drop the app's permissions at each update: name the code signing identity there (app-kit's README, "Releases and updates")`;
   }
   const updater = object(object(config.plugins).updater);
@@ -77,7 +103,7 @@ export function readConfig(cwd: string): AppConfig | string {
   }
   const dist = object(config.build).frontendDist;
   const frontendDist = typeof dist === 'string' && !/^[a-z]+:\/\//i.test(dist) ? dist : null;
-  return { productName, version, identity, pubkey, endpoint, frontendDist };
+  return { productName, version, identity: windowsAlone ? null : identity, pubkey, endpoint, frontendDist };
 }
 
 /** The GitHub repository `owner/name` an endpoint names, or null for an address that is not a release's latest.json. */
@@ -135,12 +161,13 @@ export function signedVersion(sig: string): string | null {
 }
 
 /**
- * latest.json, which the installed app's updater reads: the version, when, the signed archive for Apple silicon, and the
- * signed Windows installer when this release built one. It holds one version for every platform, so an installer from
- * an earlier release is never listed in it.
+ * latest.json, which the installed app's updater reads: the version, when, and each platform this release built: the
+ * signed archive for Apple silicon, the signed Windows installer, or both. It holds one version for every platform, so an
+ * installer from an earlier release is never listed in it.
  */
-export function latestJson(release: { version: string; date: Date; signature: string; url: string; windows?: { signature: string; url: string } }): string {
-  const platforms: Record<string, { signature: string; url: string }> = { 'darwin-aarch64': { signature: release.signature, url: release.url } };
+export function latestJson(release: { version: string; date: Date; mac?: { signature: string; url: string }; windows?: { signature: string; url: string } }): string {
+  const platforms: Record<string, { signature: string; url: string }> = {};
+  if (release.mac) platforms['darwin-aarch64'] = release.mac;
   if (release.windows) platforms['windows-x86_64'] = release.windows;
   const latest = { version: release.version, pub_date: release.date.toISOString().replace(/\.\d{3}Z$/, 'Z'), platforms };
   return `${JSON.stringify(latest, null, 2)}\n`;

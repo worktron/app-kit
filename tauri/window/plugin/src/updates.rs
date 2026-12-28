@@ -19,8 +19,9 @@
 //!
 //! On the Mac the update replaces the app bundle and the app restarts through macOS (relaunch.rs). On Windows Tauri's
 //! updater runs the release's installer in its passive mode, a progress bar only, with `/UPDATE /R`, and ends this copy
-//! itself; the installer opens the app again once it is done. Windows never installs by itself: closing its window quits
-//! the app, so there is no closed window to update behind.
+//! itself; the installer opens the app again once it is done. Closing the window there quits the app, so there is no closed
+//! window to update behind and nothing installs by itself, except in an app that works in the background
+//! (`Site::in_background`), which updates while its window is closed (updates/in_background.rs).
 //!
 //! Ported from Timescale's shell, where each rule here was learned: an update found is told again to each page that
 //! loads, a later release takes the place of the one found, and nothing is asked while an update installs.
@@ -29,7 +30,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-#[cfg(any(target_os = "macos", test))]
 use std::time::Duration;
 use std::time::Instant;
 use tauri::menu::MenuItem;
@@ -38,6 +38,8 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 
 #[cfg(target_os = "macos")]
 use crate::relaunch;
+#[cfg(any(target_os = "windows", test))]
+pub(crate) mod in_background;
 
 /// The host of the link the page opens to install the newer version found, `<scheme>://update`.
 const UPDATE_HOST: &str = "update";
@@ -47,23 +49,22 @@ const UPDATE_EVENT: &str = "app-kit-update";
 /// The flag that tells the page this window asks the releases when Update finds no newer version yet, so the page's
 /// Update for a newer deploy of the site comes here too. A window built before it ignores the link with none found.
 const UPDATE_ASKS_FLAG: &str = "__APP_KIT_UPDATE_ASKS__";
+/// The flag and window event that tell the page the version the app updated to, after a restart from an older one.
+const UPDATED_FLAG: &str = "__APP_KIT_UPDATED__";
+const UPDATED_EVENT: &str = "app-kit-updated";
 /// The function the page installs that says whether a restart would lose anything, and its answers: "yes", or "held"
 /// by holdNewBuild, or "entered" for something the person entered (tauri/window/lines.tsx).
-#[cfg(target_os = "macos")]
 const MAY_RESTART: &str = "__APP_KIT_MAY_RESTART__";
-#[cfg(target_os = "macos")]
 const MAY_RESTART_ANSWERS: [&str; 3] = ["yes", "held", "entered"];
 /// The menu item Check for Updates…, after About.
 #[cfg(target_os = "macos")]
 pub(crate) const UPDATE_ITEM: &str = "app-kit-check-for-updates";
 /// How long the page has to say whether a restart would lose anything. It answers at once; a page that is reloading or
 /// stuck counts as no.
-#[cfg(target_os = "macos")]
 const PAGE_ANSWERS_WITHIN: Duration = Duration::from_secs(10);
 
-/// When the Mac window looks whether to install by itself: how often it looks, how long no window of the app must have
+/// When the window looks whether to install by itself: how often it looks, how long no window of the app must have
 /// been on screen first, and how often it asks the releases by itself. A test passes shorter ones (`Site::update_test`).
-#[cfg(target_os = "macos")]
 #[derive(Clone, Copy, Debug)]
 #[doc(hidden)]
 pub struct Timing {
@@ -72,7 +73,6 @@ pub struct Timing {
     pub ask_every: Duration,
 }
 
-#[cfg(target_os = "macos")]
 pub(crate) const TIMING: Timing = Timing {
     look_every: Duration::from_secs(60),
     away_for: Duration::from_secs(5 * 60),
@@ -133,6 +133,11 @@ impl UpdateState {
 
 pub(crate) fn update_script(state: UpdateState) -> String {
     format!("window.{UPDATE_FLAG} = {:?}; window.dispatchEvent(new Event({UPDATE_EVENT:?}));", state.name())
+}
+
+/// The script that tells the page the app updated to `version` since the copy before it: the update line says so.
+pub(crate) fn updated_script(version: &str) -> String {
+    format!("window.{UPDATED_FLAG} = {version:?}; window.dispatchEvent(new Event({UPDATED_EVENT:?}));")
 }
 
 fn update_asks_script() -> String {
@@ -207,6 +212,10 @@ fn may_check(told: Option<UpdateState>) -> bool {
 /// which would find that same version again, since the running copy is still the older one.
 fn may_ask<R: Runtime>(app: &AppHandle<R>) -> bool {
     let told = *app.state::<Updates>().told.lock().unwrap();
+    #[cfg(any(target_os = "windows", test))]
+    if in_background::installing(app) {
+        return false;
+    }
     may_check(told) && installed_by_itself(app).is_none()
 }
 
@@ -219,7 +228,6 @@ fn installed_by_itself<R: Runtime>(_app: &AppHandle<R>) -> Option<String> {
 }
 
 /// Whether the releases are due to be asked by themselves: never asked, or not within `every`.
-#[cfg(any(target_os = "macos", test))]
 fn ask_due(last: Option<Instant>, now: Instant, every: Duration) -> bool {
     last.map_or(true, |last| now.duration_since(last) >= every)
 }
@@ -231,7 +239,6 @@ fn newly_found(held: Option<&str>, found: &str) -> bool {
 }
 
 /// What a release waits on before it installs or restarts by itself.
-#[cfg(target_os = "macos")]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Wait {
     /// A window of the app is on screen, so the person may be using it.
@@ -246,10 +253,18 @@ pub(crate) enum Wait {
     Entered,
     /// The page did not say it may restart: a page built before it, one reloading, or one stuck.
     NoAnswer,
+    /// The app itself is at work on something (`Site::may_restart`).
+    #[cfg(any(target_os = "windows", test))]
+    App,
+    /// This version's installer was run already, and the app is still on another version.
+    #[cfg(any(target_os = "windows", test))]
+    Tried,
+    /// The person turned updates by themselves off.
+    #[cfg(any(target_os = "windows", test))]
+    Off,
 }
 
 /// What the window does next about a release, when it looks.
-#[cfg(target_os = "macos")]
 #[derive(Debug, PartialEq)]
 pub(crate) enum Step {
     Nothing,
@@ -261,7 +276,6 @@ pub(crate) enum Step {
 /// What the window sees when it looks: how long no window has been on screen (none while one is), whether a newer
 /// version is found or already installed by itself, whether something is under way (an install, a question to the
 /// page, a restart, or an install Update started), and how long ago installing by itself last failed.
-#[cfg(target_os = "macos")]
 pub(crate) struct Look {
     pub(crate) away_for: Option<Duration>,
     pub(crate) found: bool,
@@ -271,7 +285,6 @@ pub(crate) struct Look {
 }
 
 /// Every decision about installing by itself, from what the window sees.
-#[cfg(target_os = "macos")]
 pub(crate) fn next_step(look: &Look, timing: &Timing) -> Step {
     if look.busy || !(look.found || look.installed) {
         return Step::Nothing;
@@ -290,7 +303,6 @@ pub(crate) fn next_step(look: &Look, timing: &Timing) -> Step {
 }
 
 /// What the page's answer allows: a restart only on its "yes" with no window on screen.
-#[cfg(target_os = "macos")]
 pub(crate) fn page_allows(answer: Option<&str>, on_screen: bool) -> Result<(), Wait> {
     let [yes, held, entered] = MAY_RESTART_ANSWERS;
     match answer {
@@ -303,7 +315,6 @@ pub(crate) fn page_allows(answer: Option<&str>, on_screen: bool) -> Result<(), W
 }
 
 /// Whether to log a wait: one that differs from the last logged, or the same one an `every` later.
-#[cfg(target_os = "macos")]
 fn should_log(last: Option<(Wait, Instant)>, wait: Wait, now: Instant, every: Duration) -> bool {
     match last {
         Some((was, at)) if was == wait => now.duration_since(at) >= every,
@@ -312,17 +323,20 @@ fn should_log(last: Option<(Wait, Instant)>, wait: Wait, now: Instant, every: Du
 }
 
 /// A span as the log says it: whole minutes, or seconds below a minute or between them.
-#[cfg(target_os = "macos")]
 fn span(duration: Duration) -> String {
     let seconds = duration.as_secs();
     let (count, unit) = if seconds >= 60 && seconds % 60 == 0 { (seconds / 60, "minute") } else { (seconds, "second") };
     format!("{count} {unit}{}", if count == 1 { "" } else { "s" })
 }
 
-/// The log's line for a wait on `version`, `installed` by itself already or not yet.
+/// The Mac's words for `version` waiting, `installed` by itself already or not yet, which `wait_line` goes on from.
 #[cfg(target_os = "macos")]
-pub(crate) fn wait_line(wait: Wait, version: &str, installed: bool, timing: &Timing) -> String {
-    let waits = if installed { format!("version {version} is installed and waits to restart") } else { format!("version {version} waits to install by itself") };
+fn mac_waits(version: &str, installed: bool) -> String {
+    if installed { format!("version {version} is installed and waits to restart") } else { format!("version {version} waits to install by itself") }
+}
+
+/// The log's line for a wait, from `waits`, which names the version and what it waits to do.
+pub(crate) fn wait_line(wait: Wait, waits: &str, timing: &Timing) -> String {
     match wait {
         Wait::OnScreen => format!("{waits}: a window of the app is on screen"),
         Wait::AwayBriefly => format!("{waits} until no window has been on screen for {}", span(timing.away_for)),
@@ -330,6 +344,12 @@ pub(crate) fn wait_line(wait: Wait, version: &str, installed: bool, timing: &Tim
         Wait::Held => format!("{waits}: the page holds it (holdNewBuild, or reloadsItself false)"),
         Wait::Entered => format!("{waits}: the page holds something the person entered"),
         Wait::NoAnswer => format!("{waits}: the page did not say it may, as a page on a kit before this never does, so it waits for Update"),
+        #[cfg(any(target_os = "windows", test))]
+        Wait::App => format!("{waits}: the app is at work on something that must not be cut short"),
+        #[cfg(any(target_os = "windows", test))]
+        Wait::Tried => format!("{waits} only for Update, since its installer was run once and the app is still on another version"),
+        #[cfg(any(target_os = "windows", test))]
+        Wait::Off => format!("{waits} only for Update, since updates by themselves are turned off"),
     }
 }
 
@@ -378,6 +398,8 @@ pub(crate) fn keep_menu_item<R: Runtime>(app: &AppHandle<R>, item: MenuItem<R>) 
 }
 
 fn show_update_item<R: Runtime>(app: &AppHandle<R>, item: UpdateItem) {
+    #[cfg(any(target_os = "windows", test))]
+    in_background::item_shows(app, &item);
     let (text, enabled) = update_item_text(item);
     let Some(kept) = app.try_state::<UpdateMenuItem<R>>() else { return };
     // Cloned out of the lock, since the menu is changed on the main thread.
@@ -434,6 +456,16 @@ pub(crate) fn register<R: Runtime>(app: &AppHandle<R>) {
     match app.plugin(tauri_plugin_updater::Builder::new().build()) {
         Ok(()) => {
             app.state::<Updates>().ready.store(true, Ordering::SeqCst);
+            #[cfg(any(target_os = "windows", test))]
+            if in_background::on(app) {
+                log::info!("updates are on, asking the releases now, each time the window comes forward and once an hour, and installing a newer version by itself while the window is closed");
+                if let Some(window) = app.get_webview_window(crate::MAIN) {
+                    let _ = window.eval(update_asks_script());
+                }
+                check_for_update(app.clone(), false);
+                in_background::start_looking(app.clone());
+                return;
+            }
             #[cfg(target_os = "macos")]
             log::info!("updates are on, asking the releases now, each time the window comes forward and once an hour, and installing a newer version by itself once no window is on screen");
             #[cfg(not(target_os = "macos"))]
@@ -456,6 +488,10 @@ fn ready<R: Runtime>(app: &AppHandle<R>) -> bool {
 
 /// Tauri's updater, putting an update in place of the program the app was launched from.
 fn updater<R: Runtime>(app: &AppHandle<R>) -> tauri_plugin_updater::Result<tauri_plugin_updater::Updater> {
+    #[cfg(any(target_os = "windows", test))]
+    if in_background::on(app) {
+        return in_background::updater(app, false);
+    }
     let builder = app.updater_builder();
     match app.state::<Updates>().program.as_deref() {
         Some(program) => builder.executable_path(program).build(),
@@ -470,6 +506,8 @@ pub(crate) fn came_forward<R: Runtime>(app: &AppHandle<R>) {
     if let Some(updates) = app.try_state::<Updates>() {
         updates.by_itself.lock().unwrap().away_since = None;
     }
+    #[cfg(any(target_os = "windows", test))]
+    in_background::came_forward(app);
     check_for_update(app.clone(), false);
 }
 
@@ -509,6 +547,11 @@ pub(crate) fn check_for_update<R: Runtime>(app: AppHandle<R>, asked: bool) {
 
 /// What the releases answered.
 fn answered<R: Runtime>(app: &AppHandle<R>, asked: bool, found: tauri_plugin_updater::Result<Option<Update>>) {
+    #[cfg(any(target_os = "windows", test))]
+    match &found {
+        Ok(_) => in_background::releases_answered(app),
+        Err(_) => in_background::releases_unreachable(app),
+    }
     match found {
         Ok(Some(update)) => {
             // Asked again, since an install may have started while the releases answered.
@@ -533,6 +576,9 @@ fn answered<R: Runtime>(app: &AppHandle<R>, asked: bool, found: tauri_plugin_upd
             // Outside the lock, since the menu is changed on the main thread, where install_update takes it.
             show_update_item(app, UpdateItem::Ready(&version));
             tell_page(app, UpdateState::Available);
+            // A copy that started hidden installs it at once, not at its next look a minute later.
+            #[cfg(any(target_os = "windows", test))]
+            in_background::look(app);
         }
         Ok(None) => {
             log::info!("no newer version is released");
@@ -554,6 +600,11 @@ fn answered<R: Runtime>(app: &AppHandle<R>, asked: bool, found: tauri_plugin_upd
 /// installed by itself is in place; installs the newer version found; and with none found asks the releases now,
 /// installing what they name and otherwise reloading the page, since the page's Update for a newer deploy comes here.
 pub(crate) fn install_update<R: Runtime>(app: AppHandle<R>) {
+    #[cfg(any(target_os = "windows", test))]
+    if in_background::takes_update(&app) {
+        in_background::pressed(&app);
+        return;
+    }
     #[cfg(target_os = "macos")]
     {
         let updates = app.state::<Updates>();
@@ -689,7 +740,7 @@ fn install_found<R: Runtime>(app: AppHandle<R>, update: Update) {
 fn restart<R: Runtime>(app: &AppHandle<R>, quiet: bool) {
     let from = app.package_info().version.to_string();
     let program = app.state::<Updates>().program.clone();
-    relaunch::request(app, program.as_deref(), relaunch::Relaunch { quiet, from });
+    relaunch::request(app, program.as_deref(), crate::launch::Relaunch { quiet, from });
 }
 
 /// Looks every `Timing::look_every` whether to ask the releases or install by itself, for as long as the app runs.
@@ -739,7 +790,7 @@ pub(crate) fn look<R: Runtime>(app: &AppHandle<R>) {
                 if should_log(by_itself.waiting, wait, now, updates.timing.ask_every) {
                     by_itself.waiting = Some((wait, now));
                     let version = by_itself.installed.clone().or(found.clone()).unwrap_or_default();
-                    log::info!("{}", wait_line(wait, &version, look.installed, &updates.timing));
+                    log::info!("{}", wait_line(wait, &mac_waits(&version, look.installed), &updates.timing));
                 }
             }
             Step::Install => by_itself.installing = true,
@@ -855,36 +906,32 @@ fn install_by_itself<R: Runtime>(app: &AppHandle<R>) {
 }
 
 /// The script that asks the page whether a restart would lose anything. A page with no answer says "unknown".
-#[cfg(target_os = "macos")]
 fn may_restart_script() -> String {
     format!("typeof window.{MAY_RESTART} === 'function' ? String(window.{MAY_RESTART}()) : 'unknown'")
 }
 
-/// Asks the page whether a restart would lose anything; its answer, or none within `PAGE_ANSWERS_WITHIN`, goes to
-/// `page_answered`.
-#[cfg(target_os = "macos")]
-fn ask_page<R: Runtime>(app: &AppHandle<R>) {
-    let Some(window) = app.get_webview_window(crate::MAIN) else {
-        page_answered(app, None);
-        return;
-    };
+/// What the page answers when asked whether a restart would lose anything, waiting up to `PAGE_ANSWERS_WITHIN` for it:
+/// never called on the main thread, where the page's answer arrives.
+pub(crate) fn page_answer<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
+    let window = app.get_webview_window(crate::MAIN)?;
     let (sent, answer) = std::sync::mpsc::channel::<String>();
     let sent = Mutex::new(Some(sent));
-    let asked = window.eval_with_callback(may_restart_script(), move |answer| {
-        if let Some(sent) = sent.lock().unwrap().take() {
-            let _ = sent.send(answer);
-        }
-    });
-    if asked.is_err() {
-        page_answered(app, None);
-        return;
-    }
+    window
+        .eval_with_callback(may_restart_script(), move |answer| {
+            if let Some(sent) = sent.lock().unwrap().take() {
+                let _ = sent.send(answer);
+            }
+        })
+        .ok()?;
+    // The answer comes back as JSON, a string in quotes.
+    answer.recv_timeout(PAGE_ANSWERS_WITHIN).ok().and_then(|answer| serde_json::from_str::<String>(&answer).ok())
+}
+
+/// Asks the page whether a restart would lose anything; its answer goes to `page_answered`.
+#[cfg(target_os = "macos")]
+fn ask_page<R: Runtime>(app: &AppHandle<R>) {
     let app = app.clone();
-    std::thread::spawn(move || {
-        // The answer comes back as JSON, a string in quotes.
-        let answer = answer.recv_timeout(PAGE_ANSWERS_WITHIN).ok().and_then(|answer| serde_json::from_str::<String>(&answer).ok());
-        page_answered(&app, answer.as_deref());
-    });
+    std::thread::spawn(move || page_answered(&app, page_answer(&app).as_deref()));
 }
 
 /// Restarts quietly on the page's "yes" with no window on screen, or logs what it waits on.
@@ -912,7 +959,7 @@ fn page_answered<R: Runtime>(app: &AppHandle<R>, answer: Option<&str>) {
             }
             if should_log(by_itself.waiting, wait, now, updates.timing.ask_every) {
                 by_itself.waiting = Some((wait, now));
-                log::info!("{}", wait_line(wait, &version, true, &updates.timing));
+                log::info!("{}", wait_line(wait, &mac_waits(&version, true), &updates.timing));
             }
         }
     }
@@ -1059,9 +1106,9 @@ mod tests {
         assert!(!should_log(Some((Wait::OnScreen, now)), Wait::OnScreen, now + Duration::from_secs(60), hour));
         assert!(should_log(Some((Wait::OnScreen, now)), Wait::Held, now + Duration::from_secs(60), hour));
         assert!(should_log(Some((Wait::Held, now)), Wait::Held, now + hour, hour));
-        assert_eq!(wait_line(Wait::OnScreen, "0.2.0", false, &TIMING), "version 0.2.0 waits to install by itself: a window of the app is on screen");
-        assert_eq!(wait_line(Wait::AwayBriefly, "0.2.0", false, &TIMING), "version 0.2.0 waits to install by itself until no window has been on screen for 5 minutes");
-        assert_eq!(wait_line(Wait::Held, "0.2.0", true, &TIMING), "version 0.2.0 is installed and waits to restart: the page holds it (holdNewBuild, or reloadsItself false)");
+        assert_eq!(wait_line(Wait::OnScreen, &mac_waits("0.2.0", false), &TIMING), "version 0.2.0 waits to install by itself: a window of the app is on screen");
+        assert_eq!(wait_line(Wait::AwayBriefly, &mac_waits("0.2.0", false), &TIMING), "version 0.2.0 waits to install by itself until no window has been on screen for 5 minutes");
+        assert_eq!(wait_line(Wait::Held, &mac_waits("0.2.0", true), &TIMING), "version 0.2.0 is installed and waits to restart: the page holds it (holdNewBuild, or reloadsItself false)");
         assert_eq!(span(Duration::from_secs(60)), "1 minute");
         assert_eq!(span(Duration::from_secs(90)), "90 seconds");
         assert_eq!(span(Duration::from_secs(1)), "1 second");
@@ -1079,29 +1126,31 @@ mod tests {
 /// one: the minisign signature of the archive, its trusted comment naming the version, base64-encoded, and the public
 /// key the same way. The feed's latest.json is the one `app-kit mac release` writes (test/fixtures/mac-release/).
 #[cfg(test)]
-mod feed {
+pub(crate) mod feed {
     use super::*;
     use base64::Engine;
     use std::io::{Read, Write};
     use std::net::TcpListener;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::Arc;
     use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
 
-    const VERSION: &str = "0.2.0";
-    const ARCHIVE: &[u8] = b"the bytes of Example.app.tar.gz";
+    pub(crate) const VERSION: &str = "0.2.0";
+    pub(crate) const ARCHIVE: &[u8] = b"the bytes of Example.app.tar.gz";
 
-    struct Key {
-        public: String,
+    pub(crate) struct Key {
+        pub(crate) public: String,
         secret: minisign::SecretKey,
     }
 
-    fn key() -> Key {
+    pub(crate) fn key() -> Key {
         let pair = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
         let public = base64::engine::general_purpose::STANDARD.encode(pair.pk.to_box().unwrap().into_string());
         Key { public, secret: pair.sk }
     }
 
     /// The `.sig` file's contents, as the Tauri command-line tool writes them.
-    fn signature(key: &Key, data: &[u8], version: &str) -> String {
+    pub(crate) fn signature(key: &Key, data: &[u8], version: &str) -> String {
         let comment = format!("timestamp:1791649051\tfile:Example.app.tar.gz\tversion:{version}");
         let signed = minisign::sign(None, &key.secret, data, Some(&comment), Some("signature from tauri secret key")).unwrap();
         base64::engine::general_purpose::STANDARD.encode(signed.into_string())
@@ -1109,6 +1158,11 @@ mod feed {
 
     /// Serves latest.json and the archive at a local address until the test process ends; returns the feed's address.
     fn serve(signature: String) -> String {
+        serve_counting(signature, Arc::default())
+    }
+
+    /// As `serve`, counting each time the archive is downloaded.
+    pub(crate) fn serve_counting(signature: String, downloads: Arc<AtomicUsize>) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
         let fixture = include_str!("../../../../test/fixtures/mac-release/latest.json");
@@ -1128,7 +1182,12 @@ mod feed {
                         Ok(n) => request.extend_from_slice(&chunk[..n]),
                     }
                 }
-                let body: &[u8] = if request.starts_with(b"GET /latest.json") { latest.as_bytes() } else { ARCHIVE };
+                let body: &[u8] = if request.starts_with(b"GET /latest.json") {
+                    latest.as_bytes()
+                } else {
+                    downloads.fetch_add(1, Ordering::SeqCst);
+                    ARCHIVE
+                };
                 let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
                 let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(body));
             }
@@ -1146,7 +1205,7 @@ mod feed {
         mock_builder().plugin(tauri_plugin_opener::init()).plugin(site.plugin()).build(context).unwrap()
     }
 
-    fn updater_config(public: &str, address: &str) -> serde_json::Value {
+    pub(crate) fn updater_config(public: &str, address: &str) -> serde_json::Value {
         serde_json::json!({
             "pubkey": public,
             "endpoints": [format!("{address}/latest.json")],

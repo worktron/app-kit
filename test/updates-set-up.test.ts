@@ -355,3 +355,51 @@ test('a failed listing of the valid identities, after the full one worked, fails
   expect(code).toBe(1);
   expect(printed.some((line) => line.startsWith("[updates] failed: security could not list this Mac's valid code signing identities"))).toBe(true);
 });
+
+// An app that ships only on Windows: released by the same watcher, from the workflow its root package.json names.
+const WINDOWS_WORKFLOW = 'on:\n  workflow_dispatch:\n    inputs:\n      version:\n        required: true\njobs:\n  windows:\n    runs-on: windows-latest\n    steps:\n      - uses: actions/upload-artifact@v4\n        with:\n          name: windows-installer\n';
+const windowsConf = (bundle: Record<string, unknown> = {}) => `${JSON.stringify({ productName: 'Demo', version: '0.1.0', identifier: 'com.example.demo', bundle: { targets: ['nsis'], ...bundle } }, null, 2)}\n`;
+const WINDOWS_DEMO = {
+  'package.json': DEMO['package.json'],
+  'src-tauri/tauri.conf.json': windowsConf(),
+  'src-tauri/src/lib.rs': 'fn site() -> Site { Site::new(url).in_background(menu) }\n',
+  '.github/workflows/windows-release.yml': WINDOWS_WORKFLOW,
+};
+
+test('an app that ships only on Windows is set up with no Mac identity, its workflow declared last, and a second run changes nothing', async () => {
+  makeApp(WINDOWS_DEMO);
+  const first = await setUp();
+  expect(first.code).toBe(0);
+  expect(printed[0]).toBe("[updates] found: an app that ships only on Windows in the repository's root");
+  expect(json('package.json')['app-kit']).toEqual({ 'windows-release': 'windows-release.yml' });
+  const config = json('src-tauri/tauri.conf.json');
+  expect(config.plugins.updater).toEqual({ pubkey: PUBLIC_KEY, endpoints: ['https://github.com/example/demo-releases/releases/latest/download/latest.json'], requireSignedVersion: true });
+  expect(config.bundle).toEqual({ targets: ['nsis'] });
+  expect(first.stand.named('security')).toEqual([]);
+  const before = snapshot();
+  const second = await setUp({ check: true });
+  expect(second.code).toBe(0);
+  expect(snapshot()).toEqual(before);
+  expect(creates(second.stand)).toEqual([]);
+});
+
+test('one with no workflow yet, in a subfolder, or installing for every user waits on a person, and is not declared', async () => {
+  const { '.github/workflows/windows-release.yml': _workflow, ...none } = WINDOWS_DEMO;
+  makeApp(none);
+  expect((await setUp()).code).toBe(3);
+  expect(printed.at(-1)).toStartWith('[updates] a person must: write the workflow that builds and signs the Windows installer');
+  expect(json('package.json')['app-kit']).toBeUndefined();
+
+  place.done();
+  place = scratch('updates-set-up-');
+  makeApp({ ...WINDOWS_DEMO, 'src-tauri/tauri.conf.json': windowsConf({ windows: { nsis: { installMode: 'both' } } }) });
+  expect((await setUp()).code).toBe(3);
+  expect(printed.some((line) => line.startsWith('[updates] a person must: ') && line.includes('installMode "currentUser", not "both"'))).toBe(true);
+  expect(json('package.json')['app-kit']).toBeUndefined();
+
+  place.done();
+  place = scratch('updates-set-up-');
+  makeApp({ 'package.json': DEMO['package.json'], 'app/src-tauri/tauri.conf.json': windowsConf(), '.github/workflows/windows-release.yml': WINDOWS_WORKFLOW });
+  expect((await setUp({ check: true })).code).toBe(3);
+  expect(printed.some((line) => line.includes("src-tauri at the repository's root, not in app/"))).toBe(true);
+});

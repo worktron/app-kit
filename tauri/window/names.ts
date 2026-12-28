@@ -50,15 +50,17 @@ export const UPDATE_HOST = 'update';
 export const UPDATE_ASKS_FLAG = '__APP_KIT_UPDATE_ASKS__';
 
 /**
- * The flag the Mac window sets, and the window event it dispatches, once the app has restarted from an older version:
- * the flag holds the version it updated to (plugin/src/mac.rs). The update line says so once.
+ * The flag the window sets, and the window event it dispatches, once the app has restarted from an older version: the
+ * flag holds the version it updated to (plugin/src/updates.rs). The Mac's window says it after any update, and on
+ * Windows that of an app that works in the background. The update line says so once.
  */
 export const UPDATED_FLAG = '__APP_KIT_UPDATED__';
 export const UPDATED_EVENT = 'app-kit-updated';
 
 /**
- * The function the update line installs on the page that the Mac window calls before it restarts into an update it
- * installed by itself, and its answers: "yes", or "held" by `holdNewBuild`, or "entered" for something the person
+ * The function the update line installs on the page that the window calls before an update by itself ends the app, on the
+ * Mac before the restart into an update already installed, and on Windows, for an app that works in the background,
+ * before the installer runs, and its answers: "yes", or "held" by `holdNewBuild`, or "entered" for something the person
  * entered on the page (plugin/src/updates.rs). A page without it is never restarted by itself.
  */
 export const MAY_RESTART = '__APP_KIT_MAY_RESTART__';
@@ -77,7 +79,8 @@ export const MENU_FIND = 'find';
 /**
  * Where the window hands the kit's start page its settings before the page's script runs (Site::start_page_window):
  * `{ address, health, name, background, text }`, the site's address, its health route's path, the app's name and its
- * two colors.
+ * two colors, and `mayRestart: true` for an app that works in the background on Windows, whose start page then answers
+ * `MAY_RESTART` with "yes", since it holds nothing to lose.
  */
 export const START_PAGE_SETTINGS = '__APP_KIT_START_PAGE__';
 /** The health route the start page asks by default, which every server on app-kit/server/start answers. */

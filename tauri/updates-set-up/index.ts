@@ -1,6 +1,6 @@
 /*
- * `app-kit updates set-up` and `app-kit updates check`, from anywhere in an app's checkout: every Mac and iPhone or Apple
- * TV shell the repository holds (needs.ts), and what each needs so a release or a TestFlight build goes up after each
+ * `app-kit updates set-up` and `app-kit updates check`, from anywhere in an app's checkout: every Mac, Windows and iPhone or
+ * Apple TV shell the repository holds (needs.ts), and what each needs so a release or a TestFlight build goes up after each
  * landing with nobody running anything. `check` asks and changes nothing; `set-up` makes what is missing and is safe to
  * run again, a second run changing nothing.
  *
@@ -8,7 +8,9 @@
  * updates in 1Password's TestFlight vault (made once, as `app-kit mac key` makes it), the updater's settings and the
  * signing identity in src-tauri/tauri.conf.json, and last, once the rest is there, the root package.json's
  * `"app-kit": { "mac-release": "<folder>" }`, which has the watcher publish the first release after the landing that adds
- * it. For an iPhone or Apple TV app: the root package.json's `"testflight"` line, which the TestFlight watcher finds it
+ * it. For an app that ships only on Windows: the same, less the identity, which its workflow holds, and last
+ * `"app-kit": { "windows-release": "<file>" }` once a workflow that can build its installer is there; the workflow itself is
+ * a person's to write. For an iPhone or Apple TV app: the root package.json's `"testflight"` line, which the TestFlight watcher finds it
  * by, the export-compliance answer in src-tauri/Info.ios.plist, the App Store icon's opacity, and at Apple, the app's
  * record and a tester group that reaches every build, which are checked, never made.
  *
@@ -31,7 +33,7 @@ import { nativeIconProblem, nativeProject } from '../testflight/native.ts';
 import { bundleIdentifier } from '../testflight/signing.ts';
 import { appStoreIconProblem } from '../testflight/upload.ts';
 import { appAddress, repositoryOf } from '../watch-main.ts';
-import { appKitSettings, ENCRYPTION_KEY, IOS_PLIST, MAC_RELEASE_KEY, plainFolder, shellsOf, TESTFLIGHT_KEY, testflightFolders, type AppFiles, type Shell } from './needs.ts';
+import { appKitSettings, ENCRYPTION_KEY, IOS_PLIST, MAC_RELEASE_KEY, plainFolder, shellsOf, TESTFLIGHT_KEY, testflightFolders, WINDOWS_RELEASE_KEY, windowsByHand, windowsWorkflows, type AppFiles, type Shell } from './needs.ts';
 
 export type SetUpOptions = {
   /** A folder inside the app's checkout. */
@@ -141,21 +143,22 @@ export async function updatesSetUp(options: SetUpOptions): Promise<0 | 1 | 3> {
   };
   const shells = shellsOf(await list());
   if (!shells.length) {
-    say('failed', 'no Mac or iPhone shell here: a Mac shell is a src-tauri whose Rust builds the window plugin\'s AppMenu, an iPhone one has src-tauri/gen/apple');
+    say('failed', 'no Mac, Windows or iPhone shell here: a Mac shell is a src-tauri whose Rust builds the window plugin\'s AppMenu, a Windows one builds the bundle target nsis alone, an iPhone one has src-tauri/gen/apple');
     return 1;
   }
   const where = (shell: Shell) => (shell.folder ? `${shell.folder}/` : "the repository's root");
-  print(`[updates] found: ${shells.map((shell) => `${shell.kind === 'mac' ? 'a Mac app' : shell.native ? 'a native iPhone or Apple TV app' : 'an iPhone app'} in ${where(shell)}`).join(', ')}`);
+  print(`[updates] found: ${shells.map((shell) => `${shell.kind === 'mac' ? 'a Mac app' : shell.kind === 'windows' ? 'an app that ships only on Windows' : shell.native ? 'a native iPhone or Apple TV app' : 'an iPhone app'} in ${where(shell)}`).join(', ')}`);
   const origin = await git(['remote', 'get-url', 'origin']);
   const repository = origin.code === 0 ? githubRepository(origin.stdout.trim()) : null;
   const packageFile = join(root, 'package.json');
 
-  for (const shell of shells.filter((each) => each.kind === 'mac')) await macShell(shell);
+  for (const shell of shells.filter((each) => each.kind !== 'iphone')) await releasedShell(shell);
   for (const shell of shells.filter((each) => each.kind === 'iphone')) await iphoneShell(shell);
   if (failed) return 1;
   return waits ? 3 : 0;
 
-  async function macShell(shell: Shell) {
+  /** A Mac app, or one that ships only on Windows: both are released from this Mac, and updated from its releases. */
+  async function releasedShell(shell: Shell) {
     const folder = join(root, shell.folder);
     const configFile = join(folder, 'src-tauri/tauri.conf.json');
     const app = readNameAndVersion(folder);
@@ -252,11 +255,28 @@ export async function updatesSetUp(options: SetUpOptions): Promise<0 | 1 | 3> {
     } else if (updater.requireSignedVersion !== true) {
       say('a person must', `${where(shell)}'s plugins.updater.requireSignedVersion is ${JSON.stringify(updater.requireSignedVersion)}; set it true, so an older signed build cannot pass for a newer one`);
     }
+    if (shell.kind === 'mac') {
+      const problem = await chooseIdentity(shell, config, wanted);
+      if (problem) return say('failed', problem);
+    }
+    const settings = shell.kind === 'mac' ? 'updater settings and signing identity' : 'updater settings';
+    if (!wanted.length) say('already there', `${where(shell)}'s ${settings}`);
+    else if (check) say('missing', `in ${where(shell)}'s src-tauri/tauri.conf.json: ${wanted.join(', ')}`);
+    else {
+      writeJson(configFile, config);
+      say('made', `in ${where(shell)}'s src-tauri/tauri.conf.json: ${wanted.join(', ')}`);
+    }
+    if (shell.kind === 'windows') return declareWindows(shell);
+    await declareMac(shell);
+  }
+
+  /** Puts a Mac app's signing identity in `config` when it names none, adding it to `wanted`; gives why a step failed, or null. */
+  async function chooseIdentity(shell: Shell, config: Record<string, unknown>, wanted: string[]): Promise<string | null> {
     const macOS = child(child(config, 'bundle'), 'macOS');
     const identity = typeof macOS.signingIdentity === 'string' ? macOS.signingIdentity.trim() : '';
     // Every identity, as the release reads them: a self-signed one is untrusted until marked so, and still signs.
     const every = await run(['security', 'find-identity', '-p', 'codesigning'], { env, timeoutMs: OP_LIMIT_MS });
-    if (every.code !== 0) return say('failed', `security could not list this Mac's code signing identities: ${lastLine(every.out)}`);
+    if (every.code !== 0) return `security could not list this Mac's code signing identities: ${lastLine(every.out)}`;
     if (identity && identity !== '-' && identityName(every.out, identity) === null) {
       say('a person must', `this Mac's keychain has no code signing identity "${identity}", which ${where(shell)}'s src-tauri/tauri.conf.json names, so its release cannot sign; add it to the keychain or name one it holds`);
     }
@@ -267,7 +287,7 @@ export async function updatesSetUp(options: SetUpOptions): Promise<0 | 1 | 3> {
         chosen = null;
       } else if (!chosen) {
         const listing = await run(['security', 'find-identity', '-p', 'codesigning', '-v'], { env, timeoutMs: OP_LIMIT_MS });
-        if (listing.code !== 0) return say('failed', `security could not list this Mac's valid code signing identities: ${lastLine(listing.out)}`);
+        if (listing.code !== 0) return `security could not list this Mac's valid code signing identities: ${lastLine(listing.out)}`;
         const found = developerIdFingerprints(listing.out);
         if (found.length === 1) chosen = found[0]!;
         else {
@@ -282,25 +302,48 @@ export async function updatesSetUp(options: SetUpOptions): Promise<0 | 1 | 3> {
         wanted.push(`bundle.macOS.signingIdentity (${chosen})`);
       }
     }
-    if (!wanted.length) say('already there', `${where(shell)}'s updater settings and signing identity`);
-    else if (check) say('missing', `in ${where(shell)}'s src-tauri/tauri.conf.json: ${wanted.join(', ')}`);
-    else {
-      writeJson(configFile, config);
-      say('made', `in ${where(shell)}'s src-tauri/tauri.conf.json: ${wanted.join(', ')}`);
-    }
+    return null;
+  }
 
-    // Last, the line that has the watcher release it, once nothing else is missing.
+  /** What the shell lacks besides the line that declares its release, counted from the files as they are now. */
+  async function lacksBesides(shell: Shell): Promise<number> {
+    return (shellsOf(await list()).find((each) => each.kind === shell.kind && each.folder === shell.folder)?.lacks.length ?? 0) - 1;
+  }
+
+  /** The line that has the watcher release the app, the last thing written, once nothing else is missing. */
+  function declare(key: string, value: string, line: string) {
+    const pkg = readJson(packageFile);
+    if (!pkg) return say('failed', 'the root package.json is missing or not JSON');
+    child(pkg, 'app-kit')[key] = value;
+    writeJson(packageFile, pkg);
+    say('made', `${line}: the watcher publishes the first release after the landing that adds it`);
+  }
+
+  async function declareWindows(shell: Shell) {
+    const files = await list();
+    for (const lack of windowsByHand(files, shell.folder)) say('a person must', `give ${where(shell)} ${lack}`);
+    const declared = appKitSettings(files)[WINDOWS_RELEASE_KEY];
+    const found = windowsWorkflows(files);
+    if (typeof declared === 'string') {
+      const line = `"app-kit": { "${WINDOWS_RELEASE_KEY}": "${declared}" } in the root package.json`;
+      if (found.includes(declared)) return say('already there', line);
+      return say('a person must', `write .github/workflows/${declared}, which the root package.json names: a workflow with workflow_dispatch that runs on Windows, signs the installer and uploads it (README, "Windows releases")`);
+    }
+    if (found.length !== 1) {
+      return say('a person must', `${found.length ? `name which of ${found.join(', ')} builds the Windows installer` : 'write the workflow that builds and signs the Windows installer'} (README, "Windows releases"), then "app-kit": { "${WINDOWS_RELEASE_KEY}": "<its file>" } in the root package.json, which has the watcher release the app`);
+    }
+    const line = `"app-kit": { "${WINDOWS_RELEASE_KEY}": "${found[0]}" } in the root package.json`;
+    if (check || (await lacksBesides(shell)) > 0 || waits) return say('missing', `${line}, which has the watcher publish a release after each landing, once the rest above is in place`);
+    declare(WINDOWS_RELEASE_KEY, found[0]!, line);
+  }
+
+  async function declareMac(shell: Shell) {
     const declared = appKitSettings(await list())[MAC_RELEASE_KEY];
     const line = `"app-kit": { "${MAC_RELEASE_KEY}": "${shell.folder || '.'}" } in the root package.json`;
     if (typeof declared === 'string' && plainFolder(declared) === shell.folder) return say('already there', line);
     if (declared !== undefined) return say('a person must', `the root package.json declares a Mac release from ${JSON.stringify(declared)}, not ${shell.folder || '.'}; a repository releases one Mac app, so choose which by hand`);
-    const before = (shellsOf(await list()).find((each) => each.kind === 'mac' && each.folder === shell.folder)?.lacks.length ?? 0) - 1;
-    if (check || before > 0 || waits) return say('missing', `${line}, which has the watcher publish a release after each landing, once the rest above is in place`);
-    const pkg = readJson(packageFile);
-    if (!pkg) return say('failed', 'the root package.json is missing or not JSON');
-    child(pkg, 'app-kit')[MAC_RELEASE_KEY] = shell.folder || '.';
-    writeJson(packageFile, pkg);
-    say('made', `${line}: the watcher publishes the first release after the landing that adds it`);
+    if (check || (await lacksBesides(shell)) > 0 || waits) return say('missing', `${line}, which has the watcher publish a release after each landing, once the rest above is in place`);
+    declare(MAC_RELEASE_KEY, shell.folder || '.', line);
   }
 
   async function iphoneShell(shell: Shell) {

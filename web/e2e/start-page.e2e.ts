@@ -19,7 +19,7 @@ const CLOCK = Date.parse('2026-11-11T09:00:00Z');
 type Site = 'answers' | 'refuses' | 'holds';
 
 /** The start page with the site answering, refusing or holding its health check as `site()` says at each ask. */
-async function open(page: Page, site: () => Site, settings: Record<string, string> = SETTINGS) {
+async function open(page: Page, site: () => Site, settings: Record<string, string | boolean> = SETTINGS) {
   const asked: string[] = [];
   const held: Route[] = [];
   // Paused, so the page's timers run only when the test moves the clock.
@@ -104,4 +104,19 @@ test('an app whose server answers elsewhere names its own health route, and the 
   const { asked } = await open(page, () => 'answers', { ...SETTINGS, address: 'https://app.example.com/start?from=app', health: '/health' });
   await expect(page).toHaveURL('https://app.example.com/start?from=app');
   expect(asked).toEqual(['/health']);
+});
+
+/** What the start page answers an update that asks whether it may end the app, or null when it has no answer to give. */
+const mayRestart = (page: Page) => page.evaluate(() => (window as { __APP_KIT_MAY_RESTART__?: () => string }).__APP_KIT_MAY_RESTART__?.() ?? null);
+
+test('in an app that works in the background on Windows it says an update may end the app', async ({ page }) => {
+  await open(page, () => 'refuses', { ...SETTINGS, mayRestart: true });
+  await expect(offline(page)).toBeVisible();
+  expect(await mayRestart(page)).toBe('yes');
+});
+
+test('in any other app it has no answer for an update', async ({ page }) => {
+  await open(page, () => 'refuses');
+  await expect(offline(page)).toBeVisible();
+  expect(await mayRestart(page)).toBeNull();
 });

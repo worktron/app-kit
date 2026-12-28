@@ -49,11 +49,18 @@
  * the Windows step fails, the release is still published for the Mac, which latest.json then lists alone, and carries
  * the previous release's installer as the download, never as an update; the run is cancelled when the release stops.
  *
+ * An app that ships only on Windows (its root package.json names a Windows workflow and no Mac release, and its config
+ * no signing identity) is released by the same command, with everything that is the Mac's left out: the identity, the
+ * build here, the notarizing and the menu check. What it publishes is the workflow's checked installer, its update
+ * signed here, and a latest.json that lists Windows alone. Its Tauri project is at the repository's root. When the
+ * Windows step fails there is no other half, so nothing is published: exit 3 when the run failed or its installer was
+ * refused, 1 when GitHub could not be reached.
+ *
  * The update key reaches only Tauri's build and the signing of the Windows installer, through their environment, never a command line or a file. The App Store
  * Connect key is the one exception: Tauri reads it only from a file, so it is written readable by this user alone into
  * a folder of its own, named for this process, removed however the build ends; a release that notarizes also removes
  * such folders of releases no longer running, which a hard kill left. Exit codes: 0 published; 3 the app did not
- * compile; 4 the build holds this Mac's folder paths; 5 the built app failed its menu check on a worker Mac; 1 anything
+ * compile, or the Windows installer an app ships alone was not built or was refused; 4 the build holds this Mac's folder paths; 5 the built app failed its menu check on a worker Mac; 1 anything
  * else. After 3, 4 or 5 the watcher waits for a landing that changes the app, or six hours and a moved main, since
  * building the same code again mostly gives the same answer.
  */
@@ -62,7 +69,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFile
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { assetName, keyItem, latestJson, moveCommand, nextVersion, readConfig, releasesRepository, signedVersion, VAULT, windowsAssetName } from './app.ts';
-import { cancelWindowsRun, collectWindowsRun, githubRepository, readWindowsWorkflow, startWindowsRun, type WindowsRun } from './windows-step.ts';
+import { cancelWindowsRun, collectWindowsRun, githubRepository, readWindowsWorkflow, startWindowsRun, type WindowsFailure, type WindowsRun } from './windows-step.ts';
 import { itemFields, KEYCHAIN_SERVICE, lastLine, notFound, readItem, readKey } from '../testflight/key.ts';
 import { compileFailed } from '../testflight/upload.ts';
 import { buildEnv, type Env } from '../build-env.ts';
@@ -260,26 +267,31 @@ async function releaseSteps(
   const short = before.head.slice(0, 7);
   const home = env.HOME || homedir();
   const buildFolders = { home, checkout: (await git('rev-parse', '--show-toplevel')).out, cargoHome: env.CARGO_HOME };
-  const cannot = unrewritable(buildFolders);
-  if (cannot) return fail(`${cannot}, so the release would publish it: release from a folder without one`);
 
   const config = readConfig(cwd);
   if (typeof config === 'string') return fail(config);
+  /** The Mac app's identity, or null for an app that ships only on Windows. */
+  const { identity } = config;
+  const cannot = identity === null ? null : unrewritable(buildFolders);
+  if (cannot) return fail(`${cannot}, so the release would publish it: release from a folder without one`);
   const repository = releasesRepository(config.endpoint);
   if (!repository) {
     return fail(
       `plugins.updater's endpoint ${config.endpoint} is not https://github.com/<owner>/<repository>/releases/latest/download/latest.json, the releases this command publishes to`,
     );
   }
-  // Every identity, not only those macOS trusts (-v): a self-signed one is untrusted until marked so, and still signs.
-  const identities = await run(['security', 'find-identity', '-p', 'codesigning'], { env });
-  const certificateName = identityName(identities.out, config.identity);
-  if (certificateName === null) {
-    return fail(
-      `this Mac's keychain has no code signing identity "${config.identity}", which tauri.conf.json names (app-kit's README, "Releases and updates", says how to make one)`,
-    );
+  let notarize = false;
+  if (identity !== null) {
+    // Every identity, not only those macOS trusts (-v): a self-signed one is untrusted until marked so, and still signs.
+    const identities = await run(['security', 'find-identity', '-p', 'codesigning'], { env });
+    const certificateName = identityName(identities.out, identity);
+    if (certificateName === null) {
+      return fail(
+        `this Mac's keychain has no code signing identity "${identity}", which tauri.conf.json names (app-kit's README, "Releases and updates", says how to make one)`,
+      );
+    }
+    notarize = certificateName.startsWith(DEVELOPER_ID);
   }
-  const notarize = certificateName.startsWith(DEVELOPER_ID);
 
   const viewed = await run(['gh', 'repo', 'view', repository, '--json', 'visibility,isEmpty,viewerPermission'], { env });
   if (viewed.code !== 0) return fail(`gh could not see ${repository}: ${lastLine(viewed.out)}`);
@@ -325,22 +337,73 @@ async function releaseSteps(
 
   const now = options.now ?? (() => new Date());
   const wait = options.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const download = (asset: string) => `https://github.com/${repository}/releases/download/v${version}/${asset}`;
+  const installerName = windowsAssetName(config.productName);
+  /** Starts the app's Windows workflow and holds its run, or says why it could not. */
+  const startWindows = async (workflow: string | { problem: string }): Promise<WindowsFailure | null> => {
+    // The app's own settings are wrong until a landing mends them.
+    if (typeof workflow !== 'string') return { failed: workflow.problem, sameCodeFails: true };
+    const appRepository = githubRepository((await git('config', '--get', 'remote.origin.url')).out);
+    if (!appRepository) return { failed: `origin is not a GitHub repository, so ${workflow} cannot be started`, sameCodeFails: false };
+    print(`starting ${workflow} in ${appRepository}, which builds and signs the Windows installer of ${version} from ${short}`);
+    const startedRun = await startWindowsRun({ run, env, now, wait }, { repository: appRepository, workflow, version, commit: before.head });
+    if ('failed' in startedRun) return startedRun;
+    windows.run = startedRun.ok;
+    print(`the Windows installer is building: https://github.com/${appRepository}/actions/runs/${startedRun.ok.id}`);
+    return null;
+  };
+  /** Waits for the run held, and takes and signs its installer into `folder`: the files to publish and latest.json's entry. */
+  const takeWindows = async (held: WindowsRun, folder: string): Promise<{ assets: string[]; update: { signature: string; url: string } } | WindowsFailure> => {
+    print(`waiting for the Windows installer: https://github.com/${held.repository}/actions/runs/${held.id}`);
+    const collected = await collectWindowsRun(
+      { run, env, now, wait, cwd },
+      held,
+      { version, commit: before.head, productName: config.productName, folder, key: { privateKey: key['private key']!, password: key.password ?? '' } },
+    );
+    if ('failed' in collected) return collected;
+    windows.run = null;
+    print(`the Windows installer's signature is Valid by Windows' own check, and its update is signed by the update key`);
+    return { assets: [collected.ok.installer, `${collected.ok.installer}.sig`], update: { signature: collected.ok.signature, url: download(installerName) } };
+  };
+  /** Publishes the files as the latest release; gives why gh could not, or null. */
+  const publish = async (title: string, assets: string[]): Promise<string | null> => {
+    // gh makes a draft, uploads to it and only then publishes it as the latest, so no installed copy sees half a release.
+    const published = await run(
+      ['gh', 'release', 'create', `v${version}`, '--repo', repository, '--latest', '--title', title, '--notes', `${title}, built from ${short} (${before.head}).`, ...assets],
+      { env },
+    );
+    if (published.code !== 0) {
+      return `gh could not publish v${version} in ${repository}: ${lastLine(published.out)}; if it left a draft at https://github.com/${repository}/releases, delete it, then release again`;
+    }
+    print(`published ${config.productName} ${version}: https://github.com/${repository}/releases/tag/v${version}`);
+    return null;
+  };
+  const workflow = readWindowsWorkflow(buildFolders.checkout);
+
+  if (identity === null) {
+    const notPublished = (failure: WindowsFailure): 1 | 3 => {
+      say(`${config.productName} ${version} ships only on Windows and its installer is not ready, so nothing is published: ${failure.failed}`);
+      return failure.sameCodeFails ? 3 : 1;
+    };
+    // Tauri's command-line tool, which signs the update, is the app's own.
+    const installed = await run(['bun', 'install', '--frozen-lockfile'], { cwd, env, output });
+    if (installed.code !== 0) return fail(`bun install --frozen-lockfile failed: ${lastLine(installed.out)}`);
+    const notStarted = await startWindows(workflow ?? { problem: 'an app that ships only on Windows sits at its repository\'s root, whose package.json names its Windows workflow' });
+    if (notStarted) return notPublished(notStarted);
+    const folder = madeFolder('app-kit-windows-release-');
+    const taken = await takeWindows(windows.run!, folder);
+    if ('failed' in taken) return notPublished(taken);
+    writeFileSync(join(folder, 'latest.json'), latestJson({ version, date: now(), windows: taken.update }));
+    const problem = await publish(`${config.productName} for Windows ${version}`, [...taken.assets, join(folder, 'latest.json')]);
+    if (problem) return fail(problem);
+    print('installed copies offer it the next time their window comes forward, or when they next look by themselves');
+    return 0;
+  }
+
   /** Why this release has no Windows installer of its own, once the Windows step has failed. */
   let windowsLeftOut: string | null = null;
-  const workflow = readWindowsWorkflow(buildFolders.checkout);
   if (workflow !== null) {
-    const appRepository = githubRepository((await git('config', '--get', 'remote.origin.url')).out);
-    if (typeof workflow !== 'string') windowsLeftOut = workflow.problem;
-    else if (!appRepository) windowsLeftOut = `origin is not a GitHub repository, so ${workflow} cannot be started`;
-    else {
-      print(`starting ${workflow} in ${appRepository}, which builds and signs the Windows installer of ${version} from ${short}`);
-      const startedRun = await startWindowsRun({ run, env, now, wait }, { repository: appRepository, workflow, version, commit: before.head });
-      if ('failed' in startedRun) windowsLeftOut = startedRun.failed;
-      else {
-        windows.run = startedRun.ok;
-        print(`the Windows installer is building: https://github.com/${appRepository}/actions/runs/${startedRun.ok.id}`);
-      }
-    }
+    windowsLeftOut = (await startWindows(workflow))?.failed ?? null;
     if (windowsLeftOut) print(`Windows left out: ${windowsLeftOut}`);
   }
 
@@ -355,7 +418,7 @@ async function releaseSteps(
   const installed = await run(['bun', 'install', '--frozen-lockfile'], { cwd, env, output });
   if (installed.code !== 0) return fail(`bun install --frozen-lockfile failed: ${lastLine(installed.out)}`);
 
-  print(`building ${config.productName} ${version}, signed by "${config.identity}"${notarize ? ', and notarized' : ''}`);
+  print(`building ${config.productName} ${version}, signed by "${identity}"${notarize ? ', and notarized' : ''}`);
   const overrides = JSON.stringify({ version, bundle: { createUpdaterArtifacts: true } });
   const buildEnvironment: Env = {
     ...env,
@@ -394,7 +457,7 @@ async function releaseSteps(
   const archive = `${app}.tar.gz`;
   if (!existsSync(archive) || !existsSync(`${archive}.sig`)) return fail(`the build made no signed update archive at ${archive}`);
   const folder = madeFolder('app-kit-mac-release-');
-  if (isFingerprint(config.identity)) {
+  if (isFingerprint(identity)) {
     // codesign names the signer only by its certificate's name; its leaf certificate's SHA-1 is the fingerprint.
     const certificates = join(folder, 'signer');
     mkdirSync(certificates);
@@ -402,13 +465,13 @@ async function releaseSteps(
     const leaf = join(certificates, 'certificate0');
     const signer = extracted.code === 0 && existsSync(leaf) ? createHash('sha1').update(readFileSync(leaf)).digest('hex').toUpperCase() : null;
     rmSync(certificates, { recursive: true, force: true });
-    if (signer !== config.identity.toUpperCase()) {
-      return fail(`${app} is not signed by the certificate ${config.identity}: ${signer ? `its signer's is ${signer}` : lastLine(extracted.out)}`);
+    if (signer !== identity.toUpperCase()) {
+      return fail(`${app} is not signed by the certificate ${identity}: ${signer ? `its signer's is ${signer}` : lastLine(extracted.out)}`);
     }
   } else {
     const signed = await run(['codesign', '-dv', '--verbose=2', app], { env });
-    if (!signed.out.split('\n').some((line) => line.trim() === `Authority=${config.identity}`)) {
-      return fail(`${app} is not signed by "${config.identity}": ${lastLine(signed.out)}`);
+    if (!signed.out.split('\n').some((line) => line.trim() === `Authority=${identity}`)) {
+      return fail(`${app} is not signed by "${identity}": ${lastLine(signed.out)}`);
     }
   }
   const signature = readFileSync(`${archive}.sig`, 'utf8').trim();
@@ -461,25 +524,16 @@ async function releaseSteps(
   }
   if (checked.code !== 0) return fail(checked.line);
   print(checked.line);
-  const download = (asset: string) => `https://github.com/${repository}/releases/download/v${version}/${asset}`;
   const assets = [join(folder, name), join(folder, `${name}.sig`)];
   let windowsUpdate: { signature: string; url: string } | undefined;
-  const installerName = windowsAssetName(config.productName);
   if (windows.run) {
-    print(`waiting for the Windows installer: https://github.com/${windows.run.repository}/actions/runs/${windows.run.id}`);
-    const collected = await collectWindowsRun(
-      { run, env, now, wait, cwd },
-      windows.run,
-      { version, commit: before.head, productName: config.productName, folder, key: { privateKey: key['private key'], password: key.password ?? '' } },
-    );
-    if ('failed' in collected) {
-      windowsLeftOut = collected.failed;
+    const taken = await takeWindows(windows.run, folder);
+    if ('failed' in taken) {
+      windowsLeftOut = taken.failed;
       print(`Windows left out: ${windowsLeftOut}`);
     } else {
-      windows.run = null;
-      assets.push(collected.ok.installer, `${collected.ok.installer}.sig`);
-      windowsUpdate = { signature: collected.ok.signature, url: download(installerName) };
-      print(`the Windows installer's signature is Valid by Windows' own check, and its update is signed by the update key`);
+      assets.push(...taken.assets);
+      windowsUpdate = taken.update;
     }
   }
   if (windowsLeftOut && lastTag) {
@@ -492,20 +546,10 @@ async function releaseSteps(
       print(`${lastTag} has no Windows installer to carry: ${lastLine(carried.out)}`);
     }
   }
-  writeFileSync(join(folder, 'latest.json'), latestJson({ version, date: now(), signature, url: download(name), windows: windowsUpdate }));
+  writeFileSync(join(folder, 'latest.json'), latestJson({ version, date: now(), mac: { signature, url: download(name) }, windows: windowsUpdate }));
   assets.push(join(folder, 'latest.json'));
-  // gh makes a draft, uploads to it and only then publishes it as the latest, so no installed copy sees half a release.
-  const title = `${config.productName} for ${windowsUpdate ? 'Mac and Windows' : 'Mac'} ${version}`;
-  const published = await run(
-    ['gh', 'release', 'create', `v${version}`, '--repo', repository, '--latest', '--title', title, '--notes', `${title}, built from ${short} (${before.head}).`, ...assets],
-    { env },
-  );
-  if (published.code !== 0) {
-    return fail(
-      `gh could not publish v${version} in ${repository}: ${lastLine(published.out)}; if it left a draft at https://github.com/${repository}/releases, delete it, then release again`,
-    );
-  }
-  print(`published ${config.productName} ${version}: https://github.com/${repository}/releases/tag/v${version}`);
+  const problem = await publish(`${config.productName} for ${windowsUpdate ? 'Mac and Windows' : 'Mac'} ${version}`, assets);
+  if (problem) return fail(problem);
   if (windowsLeftOut) print(`published for the Mac only; Windows left out: ${windowsLeftOut}`);
   print('installed copies offer it the next time their window comes forward, or at Check for Updates…');
   return 0;

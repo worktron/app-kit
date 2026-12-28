@@ -12,7 +12,8 @@
  * starting the watcher never publishes on its own. The record kept per app holds only the last main commit judged, the
  * last failure and the last build that was held, so a pass on an unmoved main asks nothing and writes no line.
  *
- * A build that was held (it did not compile, holds this Mac's folder paths, or failed its menu check) leaves the last
+ * A build that was held (it did not compile, holds this Mac's folder paths, failed its menu check, or is the installer of
+ * an app that ships only on Windows and was not built or was refused) leaves the last
  * release where it was, so every later landing would count the same app files as changed and build the same app again.
  * So after one, a landing that changes the app itself since the held commit is built at once, and main with no such
  * change at most once every six hours, counted from the held build (HELD_RETRY_MS), since the check can pass on a later
@@ -27,7 +28,9 @@
  * root), so an app starts releasing by a change in its own repository. One GraphQL question per account each pass
  * gives every repository's main head with that file, so an app whose main has not moved is not even fetched. Only
  * repositories the account owns are searched, never ones it collaborates on, since what is found is signed and
- * published. When GitHub cannot be asked, the apps found last are watched as before.
+ * published. When GitHub cannot be asked, the apps found last are watched as before. An app that ships only on Windows
+ * declares `"windows-release": "<its workflow file>"` alone, and is released the same way from its repository's root; its
+ * workflow file counts as part of it, so a landed fix to a Windows build is built at once.
  *
  * Files, under $XDG_STATE_HOME/app-kit/mac-release (~/.local/state/app-kit/mac-release by default):
  *   mac-release.log        one line per decision, rotated to mac-release.log.1 at 1 MB
@@ -39,7 +42,8 @@
  */
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { CONFIG, readConfig, releasesRepository } from './app.ts';
+import { CONFIG, declaresWindowsAlone, MAC_DECLARATION_KEY, readConfig, releasesRepository } from './app.ts';
+import { readWindowsWorkflow } from './windows-step.ts';
 import { lastLine } from '../testflight/key.ts';
 import { runCommand, type Run } from '../../command-line/run.ts';
 import { appendLog, stateFolder } from '../state.ts';
@@ -52,6 +56,7 @@ import {
   checkOutMain,
   cloneGit,
   countsAsApp,
+  declaredEntries,
   fetchMain,
   findDeclaredApps,
   ghEnv,
@@ -96,9 +101,9 @@ function heldBuildOf(record: MacRecord): HeldBuild | null {
  * Whether main's head, which has app changes since the last release, is built after a held build, and why. `changed` is
  * the files changed from the held commit to the head; `tryAt` is when a head that waits is judged again.
  */
-export function decideAfterHeld(input: { held: HeldBuild; changed: string[]; kind: AppKind; folder?: string; nowMs: number }): { build: boolean; reason: string; tryAt: string | null } {
+export function decideAfterHeld(input: { held: HeldBuild; changed: string[]; kind: AppKind; folder?: string; workflow?: string; nowMs: number }): { build: boolean; reason: string; tryAt: string | null } {
   const build = `the build of ${input.held.commit.slice(0, 7)} was held`;
-  const changed = input.changed.filter((path) => countsAsMacApp(path, input.kind, input.folder));
+  const changed = input.changed.filter((path) => countsAsMacApp(path, input.kind, input.folder, input.workflow));
   if (changed.length) return { build: true, reason: `app files changed since ${build} (${named(changed)})`, tryAt: null };
   const due = Date.parse(input.held.time) + HELD_RETRY_MS;
   if (input.nowMs < due) {
@@ -115,8 +120,10 @@ const named = (files: string[]) => files.slice(0, 3).join(', ') + (files.length 
  * Whether a changed file is part of the Mac app: the iPhone watcher's rule (watch-main.ts), and also Rust test modules,
  * which never reach the built app, folders named `test-` something, such as Messages Service's check server and test
  * app, and Playwright's config. A release that changes nothing would have every installed copy offer an empty update.
+ * `workflow` is the file that builds an app shipped only on Windows, whose release is that build alone.
  */
-export function countsAsMacApp(path: string, kind: AppKind, folder = ''): boolean {
+export function countsAsMacApp(path: string, kind: AppKind, folder = '', workflow?: string): boolean {
+  if (workflow && path === workflow) return true;
   if (!countsAsApp(path, kind, folder)) return false;
   const parts = path.split('/');
   const name = parts[parts.length - 1]!;
@@ -137,7 +144,7 @@ export type Decision = { release: boolean; reason: string; held?: boolean };
  * `lastCommit` the commit on main its notes name, or null; `changed` the files changed from that commit to main's head,
  * so landings since the last release are judged together.
  */
-export function decide(input: { lastTag: string | null; lastCommit: string | null; head: string; changed: string[]; kind: AppKind; folder?: string }): Decision {
+export function decide(input: { lastTag: string | null; lastCommit: string | null; head: string; changed: string[]; kind: AppKind; folder?: string; workflow?: string }): Decision {
   const short = input.head.slice(0, 7);
   if (input.lastTag === null) return { release: true, reason: `releasing ${short}: the releases repository has no release yet` };
   if (!input.lastCommit) {
@@ -149,7 +156,7 @@ export function decide(input: { lastTag: string | null; lastCommit: string | nul
   }
   const since = `${input.lastTag} (${input.lastCommit.slice(0, 7)})`;
   if (input.lastCommit === input.head) return { release: false, reason: `skipped: ${short} is already released as ${input.lastTag}` };
-  const changed = input.changed.filter((path) => countsAsMacApp(path, input.kind, input.folder));
+  const changed = input.changed.filter((path) => countsAsMacApp(path, input.kind, input.folder, input.workflow));
   if (!changed.length) return { release: false, reason: `skipped: no app files changed since ${since}` };
   return { release: true, reason: `releasing ${short}: app files changed since ${since} (${named(changed)})` };
 }
@@ -157,7 +164,7 @@ export function decide(input: { lastTag: string | null; lastCommit: string | nul
 export type WatchOptions = {
   /** Apps watched whether or not they declare themselves, by their git addresses. */
   urls: string[];
-  /** The accounts whose own repositories are searched for apps that declare a Mac release in their root package.json. */
+  /** The accounts whose own repositories are searched for apps that declare a release in their root package.json. */
   owners?: string[];
   /** The address a found app is cloned from, by its owner/name; SSH's when left out. */
   cloneUrl?: (nameWithOwner: string) => string;
@@ -172,8 +179,9 @@ export type WatchOptions = {
   limits?: Partial<Limits>;
 };
 
-/** The key a root package.json names a Mac release's folder under: `"app-kit": { "mac-release": "shell" }`. */
-export const DECLARATION_KEY = 'mac-release';
+/** The entries a root package.json declares: its Mac release's folder, or the root for an app that ships only on Windows. */
+export const releasedEntries = (packageJson: string, cloneUrl: string): string[] =>
+  declaresWindowsAlone(packageJson) ? [cloneUrl] : declaredEntries(packageJson, MAC_DECLARATION_KEY, cloneUrl);
 
 /** How gh is asked as the account the options name. */
 const ghAccount = (options: WatchOptions): GhAccount => ({ ghUser: options.ghUser, run: options.run ?? runCommand, now: options.now ?? Date.now, wait: options.wait });
@@ -190,8 +198,8 @@ export async function watch(options: WatchOptions): Promise<number> {
     if (!options.owners?.length) return options.urls;
     const found = await findDeclaredApps({
       owners: options.owners,
-      key: DECLARATION_KEY,
-      what: 'a Mac release',
+      declared: releasedEntries,
+      what: 'a Mac or Windows release',
       env: watcherChildEnv(options.env ?? process.env),
       cloneUrl: options.cloneUrl,
       recordFile: join(state, 'apps.json'),
@@ -278,6 +286,14 @@ async function watchApp(url: string, state: string, options: WatchOptions, known
   if (!existsSync(appFolder)) return failed('checkout', `held: ${short} has no folder ${address.folder}; held until main moves`, true);
   const config = readConfig(appFolder);
   if (typeof config === 'string') return failed('config', `held: ${short}: ${config}; held until main moves`, true);
+  /** An app that ships only on Windows: its release is the installer its workflow builds. */
+  const windowsAlone = config.identity === null;
+  // Found by its Windows release alone, yet its config signs a Mac app: which it means is the app's to say, since a
+  // Mac release nobody declared would otherwise go out.
+  const rootPackage = join(checkout, 'package.json');
+  if (!windowsAlone && !options.urls.includes(url) && existsSync(rootPackage) && declaresWindowsAlone(readFileSync(rootPackage, 'utf8'))) {
+    return failed('config', `held: ${short}: the root package.json declares only a Windows release, and ${CONFIG} names a Mac signing identity: add "${MAC_DECLARATION_KEY}" beside it, or take the identity out; held until main moves`, true);
+  }
   const repository = releasesRepository(config.endpoint);
   if (!repository) return failed('config', `held: ${short}: plugins.updater's endpoint ${config.endpoint} is not a GitHub release's latest.json; held until main moves`, true);
 
@@ -308,7 +324,9 @@ async function watchApp(url: string, state: string, options: WatchOptions, known
   const changedSince = async (commit: string) => (await git(['diff', '--name-only', '--no-renames', commit, head])).out.split('\n').filter(Boolean);
   const changed = lastCommit && lastCommit !== head ? await changedSince(lastCommit) : [];
   const kind = appKind(readFileSync(join(appFolder, CONFIG), 'utf8'));
-  const decision = decide({ lastTag, lastCommit, head, changed, kind, folder: address.folder });
+  const windowsWorkflow = windowsAlone ? readWindowsWorkflow(checkout) : null;
+  const workflow = typeof windowsWorkflow === 'string' ? `.github/workflows/${windowsWorkflow}` : undefined;
+  const decision = decide({ lastTag, lastCommit, head, changed, kind, folder: address.folder, workflow });
   // A release published since, by hand, holds the held commit's code; a held commit that is not on main judges nothing.
   if (heldBuild && ((lastCommit && (await within(heldBuild.commit, lastCommit))) || !(await within(heldBuild.commit, head)))) heldBuild = null;
   // Waiting for a person's release by hand, which is not a failed step.
@@ -316,7 +334,7 @@ async function watchApp(url: string, state: string, options: WatchOptions, known
     failed('releases', decision.reason, true);
     return false;
   }
-  const afterHeld = decision.release && heldBuild ? decideAfterHeld({ held: heldBuild, changed: await changedSince(heldBuild.commit), kind, folder: address.folder, nowMs: now() }) : null;
+  const afterHeld = decision.release && heldBuild ? decideAfterHeld({ held: heldBuild, changed: await changedSince(heldBuild.commit), kind, folder: address.folder, workflow, nowMs: now() }) : null;
   if (afterHeld && !afterHeld.build) {
     line(`skipped: ${short} is not built: ${afterHeld.reason}`);
     return judged(null, afterHeld.tryAt);
@@ -353,7 +371,7 @@ async function watchApp(url: string, state: string, options: WatchOptions, known
   if (released.timedOut) {
     return failed('release', `failed: the release of ${short} did not finish in ${minutes(limits.release)} and was stopped, at: ${said}; ${retry} (${buildOutput.name})`);
   }
-  if (released.code === 3) return buildHeld(`${short} did not compile: ${said}`);
+  if (released.code === 3) return buildHeld(windowsAlone ? `${short}'s Windows installer was not built or was refused: ${said}` : `${short} did not compile: ${said}`);
   // The same code builds to the same paths, so it is not built and notarized again every hour.
   if (released.code === 4) return buildHeld(`${short} holds this Mac's folder paths: ${said}`);
   // A build that froze on a worker mostly freezes again from the same code.
