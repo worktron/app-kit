@@ -10,7 +10,7 @@ The baseline every app of ours ships with, written once instead of copied from t
 | `swift/` | the Swift files of `swift/menu-bar`, `swift/mac-app` and `swift/updates`, built by the app | Mac apps built in Swift: the menu bar theme, with its panel, pieces, tokens and bundled font, and a window's pieces and controls in the plain look; and the Mac app package: the log, launch at login, the Dock icon while a window is open, the native messaging host, the build for About, the refresh after wake and a program run with a time limit; and updates from the app's own signed feed, with `app-kit mac release` publishing to a GitHub repository or a folder its server serves; and an Apple TV app's tests on a silent Simulator and its install on the TV, `app-kit apple-tv check` and `apple-tv install`. |
 | `command-line/` | `app-kit/command-line` | Command-line tools: the `--version` line with the commit it runs from, help and wrong usage with their exit codes, color on a terminal only, opening the browser with an off switch, the warning when installed from a worktree, a secret read from 1Password, and the runner for outside programs with a time limit. |
 | `authentication/` | `app-kit/authentication/clerk`, `.../clerk/server`, `.../clerk/playwright`, `.../clerk/testing`, `.../stand-in`, `.../stand-in/playwright`, `.../agent-keys`, `.../agent-keys/openapi`, `.../agent-keys/testing`, `.../server-sign-in` | Who is calling: Clerk's adapter, with its test steps and a stand-in for its server API, the test stand-in, keys for agents with their API reference and a check of every route, and whether a server requires sign-in. |
-| `server/` | `app-kit/server/start`, `app-kit/server/every`, `app-kit/server/process-usage`, `app-kit/server/ask-model`, `app-kit/server/google`, `app-kit/server/postgres`, `app-kit/amazon-orders`, `app-kit/amazon-cart`, `app-kit/amazon-search`, `app-kit/amazon-search/picture` | Server-only pieces no kind of app owns, the last name alone being for a page too: the server's start and its clean stop, a job on a clock, one reading of what a Mac process has used and the cores each used between two readings, what a refusal from Google means, the Postgres database opener on Drizzle, and reading Amazon's order, cart, search and product pages, the last into the request that adds to a cart. |
+| `server/` | `app-kit/server/start`, `app-kit/server/every`, `app-kit/server/process-usage`, `app-kit/server/ask-model`, `app-kit/server/google`, `app-kit/server/google/connect`, `app-kit/server/sealed`, `app-kit/server/postgres`, `app-kit/amazon-orders`, `app-kit/amazon-cart`, `app-kit/amazon-search`, `app-kit/amazon-search/picture` | Server-only pieces no kind of app owns, the last name alone being for a page too: the server's start and its clean stop, a job on a clock, one reading of what a Mac process has used and the cores each used between two readings, what a refusal from Google means, connecting a person's Google accounts, a secret encrypted before it is saved, the Postgres database opener on Drizzle, and reading Amazon's order, cart, search and product pages, the last into the request that adds to a cart. |
 | `icons/` | the `app-kit icons render` command | Every icon an app ships, drawn from the drawings it commits: Mac and iPhone icon sets, a Tauri app's icons, the menu bar image, the extension's icons and the web's. |
 | `look/` | `app-kit/look` | The two looks' colors and sizes, the only owner of them: the plain look, the system typeface on warm paper with the app's accent, or on the app's own paper with its own highlight, and the console look. Every web theme, extension stylesheet and Swift view takes its values from here. |
 | `bin/`, `scripts/`, `test/` | the `app-kit` command | The command, the gates and the landing, and every unit test. |
@@ -3436,6 +3436,64 @@ if (refusal?.kind === 'freshToken') {
 | Anything else: an API the Google Cloud project has not switched on (`accessNotConfigured`), a permission on the item itself, a 404, a 410 `fullSyncRequired`, the token endpoint's `invalid_client` | `failed` |
 
 A permission is known to be missing only from Google's own answer, `missingAccess` above: the list of permissions Clerk reports for a token it holds has been seen to name one the grant no longer carries. Every reading carries Google's own `reason` and a one-line `message` for the log. Only answers with a recorded or Google-documented sample have a meaning; anything else reads as `failed` until one is recorded. What the person sees is the app's: its server sends the words with the status, a reconnect names the service ("Reconnect Google Calendar"), says how old what is shown is, and for `missingAccess` says to tick the box on Google's screen.
+
+### Connecting a Google account
+
+`app-kit/server/google/connect`, for an app's server: a person connects any number of Google accounts through the app's own OAuth client, for the scopes the app asks for and never for signing in. It is for an app that reads several accounts for one person, or an account they do not sign in with; one that needs only the account a person signs in with asks Clerk for its token instead. It stores nothing and has no packages.
+
+```ts
+import { googleConnection, GoogleConnectionError, missingScopes } from 'app-kit/server/google/connect';
+
+const SCOPES = ['https://www.googleapis.com/auth/calendar.events'];
+const google = googleConnection({ clientId, clientSecret, redirectAddress: 'https://app.example.com/api/google/connected' });
+
+// The person presses Add, or Reconnect on an account the app has.
+const { address, state, verifier } = google.start({ scopes: SCOPES }); // or { scopes: SCOPES, reconnect: account.email }
+// Keep state and verifier for this person for a few minutes, where the page cannot read them, then redirect to address.
+
+// Google sends them back with ?code=…&state=…, or ?error=access_denied when they said no.
+const grant = await google.exchange({ code, verifier }); // only once state is the one kept, for the person signed in
+const unticked = missingScopes(SCOPES, grant.scopes); // not empty: save nothing, say which box to tick, offer to connect again
+await save({ id: grant.account.sub, email: grant.account.email, refreshToken: await sealing.seal(grant.refreshToken) });
+
+// Later, with the refresh token opened: keep what comes back, since Google may send a new one.
+const { accessToken, accessTokenEndsAt, refreshToken } = await google.refresh(saved);
+
+// Disconnect: at Google first, then the app's own rows.
+await google.revoke(saved);
+```
+
+- **Adding and reconnecting.** Adding always asks which account; reconnecting names the one the app has. Both ask for consent, since without it Google gives a refresh token only the first time. A person can still pick another account while reconnecting, so compare `grant.account.sub` with the account's: `sub` is its id at Google and never changes, and the email address, which can, is only its label. `openid` and `email` are always asked for beside the app's scopes, to name it.
+- **Scopes left out.** Google's consent screen has a checkbox for each scope, so an account can connect without the one the app needs. `missingScopes(wanted, granted)` names those. A refresh's `scopes` is null when Google does not say, and then the ones the app has stand.
+- **A time-limited grant.** `grantEndsAt` is when Google ends the grant however often it is refreshed, and null for the usual one with no limit. The exchange also writes a line for it, since it almost always means the Google Cloud project is still in Testing, where every connection ends after 7 days.
+- **Several refreshes at once.** Refresh one account once at a time and keep its access token until `accessTokenEndsAt`. Google keeps 100 refresh tokens for each account and client and drops the oldest without a word.
+- **Revoking ends more than one connection.** Google removes everything the account granted the whole Google Cloud project, so an app whose Google sign-in uses a client in the same project asks that person for consent again at their next sign-in.
+
+Every refusal is thrown as a `GoogleConnectionError`. Its `message` is for the log, and neither it nor any line written here holds a token, a code, the verifier or the client secret; the words the person reads are the app's, chosen by its `kind`:
+
+| `kind` | What happened | What the app does |
+| --- | --- | --- |
+| `reconnect` | The grant is gone: revoked at Google, expired, or the password changed | Keep what was last read, say how old it is, stop calling Google, offer Reconnect |
+| `blockedByAdmin` | The account's Workspace admin blocks the app (`admin_policy_enforced`) | Say an admin has to allow it; reconnecting does not help. At a first connection Google says so on its own page |
+| `startAgain` | The code was stale or used, or Google sent no refresh token | Offer to connect again |
+| `later` | No answer within 20 seconds, a limit, or Google's own trouble | Try again, after `retryAfterMs` when it is there; a Disconnect keeps the account and says so |
+| `failed` | Anything else, such as a wrong client secret | Log it: it is the app's set-up |
+
+`revoke` counts a grant already gone at Google as ended, and throws for everything else that is not a yes. A test answers for Google by passing its own `fetch` as `googleConnection(client, { fetch, log })`. With the grant in hand, a refusal from Gmail, Calendar or Drive itself is read by `readGoogleResponse`, above.
+
+### Sealing a saved secret
+
+`app-kit/server/sealed`, for an app's server: a secret, such as a Google refresh token or a bank's key, encrypted before it is saved (AES-256-GCM), so the database, its backups and anyone who can only read it hold nothing usable.
+
+```ts
+import { sealer } from 'app-kit/server/sealed';
+
+const sealing = await sealer(process.env.DATA_KEY!); // refuses one that is not 32 bytes in base64
+const saved = await sealing.seal(refreshToken); // 'v1.…', a different text each time
+const opened = await sealing.open(saved); // throws when it was sealed with another secret, or changed since
+```
+
+The sealing secret is 32 random bytes in base64, as `openssl rand -base64 32` prints them, kept in the server's settings and in 1Password and never in the database. Lost, nothing sealed with it opens again, and there is no changing it without opening and sealing every row. No message quotes a saved secret or the sealing secret.
 
 ### A demo Google account for videos
 
