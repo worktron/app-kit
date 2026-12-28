@@ -10,7 +10,7 @@ The baseline every app of ours ships with, written once instead of copied from t
 | `swift/` | the Swift files of `swift/menu-bar`, `swift/mac-app` and `swift/updates`, built by the app | Mac apps built in Swift: the menu bar theme, with its panel, pieces, tokens and bundled font, and a window's pieces and controls in the plain look; and the Mac app package: the log, launch at login, the Dock icon while a window is open, the native messaging host, the build for About, the refresh after wake and a program run with a time limit; and updates from the app's own signed feed, with `app-kit mac release` publishing to a GitHub repository or a folder its server serves; and an Apple TV app's tests on a silent Simulator and its install on the TV, `app-kit apple-tv check` and `apple-tv install`. |
 | `command-line/` | `app-kit/command-line` | Command-line tools: the `--version` line with the commit it runs from, help and wrong usage with their exit codes, color on a terminal only, opening the browser with an off switch, the warning when installed from a worktree, a secret read from 1Password, and the runner for outside programs with a time limit. |
 | `authentication/` | `app-kit/authentication/clerk`, `.../clerk/server`, `.../clerk/playwright`, `.../clerk/testing`, `.../stand-in`, `.../stand-in/playwright`, `.../agent-keys`, `.../agent-keys/openapi`, `.../agent-keys/testing`, `.../server-sign-in` | Who is calling: Clerk's adapter, with its test steps and a stand-in for its server API, the test stand-in, keys for agents with their API reference and a check of every route, and whether a server requires sign-in. |
-| `server/` | `app-kit/server/start`, `app-kit/server/every`, `app-kit/server/process-usage`, `app-kit/server/ask-model`, `app-kit/server/google`, `app-kit/server/google/connect`, `app-kit/server/sealed`, `app-kit/server/postgres`, `app-kit/amazon-orders`, `app-kit/amazon-cart`, `app-kit/amazon-search`, `app-kit/amazon-search/picture` | Server-only pieces no kind of app owns, the last name alone being for a page too: the server's start and its clean stop, a job on a clock, one reading of what a Mac process has used and the cores each used between two readings, what a refusal from Google means, connecting a person's Google accounts, a secret encrypted before it is saved, the Postgres database opener on Drizzle, and reading Amazon's order, cart, search and product pages, the last into the request that adds to a cart. |
+| `server/` | `app-kit/server/start`, `app-kit/server/every`, `app-kit/server/process-usage`, `app-kit/server/ask-model`, `app-kit/server/google`, `app-kit/server/google/connect`, `app-kit/server/sealed`, `app-kit/server/postgres`, `app-kit/server/equal-owners`, `app-kit/server/equal-owners/table`, `app-kit/amazon-orders`, `app-kit/amazon-cart`, `app-kit/amazon-search`, `app-kit/amazon-search/picture` | Server-only pieces no kind of app owns, the last name alone being for a page too: the server's start and its clean stop, a job on a clock, one reading of what a Mac process has used and the cores each used between two readings, what a refusal from Google means, connecting a person's Google accounts, a secret encrypted before it is saved, the Postgres database opener on Drizzle, several people who own one account as equals, and reading Amazon's order, cart, search and product pages, the last into the request that adds to a cart. |
 | `icons/` | the `app-kit icons render` command | Every icon an app ships, drawn from the drawings it commits: Mac and iPhone icon sets, a Tauri app's icons, the menu bar image, the extension's icons and the web's. |
 | `look/` | `app-kit/look` | The two looks' colors and sizes, the only owner of them: the plain look, the system typeface on warm paper with the app's accent, or on the app's own paper with its own highlight, and the console look. Every web theme, extension stylesheet and Swift view takes its values from here. |
 | `bin/`, `scripts/`, `test/` | the `app-kit` command | The command, the gates and the landing, and every unit test. |
@@ -568,7 +568,7 @@ A project offers persona walk-throughs with three things, named in a Personas se
 
 Two pieces let an app's server tests under Bun ask its real routes as a real caller:
 
-- `fakeClerkApi()` from `app-kit/authentication/clerk/testing` answers Clerk's Backend API for Clerk's own middleware, so the middleware and `clerkCaller` run as they do in production. It sets `CLERK_SECRET_KEY` and `CLERK_PUBLISHABLE_KEY` for the middleware, and gives `signedIn(personId, { authorizedParty })`, headers with a session token signed by a key it serves as Clerk's, `withKey('valid' | 'notFound')`, headers with a key for agents answered from Clerk's recorded answers, `key`, the person, id and name of the valid one, `setAllowlist(identifiers)`, the instance's allowlist that `clerkAllowlist` reads, empty until set, and `restore()`, called after each test, which puts back the fetch and the environment. Nothing is put in place of a module: Bun keeps a module replaced with `mock.module` replaced for every test file after it in the same run, which would hand the stand-in to files testing the real thing.
+- `fakeClerkApi()` from `app-kit/authentication/clerk/testing` answers Clerk's Backend API for Clerk's own middleware, so the middleware and `clerkCaller` run as they do in production. It sets `CLERK_SECRET_KEY` and `CLERK_PUBLISHABLE_KEY` for the middleware, and gives `signedIn(personId, { authorizedParty })`, headers with a session token signed by a key it serves as Clerk's, `withKey('valid' | 'notFound')`, headers with a key for agents answered from Clerk's recorded answers, `key`, the person, id and name of the valid one, `setAllowlist(identifiers)`, the instance's allowlist that `clerkAllowlist` reads, empty until set, `setEmails(personId, { verified, unverified })`, a person's addresses that `clerkVerifiedEmails` reads, and `restore()`, called after each test, which puts back the fetch and the environment. Nothing is put in place of a module: Bun keeps a module replaced with `mock.module` replaced for every test file after it in the same run, which would hand the stand-in to files testing the real thing.
 - `routesLetThrough({ app, prefix, openPaths, readableByKey, as })` from `app-kit/authentication/agent-keys/testing` walks every route the app registered under `prefix` and returns a line for each that answered otherwise than `requireCaller` would: nobody gets 401 everywhere but the open paths, and a key gets past the check only on the routes listed for it, GET or ALL, and 403 on everything else. `as('nobody' | 'key')` gives each request's headers. No route under the prefix is a line too.
 
 ```ts
@@ -3720,6 +3720,201 @@ test('records a visit', async () => {
 Needs `drizzle-orm` 0.45, `@electric-sql/pglite` 0.5 and `postgres` 3.4, which the kit names as optional peers, so an app without a database installs none of them. An app that uses it installs all three as dependencies, not dev dependencies, whichever database it opens: the one module imports both drivers, so a server that opens only Railway's Postgres still loads PGlite at start, and one on PGlite still loads `postgres`.
 
 An app with tests also installs `@electric-sql/pglite-prepopulatedfs`, PGlite's ready-made empty database, as a dev dependency at exactly its `@electric-sql/pglite` version, and moves the two together. The first test database in a process, each `:memory:` open, and the first open of a folder that holds no database yet start from it instead of making an empty database, which takes about four times the processor time, 1.6 to 1.9 seconds on a Mac, and which a busy machine stretched past a test set-up's 15 seconds. PGlite promises the ready-made database works only with its own version, so without the package, or at another version, they make one as before and log once why, `PGlite: making an empty database, since @electric-sql/pglite-prepopulatedfs is not installed; add @electric-sql/pglite-prepopulatedfs 0.5.8 as a dev dependency to start from PGlite’s ready-made one`. The ready-made database runs in UTC. Under `bun test`, which runs in UTC, a made one does too, so tests see no change; a `:memory:` open or a new folder outside tests on PGlite below 0.5.12 moves from the machine's fixed offset to UTC, which 0.5.12 and later give either way, as Railway's Postgres runs.
+
+### Several people who own one account as equals
+
+`app-kit/server/equal-owners` lets two or more people own one account in an app, each with their own sign-in, so nobody shares a password and nobody is the main account holder. It is for any people: roommates, brothers, business partners, friends planning a trip. An account is whatever they share, all of the app or one thing in it. An app that serves one person per sign-in needs none of this.
+
+What it holds every app to:
+
+- **All owners are alike.** Nothing says who started the account, and no owner can remove another, however many agree.
+- **Joining takes everyone.** An owner invites an email address, every other owner agrees, and the person signed in with that address, verified, accepts. It is not a link or a code, since whoever opened a forwarded one would be an owner for good.
+- **Deleting can be put back** for 30 days (`keepDays`), and an account is one of two kinds, set when it starts and never changed. `for everyone`, the usual one: what one owner deletes is deleted for all, and any of them can put it back. `for yourself`: it is deleted for whoever deleted it and stays for the others, and it is erased only once every owner has deleted it and each one's 30 days are over.
+- **Closing takes every owner's yes.** Then all of it is erased at once.
+- **Anyone can leave** at any time with a full copy, deleted items that can still be put back included, in a new account of their own. The others carry on in the old one, and a later change to either never reaches the other.
+
+It has no screens, sends no email and keeps no history of changes: those are the app's. The app's tables hang off the account, never off a person:
+
+```ts
+// The app's schema, with the kit's four tables beside its own.
+import { boolean, pgTable, primaryKey, text, uuid } from 'drizzle-orm/pg-core';
+import { sharedAccounts } from 'app-kit/server/equal-owners/table';
+export { sharedAccounts, sharedDeletions, sharedInvitations, sharedOwners } from 'app-kit/server/equal-owners/table';
+
+const accountId = () => uuid('account_id').notNull().references(() => sharedAccounts.id, { onDelete: 'cascade' });
+
+export const lists = pgTable('lists', {
+  accountId: accountId().primaryKey(),
+  name: text('name').notNull(),
+});
+
+export const items = pgTable(
+  'items',
+  {
+    accountId: accountId(),
+    id: text('id').notNull(),
+    words: text('words').notNull(),
+    done: boolean('done').notNull().default(false),
+    changedBy: text('changed_by').notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.accountId, table.id] })],
+);
+```
+
+`bunx drizzle-kit generate` then writes them into the app's own migrations, and `openDb` runs them.
+
+```ts
+// The equal owners, with the three things only the app can do: copy, erase, and what closing needs first.
+import { and, eq, inArray } from 'drizzle-orm';
+import { equalOwners } from 'app-kit/server/equal-owners';
+import { db } from './db';
+import { items, lists } from './schema';
+import { verifiedEmailsOf } from './sign-in';
+
+export const shared = equalOwners({
+  db,
+  // With Clerk, clerkVerifiedEmails from app-kit/authentication/clerk/server.
+  verifiedEmailsOf,
+  copy: async (tx, { from, to }) => {
+    const everyList = await tx.select().from(lists).where(eq(lists.accountId, from));
+    if (everyList.length > 0) await tx.insert(lists).values(everyList.map((list) => ({ ...list, accountId: to })));
+    const everyItem = await tx.select().from(items).where(eq(items.accountId, from));
+    if (everyItem.length > 0) await tx.insert(items).values(everyItem.map((item) => ({ ...item, accountId: to })));
+  },
+  eraseItems: (tx, accountId, itemIds) => tx.delete(items).where(and(eq(items.accountId, accountId), inArray(items.id, itemIds))),
+  // An app with a paid plan ends it here. A throw keeps the account open.
+  beforeClose: async () => {},
+});
+```
+
+```ts
+// The app's routes: who is asking always comes from the session, and every write holds the account first.
+import { Hono } from 'hono';
+import { eq } from 'drizzle-orm';
+import { db } from './db';
+import { items, lists } from './schema';
+import { shared } from './shared';
+import { personOf } from './sign-in';
+
+export const api = new Hono();
+const none = { error: 'There is no such list of yours.' };
+
+api.post('/api/lists', async (c) => {
+  const { name } = await c.req.json<{ name: string }>();
+  const id = await db.transaction(async (tx) => {
+    const accountId = await shared.start(tx, personOf(c));
+    await tx.insert(lists).values({ accountId, name });
+    return accountId;
+  });
+  return c.json({ id });
+});
+
+api.get('/api/lists', async (c) => c.json(await shared.accountsOf(personOf(c))));
+
+// What is deleted is hidden from the list, and shown beside it while it can be put back.
+api.get('/api/lists/:id', async (c) => {
+  const id = c.req.param('id');
+  const deleted = await shared.deleted(id, personOf(c));
+  if (!deleted) return c.json(none, 404);
+  const hidden = new Set(deleted.map((item) => item.itemId));
+  const all = await db.select().from(items).where(eq(items.accountId, id)).orderBy(items.id);
+  return c.json({
+    owners: await shared.owners(id, personOf(c)),
+    invitations: await shared.invitations(id, personOf(c)),
+    closing: await shared.closing(id, personOf(c)),
+    items: all.filter((item) => !hidden.has(item.id)),
+    deleted: deleted.filter((item) => Date.parse(item.endsAt) > Date.now()),
+  });
+});
+
+api.put('/api/lists/:id/items/:item', async (c) => {
+  const [accountId, id, changedBy] = [c.req.param('id'), c.req.param('item'), personOf(c)];
+  const { words, done } = await c.req.json<{ words: string; done: boolean }>();
+  const written = await db.transaction(async (tx) => {
+    if (!(await shared.hold(tx, accountId, changedBy))) return false;
+    await tx.insert(items).values({ accountId, id, words, done, changedBy }).onConflictDoUpdate({ target: [items.accountId, items.id], set: { words, done, changedBy } });
+    return true;
+  });
+  return written ? c.body(null, 204) : c.json(none, 404);
+});
+
+// Never a delete of the app's own row: the kit's clock asks for that once its time is up.
+api.delete('/api/lists/:id/items/:item', async (c) => {
+  const removed = await db.transaction((tx) => shared.remove(tx, c.req.param('id'), personOf(c), c.req.param('item')));
+  return removed ? c.body(null, 204) : c.json(none, 404);
+});
+
+api.post('/api/lists/:id/items/:item/put-back', async (c) => {
+  const back = await db.transaction((tx) => shared.putBack(tx, c.req.param('id'), personOf(c), c.req.param('item')));
+  return back ? c.body(null, 204) : c.json({ error: 'It is not deleted, or it is gone for good.' }, 404);
+});
+
+api.post('/api/lists/:id/invitations', async (c) => {
+  const { email } = await c.req.json<{ email: string }>();
+  if (!email.includes('@')) return c.json({ error: 'Type an email address.' }, 400);
+  const invitation = await shared.invite(c.req.param('id'), personOf(c), email);
+  return invitation ? c.json(invitation) : c.json(none, 404);
+});
+
+const answer = (did: boolean) => (did ? ({ status: 204 } as const) : ({ status: 404 } as const));
+api.post('/api/invitations/:id/agree', async (c) => c.body(null, answer(await shared.agree(c.req.param('id'), personOf(c)))));
+api.post('/api/invitations/:id/withdraw', async (c) => c.body(null, answer(await shared.withdraw(c.req.param('id'), personOf(c)))));
+api.post('/api/invitations/:id/decline', async (c) => c.body(null, answer(await shared.decline(c.req.param('id'), personOf(c)))));
+api.get('/api/invitations', async (c) => c.json(await shared.invitedTo(personOf(c))));
+api.post('/api/invitations/:id/accept', async (c) => {
+  const id = await shared.accept(c.req.param('id'), personOf(c));
+  return id ? c.json({ id }) : c.json({ error: 'That invitation is no longer open.' }, 404);
+});
+
+api.post('/api/lists/:id/leave', async (c) => {
+  const left = await shared.leave(c.req.param('id'), personOf(c));
+  if (left === 'alone') return c.json({ error: 'Nobody else has this list. You can close it.' }, 409);
+  return left ? c.json(left) : c.json(none, 404);
+});
+api.post('/api/lists/:id/close', async (c) => {
+  const state = await shared.close(c.req.param('id'), personOf(c));
+  return state ? c.json({ state }) : c.json(none, 404);
+});
+api.post('/api/lists/:id/keep-open', async (c) => c.body(null, answer(await shared.keepOpen(c.req.param('id'), personOf(c)))));
+```
+
+The server's `listen` stops the clock with the database: `onStop: async () => { await shared.stop(); await db.close(); }`.
+
+What the app has to do, since the kit cannot do it for it:
+
+- **Hold before every write.** `hold(tx, accountId, personId)` comes first in the write's transaction. It answers whether the person owns the account and holds the account until the transaction ends, so a write is either in the copy a leaving owner takes or refused to them. `remove` and `putBack` hold it themselves. A transaction holds one account, never two, or two of them could wait on each other. Reads ask `owns`.
+- **Delete only through `remove`.** A row the app deletes itself is gone for every owner at once, with nothing to put back. An app that kept its own deleted mark on an item drops it for the kit's: a mark on the shared row would delete the item for everyone in an account that is `for yourself`. `deleted` gives everything to hide from a person; past its `endsAt` an item stays hidden, and is no longer offered back, until it is erased.
+- **Say what joining means, beside Accept.** `invitedTo` gives `deleting`. `for everyone`: "You will own this together. What one of you deletes is deleted for everyone, and can be put back for 30 days. Nobody can remove you, closing it takes all of you, and you can leave with a copy of everything." `for yourself`: "You will own this together. What you delete stays for the others. Nobody can remove you, closing it takes all of you, and you can leave with a copy of everything."
+- **Test that the copy holds everything.** Every table that hangs off the account is copied, and a table added later joins it. Anything tied to the account's id, such as content sealed for it, is opened and sealed again. When the items cannot keep their ids, `copy` gives back a `Map` from each item's old id to its new one, or what was deleted would be live again in the copy.
+- **Files outside the database.** `copy` gives each file a copy of its own, or one side's erasing would take the other's. `eraseItems` and `beforeClose` run before the change is saved, so a file is deleted only after: note it in a table in the same transaction, and delete it from there.
+- **Settings and billing belong to the account; notices go to each owner.** Either of two owners can change the card or end the plan. When the owner whose card pays leaves, ask for a new card or end the plan. A notice goes to everyone `owners` gives, at their own address and by their own choices.
+- **Show who did what** from the app's own rows (`changedBy` above) and `deletedBy`. In an account that is `for yourself`, the kit tells nobody what another owner deleted. Anything else owners see of each other, such as when a device was last used, is the app's to show or not.
+- **Edits are not held back.** An owner can still empty an item rather than delete it. An app where that matters keeps earlier versions.
+- **Being invited does not let anyone into the app.** An app with an invited list (Invited only, above) still refuses an address that is not on it.
+- **Someone closing their sign-in** leaves each account they share, then closes the copies and their other accounts. A person who is gone but still an owner would hold up every later yes.
+- **An account for each person at first sign-in** is made under a lock on the person, so two requests at once make one: `select pg_advisory_xact_lock(hashtextextended(<person id>, 0))`, then `accountsOf`, then `start`.
+
+When one owner of several stops answering, the others cannot close the account or add anyone, and cannot remove them. One of them leaves with a copy and invites the rest into it.
+
+An app that already has people gives each of them an account, in three steps. Add the kit's tables and a nullable `account_id` to the app's own, and generate that migration. Then `bunx drizzle-kit generate --custom --name an_account_each`, with this in it, for a table `notes` whose rows are a person's:
+
+```sql
+-- One account for each person with notes, theirs alone, and their notes in it.
+WITH people AS MATERIALIZED (
+  SELECT person_id, gen_random_uuid() AS account_id FROM (SELECT DISTINCT person_id FROM notes) AS everyone
+), accounts AS (
+  INSERT INTO shared_accounts (id) SELECT account_id FROM people
+)
+INSERT INTO shared_owners (account_id, person_id) SELECT account_id, person_id FROM people;
+--> statement-breakpoint
+UPDATE notes SET account_id = shared_owners.account_id FROM shared_owners WHERE shared_owners.person_id = notes.person_id;
+```
+
+Then make `account_id` not null, drop `person_id` or keep it as who wrote the note, and generate that. The three go out together, in one deploy.
+
+Clerk's organizations are not used for this: the role that creates one must be able to remove its members and delete it (https://clerk.com/docs/guides/organizations/control-access/roles-and-permissions, read 2026-12-28), and who belongs would be kept at Clerk while the content is in the app's database, so leaving with a copy could not be one step.
+
+`test/equal-owners.test.ts` holds the rules on Postgres, and `test/equal-owners-readme.test.ts` runs the blocks above as they are, with two and then three people signed in through Clerk's own middleware. Needs `hono` for the routes and the Postgres piece's drizzle-orm.
 
 ### Reading Amazon's order pages
 

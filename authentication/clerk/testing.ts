@@ -2,12 +2,13 @@
  * A stand-in for Clerk's Backend API, for an app's server tests under Bun: Clerk's own middleware runs as it does in
  * production, and only its calls to api.clerk.com are answered here. A session is a token signed with a key the stand-in
  * serves as Clerk's key set; a key for agents is answered with Clerk's recorded answers
- * (test/fixtures/clerk-api-key-verify.json), and the allowlist in the shape of its recorded answer
- * (test/fixtures/clerk-allowlist.json). Nothing is put in place of a module, so nothing reaches another test file: Bun
+ * (test/fixtures/clerk-api-key-verify.json), and the allowlist and a person's addresses in the shape of its recorded
+ * answers (test/fixtures/clerk-allowlist.json, test/fixtures/clerk-user.json). Nothing is put in place of a module, so nothing reaches another test file: Bun
  * keeps a module replaced with `mock.module` replaced for every file after it in the same run.
  */
 import recorded from '../../test/fixtures/clerk-api-key-verify.json';
 import allowlisted from '../../test/fixtures/clerk-allowlist.json';
+import recordedUser from '../../test/fixtures/clerk-user.json';
 
 const CLERK_API = 'https://api.clerk.com';
 /** The instance the tokens say they come from, which the publishable key names. */
@@ -38,6 +39,11 @@ export interface FakeClerkApi {
    * Empty until set.
    */
   setAllowlist(identifiers: string[]): void;
+  /**
+   * Sets a person's email addresses, which `clerkVerifiedEmails` reads, answered in the shape of Clerk's recorded answer
+   * (test/fixtures/clerk-user.json). Asking for someone with none set throws, naming this.
+   */
+  setEmails(personId: string, emails: { verified?: string[]; unverified?: string[] }): void;
   /** Puts back the fetch and the environment it found. Call it after each test. */
   restore(): void;
 }
@@ -91,6 +97,7 @@ export function fakeClerkApi(): FakeClerkApi {
   process.env.CLERK_PUBLISHABLE_KEY = PUBLISHABLE_KEY;
 
   let allowlist: string[] = [];
+  const emailsOf = new Map<string, { verified?: string[]; unverified?: string[] }>();
 
   // Clerk parses a body only when its content-type is exactly application/json, and plain Bun's Response.json adds
   // ";charset=utf-8", which Clerk then hands back as text: a key it should accept would throw instead.
@@ -119,6 +126,20 @@ export function fakeClerkApi(): FakeClerkApi {
       }));
       return json({ data, total_count: data.length });
     }
+    const personId = /^\/v1\/users\/([^/]+)$/.exec(pathname)?.[1];
+    if (personId && request.method === 'GET') {
+      const emails = emailsOf.get(decodeURIComponent(personId));
+      if (!emails) throw new Error(`fakeClerkApi: ${personId} has no addresses; give them with setEmails`);
+      const [sample] = recordedUser.email_addresses;
+      const address = (status: 'verified' | 'unverified') => (email_address: string, i: number) => ({
+        ...sample,
+        id: `idn_app_kit_${status}_${i}`,
+        email_address,
+        verification: { ...sample!.verification, status },
+      });
+      const email_addresses = [...(emails.verified ?? []).map(address('verified')), ...(emails.unverified ?? []).map(address('unverified'))];
+      return json({ ...recordedUser, id: decodeURIComponent(personId), email_addresses, primary_email_address_id: email_addresses[0]?.id ?? null });
+    }
     throw new Error(`fakeClerkApi: no stand-in answer for ${request.method} ${pathname}`);
   };
 
@@ -141,6 +162,7 @@ export function fakeClerkApi(): FakeClerkApi {
     setAllowlist: (identifiers) => {
       allowlist = [...identifiers];
     },
+    setEmails: (personId, emails) => void emailsOf.set(personId, emails),
     restore: () => {
       if (globalThis.fetch === fake) globalThis.fetch = realFetch;
       for (const [name, value] of [
