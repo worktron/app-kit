@@ -1723,3 +1723,23 @@ Xcode 27.3 those two fields are gone: the same facts are `properties.hardware.fi
 
 Done when: a test with an Xcode 27.3 listing finds the iPhone, one with the older field names still does, and an iPad, an
 Apple TV and a Simulator are left out.
+
+## clerk-testing-false-retries · Fault: browser tests in WebKit wait about 4 seconds at each signed-in start on Clerk's false retries
+
+Written by: argon-watcher/landing-time
+
+What fails: in an app's browser tests, a page that runs as an iPhone, Safari or the Mac app and opens signed in sits idle for about 4 seconds before it draws. The test log prints `[Clerk Testing] FAPI request failed after 4 attempts: …/v1/client/touch… (SyntaxError: Unexpected token '<', "<!doctype "... is not valid JSON)`. Now and then the page never gets past the name picture and the test fails at sign-in.
+
+Why: the kit's cookie renewal (`authentication/clerk/renew.ts`, WebKit only) is a page navigation to Clerk's `/v1/client/touch`, answered by a redirect. `setupClerkTestingToken` in `@clerk/testing` before 2.3.11 fetches that navigation itself, fails to read the page it leads to as JSON, retries three times with growing waits, then lets the navigation go. Clerk fixed it in 2.3.11 (https://github.com/clerk/javascript/pull/10999): a navigation goes straight through. The kit's shared sign-in (`authentication/clerk/playwright.js`, `testSignedInPerWorker`) calls that helper, and `package.json` asks for `^2.2.51`, which an app with an older lockfile meets with a version that still has the fault.
+
+How often: every signed-in WebKit page start. Argon's landing logs of 2026-12-28 hold 31 and 32 of these lines per browser suite; after argon-watcher moved to 2.3.22 its three proof runs and a 20-repeat run held none. In a sample, its phone tests went from about 8 seconds to about 4.
+
+Who has it: lockfiles in the main checkouts on this Mac on 2026-12-28: app-kit 2.2.51, collider, matter and neighbors 2.2.55, timescale 2.3.4. Not checked: which of those run WebKit pages signed in, and so how much each would save.
+
+What to do: raise the kit's range to `^2.3.11` or later, in its peer and its own development dependency, move the kit's lockfile, and say in the landing's Apps line that an app takes the new `@clerk/testing` with this version and drops any workaround of its own. In argon-watcher the move changed only the library's own packages: the app's `@clerk/backend`, `@clerk/react` and `@clerk/hono` kept their own copies.
+
+Ruled out: Clerk refusing requests (no 429 in any of those runs) and the renewal itself, which works once the helper lets it go.
+
+Reproduce: in an app on the older version, run one signed-in test with an iPhone user agent and `--trace on`, and count `client/touch` in the trace and the log.
+
+Done when: the kit requires `@clerk/testing` 2.3.11 or later, and a signed-in WebKit browser test of the kit logs no `client/touch` failure line.
