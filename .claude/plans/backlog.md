@@ -1781,3 +1781,14 @@ Ruled out: the background mode, whose hook hides only the icon by the clock and 
 Reproduce: on Windows, with an installed app and a newer release, block the downloaded installer by policy and press Update. No failing test exists yet.
 Done when: after a refused installer the main window shows again with the update standing as failed, for an app that did not ask for the background mode, held by a test that runs without Windows.
 Touches: tauri/window/plugin/src/updates.rs.
+
+## bun-lock-behind-xyflow · Fault: bun.lock lacks the @xyflow/react peer package.json names, so an install leaves a checkout changed
+Written by: app-kit/windows-only-apps
+
+Goal: `bun install` on a clean checkout of main leaves it clean.
+What happens: it adds `"@xyflow/react": ">=12.0.0"` to bun.lock's peer dependencies and its name to the optional peers, so the checkout has a change nobody made, which a thread that commits everything commits by accident and a landing that wants a clean checkout stops on.
+Cause: 348f28e added the optional peer to package.json without the lock file's two lines, as had happened with @anthropic-ai/sdk (ca461f6).
+How often: seen once, on December 28, 2026, on main at a0e0643 (v0.112.0), when an install without --frozen-lockfile ran. An install with --frozen-lockfile passes and changes nothing, which is why no gate says so.
+Reproduce: `bun install` on a clean checkout of main, then `git diff bun.lock`.
+Done when: that leaves the checkout clean, and a unit test fails, naming the package, when package.json's peers and bun.lock's differ.
+Touches: bun.lock, a test in test/.
