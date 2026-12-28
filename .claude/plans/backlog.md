@@ -1769,3 +1769,15 @@ Why not by itself in the plugin's build: an app that rings only iPhones may ship
 Done when: an upload of a made-up app with the plugin and without the values stops with those words, one with them goes on, and one that says it does not ring on Android goes on, each held by a test.
 
 Touches: tauri/play/upload.ts, tauri/play/app.ts, README.md.
+
+## windows-refused-installer-no-window · Fault: a Windows app is left running with no window when Windows refuses to start its update's installer
+Written by: app-kit/windows-only-apps
+
+Goal: a person who presses Update on Windows, and whose Windows then refuses to run the installer, still has the app's window in front of them, saying the update could not be installed.
+What happens: the window disappears and nothing takes its place. The app is still running, so opening it again from the Start menu brings the same window back. Only apps that close as usual on Windows are affected: one that asks to work in the background (`Site::in_background`) has its own handling, which its tests hold.
+Cause: Tauri's updater (tauri-plugin-updater 2.14.1, `install_inner` for Windows) runs its `on_before_exit` hook before `ShellExecuteW`. The hook it sets by default calls `cleanup_before_exit`, which hides every window on Windows (tauri 2.12.5, src/app.rs). When `ShellExecuteW` fails, the updater returns the error with the app still running, and `install_update` in tauri/window/plugin/src/updates.rs marks the update as failed without showing the window again.
+How often: never seen. Found by reading the code while building the background mode, December 28, 2026. Windows refuses an installer when an antivirus or a policy blocks it, or when a person says no to an administrator prompt.
+Ruled out: the background mode, whose hook hides only the icon by the clock and brings it back on that error.
+Reproduce: on Windows, with an installed app and a newer release, block the downloaded installer by policy and press Update. No failing test exists yet.
+Done when: after a refused installer the main window shows again with the update standing as failed, for an app that did not ask for the background mode, held by a test that runs without Windows.
+Touches: tauri/window/plugin/src/updates.rs.
