@@ -6,7 +6,7 @@ The baseline every app of ours ships with, written once instead of copied from t
 | --- | --- | --- |
 | `web/` | `app-kit/web`, `.../server`, `.../first-paint`, `.../push/server`, `.../push/vite`, `.../playwright`, `.../playwright-webkit` | Web apps: the web client kit, the MUI theme for each look, its sign-in gate and the provider interface the gate takes, the server's sending of the built page, a Vite plugin for the first frame, notifications for a web app on the Home Screen with their worker and the server's sending, and the steps browser tests share. |
 | `extension/` | `app-kit/extension/...` | Browser extensions: the worker files Chrome loads, the Amazon requests never sent among them, the plain look's stylesheet for their pages, the native host, the test harness. |
-| `tauri/` | `app-kit/tauri/sign-in`, `.../sign-in/server`, `app-kit/tauri/iphone-notifications`, `.../iphone-notifications/server`, `app-kit/tauri/iphone-sign-in`, `app-kit/tauri/iphone-dictation`, `app-kit/tauri/iphone-health`, `app-kit/tauri/haptics`, `app-kit/tauri/window`, `app-kit/tauri/playwright` | Mac and iPhone apps built with Tauri: a window onto the hosted site, with the plugin the shell builds and the Mac menu bar; desktop sign-in through the browser, with its server routes; iPhone notifications through Apple's push service, with the plugin the shell builds and the server's sending; iPhone sign-in in Apple's sign-in sheet, with its plugin; iPhone dictation with punctuation through Apple's speech recognizer, with its plugin; the sleep in Apple Health, and the heart rate for an app that asks, sent to the app's server, with its plugin; the iPhone's vibrations, a light tick, an error buzz and a tick once per crossing of a line, over Tauri's own haptics plugin; the `app-kit iphone run` command, which builds the app and starts it on a Simulator or a paired iPhone, with at most two Simulators on the Mac at once, each shut down 10 minutes after its app starts; the `app-kit iphone-simulator quiet` command, which keeps a simulator silent and boots it without its wallpaper and widgets; the `app-kit testflight` commands, which upload an iPhone build after each landing; the `app-kit mac` commands, which publish a Mac release every installed copy updates itself to; the bridge faked for browser tests. |
+| `tauri/` | `app-kit/tauri/sign-in`, `.../sign-in/server`, `app-kit/tauri/iphone-notifications`, `.../iphone-notifications/server`, `app-kit/tauri/iphone-sign-in`, `app-kit/tauri/iphone-dictation`, `app-kit/tauri/iphone-health`, `app-kit/tauri/calls`, `.../calls/server`, `app-kit/tauri/haptics`, `app-kit/tauri/window`, `app-kit/tauri/playwright` | Mac and iPhone apps built with Tauri: a window onto the hosted site, with the plugin the shell builds and the Mac menu bar; desktop sign-in through the browser, with its server routes; iPhone notifications through Apple's push service, with the plugin the shell builds and the server's sending; iPhone sign-in in Apple's sign-in sheet, with its plugin; iPhone dictation with punctuation through Apple's speech recognizer, with its plugin; the sleep in Apple Health, and the heart rate for an app that asks, sent to the app's server, with its plugin; an iPhone that rings with its own call screen for a call on the app's website, with its plugin and the server's push; the iPhone's vibrations, a light tick, an error buzz and a tick once per crossing of a line, over Tauri's own haptics plugin; the `app-kit iphone run` command, which builds the app and starts it on a Simulator or a paired iPhone, with at most two Simulators on the Mac at once, each shut down 10 minutes after its app starts; the `app-kit iphone-simulator quiet` command, which keeps a simulator silent and boots it without its wallpaper and widgets; the `app-kit testflight` commands, which upload an iPhone build after each landing; the `app-kit mac` commands, which publish a Mac release every installed copy updates itself to; the bridge faked for browser tests. |
 | `swift/` | the Swift files of `swift/menu-bar`, `swift/mac-app` and `swift/updates`, built by the app | Mac apps built in Swift: the menu bar theme, with its panel, pieces, tokens and bundled font, and a window's pieces and controls in the plain look; and the Mac app package: the log, launch at login, the Dock icon while a window is open, the native messaging host, the build for About, the refresh after wake and a program run with a time limit; and updates from the app's own signed feed, with `app-kit mac release` publishing to a GitHub repository or a folder its server serves; and an Apple TV app's tests on a silent Simulator and its install on the TV, `app-kit apple-tv check` and `apple-tv install`. |
 | `command-line/` | `app-kit/command-line` | Command-line tools: the `--version` line with the commit it runs from, help and wrong usage with their exit codes, color on a terminal only, opening the browser with an off switch, the warning when installed from a worktree, a secret read from 1Password, and the runner for outside programs with a time limit. |
 | `authentication/` | `app-kit/authentication/clerk`, `.../clerk/server`, `.../clerk/playwright`, `.../clerk/testing`, `.../stand-in`, `.../stand-in/playwright`, `.../agent-keys`, `.../agent-keys/openapi`, `.../agent-keys/testing`, `.../server-sign-in` | Who is calling: Clerk's adapter, with its test steps and a stand-in for its server API, the test stand-in, keys for agents with their API reference and a check of every route, and whether a server requires sign-in. |
@@ -2042,6 +2042,97 @@ Each press goes into the plugin's record, the same one `readIphoneKeepRecord` re
 
 iOS keeps one list of categories for the whole app, and the last plugin to set it wins. So never use tauri-plugin-notification's `registerActionTypes` beside this: it would replace these buttons, or these would replace its.
 
+### Calls
+
+`app-kit/tauri/calls` for the page, `app-kit/tauri/calls/server` for the server, and a Tauri plugin for the shell, in `tauri/calls/plugin/`: an app's iPhone rings with the phone's own call screen for a call on the app's website, also when the app is closed and the phone is locked. The page carries the call itself, camera, microphone and WebRTC; this piece only rings, and opens the call's page on an answer. Android's half is not built yet, so an Android phone is told it does not ring. Yuzu is the first app.
+
+What happens in a call:
+
+1. The server sends each of the person's phones Apple's call push. iOS starts the app if it is closed, and the plugin reports the call to CallKit at once, which rings.
+2. While it rings, the phone asks the server once a second whether the call still rings. The caller giving up, or an answer elsewhere, ends the ring within about a second. A server that does not answer ends nothing; the phone stops by itself after 45 seconds.
+3. On Answer the phone tells the server, and waits for the unlock and for the app to be in front. Then it ends the system's call and waits for iOS to switch that call's sound off, and only then gives the page the call's address, so the page can take the microphone and speaker at once. An answer that is not unlocked within 30 seconds is hung up, and the server told it was declined.
+4. A ring nobody answered leaves a notification on the phone, with no sound, and a tap on it opens the app at `/`. A declined call leaves none. No call goes in the phone's Recents.
+
+A Focus or Do Not Disturb makes iOS refuse the call and show nothing at all: the phone tells the server `silenced` and leaves the missed call's notification.
+
+In `src-tauri/Cargo.toml`:
+
+```toml
+[target.'cfg(target_os = "ios")'.dependencies]
+tauri-plugin-calls = { path = "../node_modules/app-kit/tauri/calls/plugin" }
+```
+
+In the shell, given the address its window opens, which is the only site the phone asks or opens (https, or http in a debug build), and with the permission granted to the page. It goes beside iPhone notifications in either order, and needs no other plugin:
+
+```rust
+#[cfg(target_os = "ios")]
+let builder = builder.plugin(tauri_plugin_calls::init(PAGE));
+// ...
+let page = CapabilityBuilder::new("page").remote(format!("{origin}/*")).window(MAIN)
+    .permission("calls:default");
+```
+
+The app's entitlements need `aps-environment` (the Push Notifications capability), and its Info.plist, such as `src-tauri/Info.ios.plist`, needs:
+
+```xml
+<key>UIBackgroundModes</key>
+<array>
+  <string>voip</string>
+  <string>audio</string>
+</array>
+<key>NSCameraUsageDescription</key>
+<string>So the person you are calling can see you.</string>
+<key>NSMicrophoneUsageDescription</key>
+<string>So the person you are calling can hear you.</string>
+```
+
+Without `voip` or the entitlement the phone never rings. Without `audio`, WebKit mutes the page's microphone when the person leaves the app in a call ([WebKit bug 233419](https://bugs.webkit.org/show_bug.cgi?id=233419)). Without the two sentences iOS ends the app when the page opens the camera or microphone. `app-kit testflight upload` refuses a build that has the plugin and lacks any of them.
+
+The page, from its first script after sign-in:
+
+```ts
+import { askForMissedCallNotifications, canRing, ringingDevice, startCalls } from 'app-kit/tauri/calls';
+
+startCalls({ open: (page) => navigate(page) }); // opens an answered call's page; without `open` the page loads the address
+const device = await ringingDevice(); // { platform: 'iphone', token, environment }, or null
+if (device) await request('/api/ringing-devices', { method: 'POST', body: JSON.stringify(device) });
+```
+
+Send the device on every launch, since Apple can change the token. It is null in a browser, on a Mac, in an app built without the plugin, and when Apple gives no token, which takes up to 10 seconds to say. `canRing()` is true where it is not null: there the phone rings by itself, so the page draws no incoming call of its own. `askForMissedCallNotifications()` asks to allow notifications, for the one a missed call leaves; call it when the page is ready to ask, since iOS asks once and shares the answer with iPhone notifications. The phone rings without it. The page asks for the camera and microphone itself.
+
+The server rings:
+
+```ts
+import { ringApple } from 'app-kit/tauri/calls/server';
+
+const result = await ringApple(devices, {
+  call: id,
+  name: 'Sam',                    // the caller, as the phone shows it
+  address: `/call/${id}`,         // the page an answer opens
+  ring: `/api/ring/${id}`,        // the route the phone asks, below
+  secret,                         // made for this one ring
+  missed: { title: 'Sam', body: 'You missed a call at 6:20 PM.' },
+}, { topic: 'com.example.app' });
+for (const token of result.gone) await forgetRingingDevice(token);
+```
+
+`topic` is the app's bundle id; `ringApple` adds the `.voip` Apple's call pushes go to. The push key and what comes back are the ones [iPhone notifications](#iphone-notifications) has. A phone that is offline is not rung later. Keep these tokens apart from the notification tokens: Apple gives an app one of each, and neither works for the other.
+
+The route a ringing phone asks, `POST <site><ring>`, is the app's own. It carries no sign-in, since the app may have no page, so the secret is what the server trusts, and the route is open past the sign-in gate:
+
+| The phone sends | When | The server answers |
+|---|---|---|
+| `{ secret, phone }` | once a second while it rings | `{ ringing: true }`, or `{ ringing: false, missed }` once the call is over |
+| the same with `what: 'answered'` | at the tap on Answer | `{ ringing: true }` to go on, or `{ ringing: false, missed }` when the caller hung up first or another phone took it, which ends the call here with no page opened |
+| the same with `what: 'declined'` | at Decline, at a hang-up before the page opened, or when an answered phone was never unlocked | anything |
+| the same with `what: 'silenced'` | when a Focus refused the call | anything |
+
+`missed` says whether to leave the notification: true when nobody dealt with the call, false when the person answered or declined it elsewhere. A `ringing: false` without it, and a 404, count as missed. `phone` is an id the phone makes for this one ring, so two phones of one person can be told apart. A word the server did not hear is sent again after 1, 2, 4 and 8 seconds, with the same `phone`, so the same phone saying `answered` twice is one answer. The phone follows no redirect.
+
+Every step logs a line starting `[calls]` in the phone's log, in the page's console and on the server, and none holds the secret.
+
+Apple sends the Simulator no calls, and its CallKit ends a call at once with no call screen. So in a Simulator build `ringSimulator(ring)`, from `app-kit/tauri/calls`, takes what `ringApple` takes and rings with an alert that has Answer and Decline; the server's route, the page opening and the missed call's notification are then the real ones. `ringingDevice()` is null there. What only a phone shows: the ring on a locked phone, the unlock, a Focus, the sound passing from CallKit to the page, and the microphone while the app is in the background, which the Simulator always ends. In an app's browser tests, `fakeTauri`'s `answers` stand in for the plugin: `{ 'plugin:calls|ringing_device': { token: 'ab12', environment: 'production' }, 'plugin:calls|take_address': null }`.
+
 ### iPhone Health
 
 `app-kit/tauri/iphone-health` for the page, and a Tauri plugin for the shell, in `tauri/iphone-health/plugin/`: the sleep stretches in Apple Health, which the Apple Watch writes through the night (in bed, core, deep, REM, awake), sent by the app to its own server, and, for an app that gives a second address, every heart rate reading in Health too (below, Heart rate). The page gives the plugin the server's address once. From then on the plugin sends every new stretch, and the id of every stretch deleted in Health, by itself, from the phone's native side: when the app opens, each time it comes to the front, and when iOS wakes it in the background because new sleep reached the phone. Only a 2xx answer counts as delivered; anything else sends the same stretches again next time. No Tauri plugin reads Health, and Capacitor's reads sleep with no background wakes, so the plugin is the kit's own. Mosquito is the first app.
@@ -2405,7 +2496,7 @@ The upload, from the app's checkout, or from the folder holding its Tauri projec
 bun run app-kit testflight upload
 ```
 
-It uploads only a commit on `origin/main`'s first-parent line, from a clean tree, since the build number is the commit count (`git rev-list --count HEAD`) and a branch's number above main's would make Apple refuse every lower one. It puts Rust's own folder first on `PATH`, builds with `bunx tauri ios build --ci --export-method app-store-connect` and the build number as `bundleVersion`, signed with the team's distribution certificate from 1Password and the app's App Store provisioning profile from App Store Connect, so no Apple account need be signed in to Xcode, with Apple's `rsync` ahead of Homebrew's, and puts back only the values Tauri wrote into `src-tauri/gen/apple/ExportOptions.plist` and each target's `src-tauri/gen/apple/<folder>/Info.plist`. Each app extension in the app's committed Xcode project (a target of the app-extension kind, such as a share sheet entry) signs with its own App Store profile: the upload registers its App ID when the team has none, uses an active profile for each target that allows every App Group the target's entitlements ask for, and Time Sensitive Notifications when they ask for it, makes one when there is no active one, writes the extension's signing settings into the project for the build and puts them back after, and gives Xcode's export the extension's profile, which Tauri leaves out. It never deletes anything in the Apple account. Before building, it refuses an app whose App Store icon, the 1024 entry of `src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset` (dark and tinted entries aside), is missing or has a pixel that is not fully opaque, which Apple would refuse only after the whole build, and names `app-kit icons render` as the fix. It refuses an `.ipa` whose `CFBundleVersion` is not the build number or whose `Info.plist` does not say `ITSAppUsesNonExemptEncryption` false, and, with push, one not signed for production, and one whose app or extension's signature lacks an App Group or Time Sensitive Notifications its entitlements ask for. It reads the App Store Connect key from 1Password once, writes it to a temporary folder for altool that is removed however the upload ends, and polls App Store Connect for up to 30 minutes until the build is processed, then prints its TestFlight state. A number App Store Connect already holds counts as uploaded. Stopped by a signal, as the watcher's time limit stops it, it stops the programs it started, removes the key's folder and puts the plists back. Every line starts `[testflight]`; it exits 3 when the app did not compile and 1 for any other failure. The comment at the top of `tauri/testflight/upload.ts` says what each step works around.
+It uploads only a commit on `origin/main`'s first-parent line, from a clean tree, since the build number is the commit count (`git rev-list --count HEAD`) and a branch's number above main's would make Apple refuse every lower one. It puts Rust's own folder first on `PATH`, builds with `bunx tauri ios build --ci --export-method app-store-connect` and the build number as `bundleVersion`, signed with the team's distribution certificate from 1Password and the app's App Store provisioning profile from App Store Connect, so no Apple account need be signed in to Xcode, with Apple's `rsync` ahead of Homebrew's, and puts back only the values Tauri wrote into `src-tauri/gen/apple/ExportOptions.plist` and each target's `src-tauri/gen/apple/<folder>/Info.plist`. Each app extension in the app's committed Xcode project (a target of the app-extension kind, such as a share sheet entry) signs with its own App Store profile: the upload registers its App ID when the team has none, uses an active profile for each target that allows every App Group the target's entitlements ask for, and Time Sensitive Notifications when they ask for it, makes one when there is no active one, writes the extension's signing settings into the project for the build and puts them back after, and gives Xcode's export the extension's profile, which Tauri leaves out. It never deletes anything in the Apple account. Before building, it refuses an app whose App Store icon, the 1024 entry of `src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset` (dark and tinted entries aside), is missing or has a pixel that is not fully opaque, which Apple would refuse only after the whole build, and names `app-kit icons render` as the fix. It refuses an `.ipa` whose `CFBundleVersion` is not the build number or whose `Info.plist` does not say `ITSAppUsesNonExemptEncryption` false, and, with push, one not signed for production, and one whose app or extension's signature lacks an App Group or Time Sensitive Notifications its entitlements ask for, and one that builds the [calls](#calls) plugin and lacks what a call needs. It reads the App Store Connect key from 1Password once, writes it to a temporary folder for altool that is removed however the upload ends, and polls App Store Connect for up to 30 minutes until the build is processed, then prints its TestFlight state. A number App Store Connect already holds counts as uploaded. Stopped by a signal, as the watcher's time limit stops it, it stops the programs it started, removes the key's folder and puts the plists back. Every line starts `[testflight]`; it exits 3 when the app did not compile and 1 for any other failure. The comment at the top of `tauri/testflight/upload.ts` says what each step works around.
 
 Once the upload is processed, or fails or is stopped after its build started, it deletes the app inside the archive the build left in `src-tauri/gen/apple/build/` and Xcode's copy in its build folder for the checkout, and runs `lsregister -u` on each, since macOS registers them hours after the upload and never drops them; the `.ipa` and the archive's debug symbols stay. It first deletes Xcode's build folders of Tauri checkouts that are gone, as `iphone run` does ([Running on the Simulator or an iPhone](#running-on-the-simulator-or-an-iphone)). These lines go to the build's output without the `[testflight]` prefix, so the watcher's reason for a failed upload stays the upload's own.
 

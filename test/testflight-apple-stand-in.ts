@@ -282,6 +282,8 @@ export type Apple = {
   build?: 'ok' | 'compile' | 'signing';
   version?: (n: string) => string;
   encryption?: boolean;
+  /** More of the built app's Info.plist, as its lines. */
+  info?: string;
   entitlements?: string;
   altool?: 'ok' | 'duplicate' | 'refused' | 'no app';
   /** The states Apple's processing goes through once the build is listed. */
@@ -360,7 +362,7 @@ export function apple(app: string, builds: StandInBuild[], options: Apple = {}) 
       const appFolder = join(cwd, 'src-tauri/gen/apple/build/arm64/Payload/Past the Break.app');
       mkdirSync(appFolder, { recursive: true });
       const encryption = options.encryption === false ? '' : '\t<key>ITSAppUsesNonExemptEncryption</key>\n\t<false/>\n';
-      writeFileSync(join(appFolder, 'Info.plist'), plist(`\t<key>CFBundleIdentifier</key>\n\t<string>app.pastthebreak</string>\n\t<key>CFBundleVersion</key>\n\t<string>${(options.version ?? ((v) => v))(n)}</string>\n${encryption}`));
+      writeFileSync(join(appFolder, 'Info.plist'), plist(`\t<key>CFBundleIdentifier</key>\n\t<string>app.pastthebreak</string>\n\t<key>CFBundleVersion</key>\n\t<string>${(options.version ?? ((v) => v))(n)}</string>\n${encryption}${options.info ?? ''}`));
       if (existsSync(join(cwd, SHARE_INFO_FILE))) {
         const appex = join(appFolder, 'PlugIns/past-the-break-share.appex');
         mkdirSync(appex, { recursive: true });

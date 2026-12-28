@@ -4,7 +4,7 @@
 # WebKit kept out of the Dock and test pages' Web Audio opening no output device (web/e2e), the extension
 # fixture loaded in a hidden Chromium through the extension harness, its toolbar icon against Chrome's own Light, Dark and
 # Device setting, that Chromium kept out of the Dock, and the Rust and Swift of the iPhone notifications
-# and iPhone sign-in plugins built for the iPhone simulator, and the iPhone dictation and iPhone Health plugins' for the
+# and iPhone sign-in plugins built for the iPhone simulator, and the calls, iPhone dictation and iPhone Health plugins' for the
 # simulator and a phone, with their Swift rules run on the Mac, the Apple Messages plugin's Rust tests, which read made-up
 # Messages and Contacts databases, and its lint, for the Mac, and the iPhone simulator it builds nothing for, with no
 # warnings, and the window plugin's Rust tests and its lint, for the Mac,
@@ -68,6 +68,11 @@ health_test="$(mktemp -d)"
 swiftc -warnings-as-errors tauri/iphone-health/plugin/ios/Sources/HealthSync.swift tauri/iphone-health/plugin/ios/Tests/main.swift -o "$health_test/rules"
 "$health_test/rules"
 rm -rf "$health_test"
+# The calls plugin's rules for what a ringing phone does and when, and what it reads from a push and the server, the same way.
+calls_test="$(mktemp -d)"
+swiftc -warnings-as-errors tauri/calls/plugin/ios/Sources/RingRules.swift tauri/calls/plugin/ios/Tests/main.swift -o "$calls_test/rules"
+"$calls_test/rules"
+rm -rf "$calls_test"
 
 # The plugins' Rust and Swift. rustup puts cargo in ~/.cargo/bin, which a plain bash, as a landing runs this, has not
 # read into PATH. Each checkout builds into a folder of its own, since with one folder for all of them Cargo took another
@@ -84,10 +89,11 @@ for plugin in tauri/iphone-notifications/plugin tauri/iphone-sign-in/plugin; do
   (cd "$plugin" && cargo build --locked --quiet --target aarch64-apple-ios-sim && cargo check --locked --quiet)
 done
 # The dictation plugin's Swift is one thing on a phone, Apple's recognizer, and another on the Simulator, its stand-in,
-# and the Health plugin's has the Simulator's made-up nights, so each is built for both, and linted for both and the
+# the Health plugin's has the Simulator's made-up nights, and the calls plugin's the Simulator's stand-in for the call
+# screen, so each is built for both, and linted for both and the
 # Mac, with no warnings.
 rustup target list --installed | grep -qx aarch64-apple-ios || { echo "gates: no iPhone target; run: rustup target add aarch64-apple-ios" >&2; exit 1; }
-for plugin in tauri/iphone-dictation/plugin tauri/iphone-health/plugin; do
+for plugin in tauri/calls/plugin tauri/iphone-dictation/plugin tauri/iphone-health/plugin; do
   (cd "$plugin" \
     && cargo build --locked --quiet --target aarch64-apple-ios-sim \
     && cargo build --locked --quiet --target aarch64-apple-ios \

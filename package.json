@@ -46,6 +46,8 @@
     "./tauri/apple-messages/server": "./tauri/apple-messages/server.ts",
     "./tauri/iphone-notifications": "./tauri/iphone-notifications/index.ts",
     "./tauri/iphone-notifications/server": "./tauri/iphone-notifications/server.ts",
+    "./tauri/calls": "./tauri/calls/index.ts",
+    "./tauri/calls/server": "./tauri/calls/server.ts",
     "./tauri/iphone-sign-in": "./tauri/iphone-sign-in/index.ts",
     "./tauri/iphone-dictation": "./tauri/iphone-dictation/index.ts",
     "./tauri/iphone-health": "./tauri/iphone-health/index.ts",

@@ -181,6 +181,25 @@ const signedGroups = (entitlements: Record<string, unknown>) => {
 /** Whether a signature allows Time Sensitive Notifications. */
 const signedTimeSensitive = (entitlements: Record<string, unknown>) => entitlements[TIME_SENSITIVE_ENTITLEMENT] === true;
 
+/** Whether a shell's Cargo.toml builds the kit's calls plugin (tauri/calls). */
+const buildsCalls = (cargoToml: string) => /^\s*tauri-plugin-calls\s*=|^\s*\[(?:.*\.)?dependencies\.tauri-plugin-calls\]/m.test(cargoToml);
+
+/**
+ * What a build with the calls plugin lacks. None of it stops a build or an upload, and each is found only at a real
+ * call: with no push entitlement or `voip` the phone never rings, without `audio` the page's microphone goes quiet when
+ * the person leaves the app, and iOS ends an app that opens the camera or microphone without its words.
+ */
+function callsProblems({ info, entitlements }: IpaFacts): string[] {
+  const modes = Array.isArray(info.UIBackgroundModes) ? info.UIBackgroundModes : [];
+  const words = (key: string) => typeof info[key] === 'string' && info[key].trim() !== '';
+  const lacks = [
+    ...('aps-environment' in entitlements ? [] : ['aps-environment in its signature']),
+    ...['voip', 'audio'].filter((mode) => !modes.includes(mode)).map((mode) => `${mode} in UIBackgroundModes`),
+    ...['NSCameraUsageDescription', 'NSMicrophoneUsageDescription'].filter((key) => !words(key)),
+  ];
+  return lacks.length ? [`it rings for calls and lacks ${lacks.join(', ')} (app-kit's README, Calls)`] : [];
+}
+
 /**
  * Each reason the build must not go up, or none. `targets` are the Xcode project's, whose App Groups each signature must
  * allow: an extension signed without its group installs, and its share sheet entry cannot hand anything to the app. So
@@ -500,6 +519,8 @@ async function uploadSteps(options: UploadOptions, started: BuildStarted): Promi
   const facts = await readIpa(ipa, run, env);
   if (typeof facts === 'string') return fail(facts);
   const problems = ipaProblems(facts, buildNumber, targets);
+  const cargoToml = join(cwd, 'src-tauri/Cargo.toml');
+  if (existsSync(cargoToml) && buildsCalls(readFileSync(cargoToml, 'utf8'))) problems.push(...callsProblems(facts));
   if (problems.length) return fail(`${ipaName} must not go up: ${problems.join('; ')}`);
   const bundleId = String(facts.info.CFBundleIdentifier ?? '');
 

@@ -311,6 +311,33 @@ test('a build signed for push notifications in production goes up', async () => 
   expect((await runUpload(apple({ entitlements: ENTITLEMENTS_PUSH }))).code).toBe(0);
 });
 
+describe('an app whose shell builds the calls plugin', () => {
+  const CARGO = '[target.\'cfg(target_os = "ios")\'.dependencies]\ntauri-plugin-calls = { path = "../node_modules/app-kit/tauri/calls/plugin" }\n';
+  const modes = (...names: string[]) => `\t<key>UIBackgroundModes</key>\n\t<array>\n${names.map((name) => `\t\t<string>${name}</string>\n`).join('')}\t</array>\n`;
+  const CAMERA = '\t<key>NSCameraUsageDescription</key>\n\t<string>So the person you call sees you.</string>\n';
+  const MICROPHONE = '\t<key>NSMicrophoneUsageDescription</key>\n\t<string>So the person you call hears you.</string>\n';
+  const uploadCalls = async (options: Apple) => {
+    commit(origin, { 'src-tauri/Cargo.toml': CARGO });
+    git(app, 'pull', '-q');
+    return await runUpload(apple(options));
+  };
+
+  test('goes up when it can ring and carry the call', async () => {
+    expect((await uploadCalls({ entitlements: ENTITLEMENTS_PUSH, info: modes('voip', 'audio') + CAMERA + MICROPHONE })).code).toBe(0);
+  });
+
+  test.each([
+    ['push', { info: modes('voip', 'audio') + CAMERA + MICROPHONE }, 'lacks aps-environment in its signature ('],
+    ['the call mode', { entitlements: ENTITLEMENTS_PUSH, info: modes('audio') + CAMERA + MICROPHONE }, 'lacks voip in UIBackgroundModes ('],
+    ['the audio mode', { entitlements: ENTITLEMENTS_PUSH, info: modes('voip') + CAMERA + MICROPHONE }, 'lacks audio in UIBackgroundModes ('],
+    ['the camera and microphone words', { entitlements: ENTITLEMENTS_PUSH, info: modes('voip', 'audio') }, 'lacks NSCameraUsageDescription, NSMicrophoneUsageDescription ('],
+  ])('never goes up without %s', async (_what, options, problem) => {
+    const { code, printed } = await uploadCalls(options);
+    expect(code).toBe(1);
+    expect(printed.at(-1)).toContain(problem);
+  });
+});
+
 test("altool's refusal is said by its own reason, not by the exit line that follows it", async () => {
   const { code, printed } = await runUpload(apple({ altool: 'no app' }));
   expect(code).toBe(1);

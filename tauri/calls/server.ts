@@ -1,0 +1,35 @@
+/*
+ * The server half of calls: the push that rings an iPhone, through Apple's push service with the same key iPhone
+ * notifications send with (../apple-push.ts). Where the phones' tokens are kept, which call is ringing and the route a
+ * ringing phone asks (README's "Calls") are the app's.
+ */
+import { defaultAppleDeps, pushToDevices, type AppleDeps, type AppleDevice, type AppleResult } from '../apple-push';
+import { LOG_PREFIX } from './names';
+import { ringPayload, type Ring } from './ring';
+
+export { applePushConfig, defaultAppleDeps } from '../apple-push';
+export type { AppleConfig, AppleDeps, AppleDevice, AppleEnvironment, AppleRequest, AppleResponse, AppleResult } from '../apple-push';
+export { RING_SECONDS, TOLD } from './names';
+export { ringPayload } from './ring';
+export type { Ring } from './ring';
+
+/**
+ * Ring each iPhone for one call. `topic` is the app's bundle id, to which Apple's call pushes add `.voip`. The push
+ * goes at once or not at all (`apns-expiration: 0`), since a phone that comes back online after the call must not ring
+ * for it. Never throws for a phone's failure: it is logged, and a token Apple has retired comes back in `gone` for the
+ * app to remove. With no push key configured it sends nothing.
+ */
+export async function ringApple(
+  devices: AppleDevice[],
+  ring: Ring,
+  opts: { topic: string },
+  deps: AppleDeps = defaultAppleDeps(),
+): Promise<AppleResult> {
+  const headers = {
+    'apns-topic': `${opts.topic}.voip`,
+    'apns-push-type': 'voip',
+    'apns-priority': '10',
+    'apns-expiration': '0',
+  };
+  return pushToDevices(devices, { headers, body: ringPayload(ring) }, LOG_PREFIX, deps);
+}
