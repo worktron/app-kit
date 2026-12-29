@@ -2,6 +2,12 @@
 
 What an app does when it moves to each version, newest first, written by the landing from each change's Urgency and Apps lines. A version not listed asks nothing of an app. The kit starts no upgrades: each app keeps itself current by reading this, when it is next worked on, from the oldest version any of its package.json files installs, and taking in what that work needs. Urgency says what a version asks: now (a security hole, lost data, or something broken people hit; take it first, and its landing names the apps on an older version to the owner and files a catch-up ticket in each), next round (something an app must change or will want, taken when the app is next worked on) or rides along (nothing for an app to do). scripts/owed.ts lists the now and next round versions an app has not taken, for metamax's landing of the app's code to hold on once one is more than 14 days old.
 
+## v0.112.2
+
+Urgency: now
+
+- take this version: when a database query fails, the kit's log lines (a request, a repeating job, undo, equal owners, a failed stop) used to print the values the query was given, which are what people typed; they now print the query's text, the database's code and where it ran. Nothing to change for those. Where the app prints a caught error that can come from a database query, or has its own onError, print errorForLog(error) from app-kit/server/error-for-log instead of the error, its message or its stack (README, An error in the log). A search of the log for "Failed query" becomes "a database query failed".
+
 ## v0.112.0
 
 Urgency: rides along
