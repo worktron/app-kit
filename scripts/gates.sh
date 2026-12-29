@@ -12,7 +12,9 @@
 # plugin's lint for Android the same way, and the Swift packages' tests and their bare swiftc builds, the menu bar
 # theme's, the Mac app package's and the updates package's, with no warnings either, and the updates package end to end: a fixture app released twice by `app-kit mac release`
 # to a folder served on this Mac, whose first copy updates itself to the second, off the screen.
+# --landing: a landing runs them, not a thread checking its branch.
 set -euo pipefail
+case "$*" in ''|--landing) ;; *) echo "usage: scripts/gates.sh [--landing]" >&2; exit 2 ;; esac
 cd "$(dirname "$0")/.."
 bun install --frozen-lockfile >/dev/null
 bun run typecheck
@@ -25,7 +27,14 @@ bun test
 # install from deleting another project's builds the same way.
 echo "gates: installing any of Playwright's Chromium and WebKit that another project's install removed from the shared cache"
 bunx playwright install --no-remove chromium webkit
-bash scripts/e2e.sh
+# A landing's web fixture tests start through metamax's line for heavy runs, where metamax is: offered to a free worker Mac
+# first, else run here in the landings' turn, and a red from a worker runs once more here, which is the result. Started bare,
+# their Playwright joins that line as a thread's run, behind every landing, and no worker can take it, as with gates run by hand.
+if [ "${1:-}" = --landing ] && [ -n "${METAMAX_HOME:-}" ]; then
+  "$METAMAX_HOME/scripts/heavy-run.sh" --landing bash scripts/e2e.sh
+else
+  bash scripts/e2e.sh
+fi
 # The Clerk browser test against the App Kit development instance, only for a change to the Clerk steps or to a Clerk
 # package's version: it needs the network and a 1Password read, which no other landing should wait on.
 base=$(git merge-base HEAD origin/main)

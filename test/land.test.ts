@@ -731,7 +731,7 @@ async function landMain(work: string, extra: Record<string, string>) {
 test.concurrent("the landing command started by itself asks metamax's review and check from metamax's folder before any push, says their lines, and exits 7 on a no", async () => {
   const { dir, work } = await scratch();
   const { home, log } = metamaxStandIn(dir);
-  await importCommit(work, 'refs/heads/change', `${release('A change apps never notice', 'none')}\n`, { 'change.txt': 'A change\n', 'scripts/gates.sh': 'exit 0\n' }, { from: 'refs/remotes/origin/main' });
+  await importCommit(work, 'refs/heads/change', `${release('A change apps never notice', 'none')}\n`, { 'change.txt': 'A change\n', 'scripts/gates.sh': '[ "$*" = --landing ]\n' }, { from: 'refs/remotes/origin/main' });
   await gitIn(work)('checkout', '-q', 'change');
   const [main, { sha: start }] = await Promise.all([mainOnGitHub(work), headOf(work)]);
 
@@ -754,7 +754,7 @@ test.concurrent("the landing command started by itself asks metamax's review and
 test.concurrent('the landing command without the switch asks no review or check and lands as before; with it and every answer yes, it lands and is recorded as landed by itself', async () => {
   const { dir, work } = await scratch();
   const { home, log } = metamaxStandIn(dir);
-  await importCommit(work, 'refs/heads/change', `${release('A change apps never notice', 'none')}\n`, { 'change.txt': 'A change\n', 'scripts/gates.sh': 'exit 0\n' }, { from: 'refs/remotes/origin/main' });
+  await importCommit(work, 'refs/heads/change', `${release('A change apps never notice', 'none')}\n`, { 'change.txt': 'A change\n', 'scripts/gates.sh': '[ "$*" = --landing ]\n' }, { from: 'refs/remotes/origin/main' });
   await gitIn(work)('checkout', '-q', 'change');
 
   const asked = await landMain(work, { METAMAX_HOME: home });

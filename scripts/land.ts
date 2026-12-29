@@ -184,7 +184,7 @@ export function startUrgentTickets(outcome: Outcome, { metamax, kit, gitFolder, 
   return `urgent tickets: filing a catch-up ticket in each app behind v${version} after this landing; results in ${log}, again with ${again}`
 }
 
-const runGatesScript = async (cwd: string) => (await Bun.spawn(['bash', 'scripts/gates.sh'], { cwd, stdio: ['inherit', 'inherit', 'inherit'] }).exited) === 0
+const runGatesScript = async (cwd: string) => (await Bun.spawn(['bash', 'scripts/gates.sh', '--landing'], { cwd, stdio: ['inherit', 'inherit', 'inherit'] }).exited) === 0
 
 export async function land({ cwd, runGates = runGatesScript, tries = 3, log = () => {}, env = process.env, appsFolder, alone }: LandOptions): Promise<Outcome> {
   const run = async (command: string, ...args: string[]) => {
