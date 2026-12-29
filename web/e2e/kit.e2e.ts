@@ -612,6 +612,35 @@ test("while the app holds, a move stays in place with the line still up, and the
   expect(await runningEntry(page)).toMatch(/^\/assets\/newer-/);
 });
 
+test('with a newer deploy waiting and no connection, a move opens the next screen in place, and a move once it is back loads the newer build', async ({ page, context }) => {
+  await findNewerDeploy(page);
+  const count = countLoads(page);
+  const log: string[] = [];
+  page.on('console', (message) => {
+    if (message.text().startsWith('[app-kit] a newer build waits')) log.push(message.text());
+  });
+  // Nothing is answered for the page any more, so a page load would end on the browser's own page saying it is offline.
+  await page.unrouteAll({ behavior: 'wait' });
+  await context.setOffline(true);
+
+  // The item's screen is in the code the page already has; one in code of its own could not be downloaded now.
+  await page.getByRole('link', { name: 'Dentist on Tuesday' }).click();
+  await expect(heading(page)).toHaveText('The app at /items/1');
+  await expect(page.getByText('Item 1', { exact: true })).toBeVisible();
+  await expect.poll(() => log).toEqual(['[app-kit] a newer build waits, offline: moving to /items/1 in place']);
+  expect(count.loads).toBe(0);
+  await page.screenshot({ path: test.info().outputPath('offline-move.png') });
+
+  await serve(page);
+  await deployNewerEverywhere(page);
+  await context.setOffline(false);
+  await expect(page.getByRole('status').filter({ hasText: 'Cannot reach the server.' })).toHaveCount(0);
+  await page.getByRole('link', { name: 'Later' }).click();
+  await expect.poll(() => count.loads).toBe(1);
+  await expect(heading(page)).toHaveText('The app at /later');
+  expect(await runningEntry(page)).toMatch(/^\/assets\/newer-/);
+});
+
 test("a screen that crashes on a newer server's data reloads once onto the newer build", async ({ page }) => {
   const server = await serve(page);
   await page.goto('/');

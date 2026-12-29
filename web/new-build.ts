@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { serverReachable } from './connection';
 import { pageLeaving } from './leaving';
 import { onPageReturn } from './page-return';
 import { useSignInProblem } from './sign-in/problem';
@@ -44,12 +45,16 @@ export async function servedEntry(signal?: AbortSignal): Promise<string | null> 
 /** The looks of every page using useNewBuild, for lookForNewBuild. */
 const lookNow = new Set<() => void>();
 
-/** What this page knows of a newer build: whether a look has found one, and how many holds the app has in place. */
-const waiting = { found: false, holds: 0 };
+/**
+ * What this page knows of a newer build: whether a look has found one, how many looks have started, which of
+ * them is the newest that ended, whether that one got the app's index page back, and how many holds the app has in place.
+ */
+const waiting = { found: false, looks: 0, ended: 0, answered: true, holds: 0 };
 
 /** Forgets a newer build found and every hold, as a fresh page starts: for the kit's own tests. */
 export function forgetNewBuild() {
   waiting.found = false;
+  waiting.answered = true;
   waiting.holds = 0;
 }
 
@@ -78,18 +83,35 @@ export function newBuildHeld(): boolean {
 }
 
 /**
+ * Whether a page load would lose the page to an error page, as far as is known without waiting to ask: the browser has no
+ * network, or the server did not answer the page's last request or its last look for a newer build. After such a look it
+ * looks again, so the next time it is asked it knows whether the server is back.
+ */
+function offline(): boolean {
+  if (!navigator.onLine || !serverReachable()) return true;
+  if (waiting.answered) return false;
+  lookForNewBuild();
+  return true;
+}
+
+/**
  * Loads a newer build at a move to another screen, a moment the person chose to leave the one they were on. The app
  * calls it right after its navigate has pushed the new history entry, for each move it counts as a safe moment, and
- * draws the new screen in place only when it returns false. With a newer build found and no hold in place, the page
- * reloads at the entry just pushed, so the new build opens at that address with the state the app gave it, and it
- * returns true. Text in the fields does not hold it, unlike the reload while hidden: an in-place move throws the screen
- * being left away too. Never called on Back or Forward, which keep their place.
+ * draws the new screen in place only when it returns false. With a newer build found, no hold in place and a connection,
+ * the page reloads at the entry just pushed, so the new build opens at that address with the state the app gave it, and
+ * it returns true. With no connection the newer build waits for a move once it is back. Text in the fields does not hold
+ * it, unlike the reload while hidden: an in-place move throws the screen being left away too. Never called on Back or
+ * Forward, which keep their place.
  */
 export function loadWaitingBuild(): boolean {
   if (!waiting.found) return false;
   const path = window.location.pathname + window.location.search;
   if (waiting.holds > 0) {
     console.info(`[app-kit] a newer build waits, held by the app: moving to ${path} in place`);
+    return false;
+  }
+  if (offline()) {
+    console.info(`[app-kit] a newer build waits, offline: moving to ${path} in place`);
     return false;
   }
   console.info(`[app-kit] moved to ${path} with a newer build waiting: loading it`);
@@ -122,14 +144,22 @@ export function useNewBuild({ reloadsItself = true }: { reloadsItself?: boolean 
     const look = (now = false) => {
       if (!now && Date.now() - lastLook < BUILD_CHECK_MS) return;
       lastLook = Date.now();
+      const started = ++waiting.looks;
+      // A look that ends after a newer one has ended says nothing of the connection now.
+      const answered = (yes: boolean) => {
+        if (started < waiting.ended) return;
+        waiting.ended = started;
+        waiting.answered = yes;
+      };
       servedEntry()
         .then((served) => {
+          answered(served !== null);
           if (!isNewBuild(running, served)) return;
           waiting.found = true;
           setNewBuild(true);
         })
         // Offline, or the server is mid-deploy: the next return looks again.
-        .catch(() => undefined);
+        .catch(() => answered(false));
     };
     const atOnce = () => look(true);
     lookNow.add(atOnce);
@@ -181,13 +211,14 @@ export function unsavedInput(doc: Document = document): boolean {
 /**
  * Once a newer build is waiting, the page loads it by itself only where nobody loses anything: as soon as it is
  * hidden, or after IDLE_MS with nothing touched, and either way only with nothing entered (unsavedInput), no hold in
- * place (holdNewBuild) and the page not being left for another (pageLeaving). Otherwise a move to another screen (loadWaitingBuild) or the line's Reload is the way.
+ * place (holdNewBuild), a connection (offline) and the page not being left for another (pageLeaving). Otherwise a move to
+ * another screen (loadWaitingBuild) or the line's Reload is the way.
  */
 function useReloadWhileAway(newBuild: boolean) {
   useEffect(() => {
     if (!newBuild) return;
     const reload = () => window.location.reload();
-    const safe = () => waiting.holds === 0 && !unsavedInput() && !pageLeaving();
+    const safe = () => waiting.holds === 0 && !unsavedInput() && !pageLeaving() && !offline();
     const hidden = () => {
       if (document.visibilityState === 'hidden' && safe()) reload();
     };

@@ -1,5 +1,6 @@
-import { afterEach, expect, mock, test, jest } from 'bun:test';
+import { afterEach, expect, mock, spyOn, test, jest } from 'bun:test';
 import { cleanup, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { markReachable, markUnreachable, resetConnection } from '../web/connection';
 import { NewBuildLine } from '../web/lines';
 import { LEAVING_MS, watchLeaving } from '../web/leaving';
 import { builtEntry, forgetNewBuild, holdNewBuild, IDLE_MS, isNewBuild, loadWaitingBuild, lookForNewBuild, runningEntry, unsavedInput, useNewBuild, watchChoices } from '../web/new-build';
@@ -10,6 +11,7 @@ const realFetch = globalThis.fetch;
 afterEach(() => {
   cleanup();
   forgetNewBuild();
+  resetConnection();
   globalThis.fetch = realFetch;
   document.body.innerHTML = '';
   pageRuns(null);
@@ -185,6 +187,134 @@ test('while the app holds, a newer build loads neither on a move nor while hidde
     saving();
     expect(loadWaitingBuild()).toBe(true);
     expect(reload).toHaveBeenCalledTimes(1);
+  });
+});
+
+/** Says the browser has no connection, or has one again, as navigator.onLine does. */
+function browserOnline(online: boolean) {
+  Object.defineProperty(navigator, 'onLine', { value: online, configurable: true });
+}
+
+test('with no connection a move stays in place and logs why, and the first move once it is back loads the newer build', async () => {
+  await withNewerBuildServed(async (reload) => {
+    const said: unknown[] = [];
+    console.info = (line: unknown) => said.push(line);
+    const { result } = renderHook(() => useNewBuild());
+    lookForNewBuild();
+    await waitFor(() => expect(result.current).toBe(true));
+    const inPlace = `[app-kit] a newer build waits, offline: moving to ${window.location.pathname + window.location.search} in place`;
+    try {
+      browserOnline(false);
+      expect(loadWaitingBuild()).toBe(false);
+      expect(said).toEqual([inPlace]);
+      // The browser has a network, but the server did not answer the page's last request.
+      browserOnline(true);
+      markUnreachable();
+      expect(loadWaitingBuild()).toBe(false);
+      expect(said).toEqual([inPlace, inPlace]);
+      expect(reload).not.toHaveBeenCalled();
+      markReachable();
+      expect(loadWaitingBuild()).toBe(true);
+      expect(reload).toHaveBeenCalledTimes(1);
+    } finally {
+      delete (navigator as { onLine?: unknown }).onLine;
+    }
+  });
+});
+
+for (const [how, answer] of [
+  ['no answer', () => Promise.reject(new TypeError('Failed to fetch'))],
+  ['a 502 from a proxy', () => Promise.resolve(new Response('', { status: 502 }))],
+] as const)
+  test(`after a look that got ${how}, a move stays in place and looks again, and loads the newer build once the server is back`, async () => {
+    await withNewerBuildServed(async (reload) => {
+      const { result } = renderHook(() => useNewBuild());
+      lookForNewBuild();
+      await waitFor(() => expect(result.current).toBe(true));
+      const served = globalThis.fetch;
+      const failing = mock(answer);
+      globalThis.fetch = failing as unknown as typeof fetch;
+      lookForNewBuild();
+      // The answer is ready at once, so the look has ended by the next turn of the event loop.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(loadWaitingBuild()).toBe(false);
+      expect(failing).toHaveBeenCalledTimes(2);
+      expect(reload).not.toHaveBeenCalled();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      globalThis.fetch = served;
+      // The first move after the server is back still opens in place, and its look finds the server answering.
+      expect(loadWaitingBuild()).toBe(false);
+      await waitFor(() => expect(loadWaitingBuild()).toBe(true));
+      expect(reload).toHaveBeenCalledTimes(1);
+    });
+  });
+
+test('a look answered late does not hide that a newer one got no answer', async () => {
+  await withNewerBuildServed(async (reload) => {
+    const { result } = renderHook(() => useNewBuild());
+    lookForNewBuild();
+    await waitFor(() => expect(result.current).toBe(true));
+    const page = await (await globalThis.fetch('/')).text();
+    let answerLate: (answer: Response) => void = () => {};
+    globalThis.fetch = mock(() => new Promise<Response>((resolve) => (answerLate = resolve))) as unknown as typeof fetch;
+    lookForNewBuild();
+    globalThis.fetch = mock(() => Promise.reject(new TypeError('Failed to fetch'))) as unknown as typeof fetch;
+    lookForNewBuild();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const late = new Response(page);
+    const read = spyOn(late, 'text');
+    answerLate(late);
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    await read.mock.results[0]!.value;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(loadWaitingBuild()).toBe(false);
+    expect(reload).not.toHaveBeenCalled();
+  });
+});
+
+test('a look that got no answer counts while a newer one still waits for its own', async () => {
+  await withNewerBuildServed(async (reload) => {
+    const { result } = renderHook(() => useNewBuild());
+    lookForNewBuild();
+    await waitFor(() => expect(result.current).toBe(true));
+    let fail: (reason: Error) => void = () => {};
+    globalThis.fetch = mock(() => new Promise<Response>((_resolve, reject) => (fail = reject))) as unknown as typeof fetch;
+    lookForNewBuild();
+    globalThis.fetch = mock(() => new Promise<Response>(() => {})) as unknown as typeof fetch;
+    lookForNewBuild();
+    fail(new TypeError('Failed to fetch'));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(loadWaitingBuild()).toBe(false);
+    expect(reload).not.toHaveBeenCalled();
+  });
+});
+
+test('with no connection a page hidden or left idle keeps its screen, and loads the newer build once it is back', async () => {
+  await withNewerBuildServed(async (reload) => {
+    let unmount = () => {};
+    try {
+      const page = renderHook((reloadsItself: boolean) => useNewBuild({ reloadsItself }), { initialProps: false });
+      unmount = page.unmount;
+      lookForNewBuild();
+      await waitFor(() => expect(page.result.current).toBe(true));
+      // The idle time starts and ends on the fake clock, as in the test of a page being left below.
+      jest.useFakeTimers();
+      page.rerender(true);
+      browserOnline(false);
+      Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+      jest.advanceTimersByTime(IDLE_MS);
+      expect(reload).not.toHaveBeenCalled();
+      browserOnline(true);
+      jest.advanceTimersByTime(IDLE_MS);
+      expect(reload).toHaveBeenCalledTimes(1);
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(reload).toHaveBeenCalledTimes(2);
+    } finally {
+      unmount();
+      jest.useRealTimers();
+      delete (navigator as { onLine?: unknown }).onLine;
+    }
   });
 });
 
