@@ -2,7 +2,7 @@
 // copy of the app, which leftover copies it ends, and what it prints of a stuck app's main thread. The lines are the
 // shape the app's log printed on a worker Mac (2026-11-21), and the sample report's is `sample`'s on macOS 27.
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   appNumbers,
@@ -16,6 +16,7 @@ import {
   kitLines,
   leftCopies,
   type Listed,
+  newestChange,
   otherCopies,
   otherCopiesOnceEnded,
   ownNoted,
@@ -228,6 +229,58 @@ test("a record an interrupted check left is dropped, its folders kept, once a re
   writeFileSync(join(otherWebkit, 'WebsiteData', 'cache'), 'the check');
   expect(unrecordedFolders(home, other)).toEqual([]);
   expect(existsSync(otherWebkit)).toBe(false);
+});
+
+/** The job a release sends for an app of this identifier, whose program ends at once and never comes to the front. */
+function job(identifier: string): string {
+  const folder = join(place.folder, 'job');
+  const contents = join(folder, 'Example.app/Contents');
+  mkdirSync(join(contents, 'MacOS'), { recursive: true });
+  writeFileSync(join(contents, 'MacOS/example'), '#!/bin/sh\n', { mode: 0o755 });
+  const keys = `<key>CFBundleIdentifier</key><string>${identifier}</string><key>CFBundleExecutable</key><string>example</string><key>LSBackgroundOnly</key><true/>`;
+  writeFileSync(join(contents, 'Info.plist'), `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>${keys}</dict></plist>\n`);
+  Bun.spawnSync(['/usr/bin/tar', '-czf', join(folder, 'Example.app.tar.gz'), '-C', folder, 'Example.app']);
+  return folder;
+}
+
+// The judge as the worker runs it, in a home folder of the test's own: it asks macOS which copies run, so only on a Mac.
+test.skipIf(process.platform !== 'darwin')("a look at the app's folders that fails moves nothing an earlier check's record names, and the check does not pass", () => {
+  const home = join(place.folder, 'home');
+  const temporary = join(place.folder, 'temporary');
+  mkdirSync(temporary, { recursive: true });
+  const id = `com.example.look-fails-${process.pid}`;
+  const [, webkit] = dataFolders(home, id) as [string, string];
+  // An earlier check's record, then someone installed the app and signed in, with a folder that cannot be read.
+  recordFolders(home, id, Date.now() - 60 * 60_000);
+  mkdirSync(join(webkit, 'closed'), { recursive: true });
+  writeFileSync(join(webkit, 'cookies'), 'someone signed in');
+  chmodSync(join(webkit, 'closed'), 0o000);
+  try {
+    const judge = join(import.meta.dir, '../tauri/mac-release/menu-check-entry.ts');
+    const ran = Bun.spawnSync([process.execPath, judge], { cwd: job(id), env: { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: temporary } });
+    expect(ran.exitCode).toBe(1);
+    // The line the release shows, which it takes from those starting "menu check: ".
+    expect(ran.stdout.toString()).toStartWith(`menu check: could not look through ${id}'s folders on this worker, so the app was not tried: EACCES`);
+    expect(existsSync(setAsideFolder(home))).toBe(false);
+    expect(readFileSync(join(webkit, 'cookies'), 'utf8')).toBe('someone signed in');
+  } finally {
+    // Wherever it is now, so the scratch folder can be deleted.
+    Bun.spawnSync(['chmod', '-R', 'u+rwx', place.folder]);
+  }
+});
+
+test('a file that cannot be looked at stops the look, never counted as unchanged; one that is gone is not there', () => {
+  const folder = join(place.folder, 'folder');
+  mkdirSync(folder);
+  writeFileSync(join(folder, 'cookies'), 'someone signed in');
+  expect(newestChange([join(folder, 'gone')])).toBe(0);
+  // Its names can be read, and nothing about them.
+  chmodSync(folder, 0o400);
+  try {
+    expect(() => newestChange([folder])).toThrow('EACCES');
+  } finally {
+    chmodSync(folder, 0o755);
+  }
 });
 
 test("the check's own app is told from another copy by the process id macOS lists for each", () => {

@@ -12,7 +12,8 @@
  *   its Info.plist still wrote its log under the real one, on a worker Mac, 2026-11-21). A record counts only while
  *   nothing in its folders changed after its check could have written to them (`claimMs`): a later change is a real
  *   copy's, and the record is dropped. A copy of the app running when the check ends, opened during it, keeps them too,
- *   judged only once the check's own copy has left LaunchServices (ENDING_MS).
+ *   judged only once the check's own copy has left LaunchServices (ENDING_MS). A look at the folders that fails stops
+ *   the check with nothing moved and the earlier record left for the next one, since a run clears only what it recorded.
  *   What it clears it sets aside for SET_ASIDE_DAYS (~/.local/state/app-kit/menu-check/set-aside/), never deletes, so a
  *   misjudged real copy's data can be put back. After a run the record stays for LATE_MS, so what macOS writes for
  *   the app a moment after it ends is the check's to clear, not a real copy's that would refuse the next check.
@@ -190,15 +191,19 @@ export function recordFile(home: string, identifier: string): string {
   return join(home, '.local/state/app-kit/menu-check', `${identifier}.json`);
 }
 
-/** The newest change to anything in these files and folders, in milliseconds, or 0 when none is there. */
+/**
+ * The newest change to anything in these files and folders, in milliseconds, or 0 when none is there. Throws when one
+ * that is there cannot be looked at, or a folder goes during the look, since then nothing says what changed.
+ */
 export function newestChange(paths: string[]): number {
   let newest = 0;
   const look = (path: string) => {
     let stat;
     try {
       stat = lstatSync(path);
-    } catch {
-      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+      throw error;
     }
     newest = Math.max(newest, stat.mtimeMs, stat.ctimeMs);
     if (stat.isDirectory()) for (const name of readdirSync(path)) look(join(path, name));
@@ -334,6 +339,9 @@ export async function main(jobFolder: string, print: (line: string) => void): Pr
   const out = join(folder, 'output.log');
   let identifier = '';
   let app = '';
+  // Whether this run has recorded the app's folders as its own: until then the cleanup touches none of them, nor an
+  // earlier check's record, which nothing has judged.
+  let recorded = false;
   let pid = 0;
   // The numbers LaunchServices lists the check's own copy under, read while it runs, since one that quit is gone.
   const numbers = new Set<string>();
@@ -358,21 +366,25 @@ export async function main(jobFolder: string, print: (line: string) => void): Pr
     const program = join(app, 'Contents/MacOS', read('CFBundleExecutable'));
     if (!/^[A-Za-z0-9.-]+$/.test(identifier) || !existsSync(program)) {
       say(`menu check: refused: ${bundle} names no identifier or program in its Info.plist`);
-      identifier = '';
       return REFUSED;
     }
     if (listed(identifier).length > 0) {
       say(`menu check: refused: ${identifier} is running on ${worker}; the check never runs beside a real copy`);
-      identifier = '';
       return REFUSED;
     }
-    const real = unrecordedFolders(home, identifier);
+    let real: string[];
+    try {
+      real = unrecordedFolders(home, identifier);
+    } catch (error) {
+      say(`menu check: could not look through ${identifier}'s folders on ${worker}, so the app was not tried: ${error instanceof Error ? error.message : String(error)}`);
+      return 1;
+    }
     if (real.length > 0) {
       say(`menu check: refused: ${worker} holds ${identifier}'s own data (${real.join(', ')}); the check never touches a real copy's`);
-      identifier = '';
       return REFUSED;
     }
     recordFolders(home, identifier);
+    recorded = true;
     print(`menu check: starting ${bundle} on ${worker}`);
     const opened = command('/usr/bin/open', ['-n', '--stdout', out, '--stderr', out, '--env', `${MENU_CHECK_VARIABLE}=1`, app]);
     if (opened.code !== 0) {
@@ -419,12 +431,12 @@ export async function main(jobFolder: string, print: (line: string) => void): Pr
     if (app) command(LSREGISTER, ['-u', app]);
     rmSync(folder, { recursive: true, force: true });
     try {
-      const others = identifier ? await otherCopiesOnceEnded(() => listed(identifier), own) : [];
+      const others = recorded ? await otherCopiesOnceEnded(() => listed(identifier), own) : [];
       if (others.length > 0) {
         // A copy opened during the run shares the folders, so they are its now: the record goes, and they stay.
         rmSync(recordFile(home, identifier), { force: true });
         print(`${NOTE}${identifier} was opened on ${worker} during the check, so its folders are left as they are (macOS lists ${describeListed(others)})`);
-      } else if (identifier) {
+      } else if (recorded) {
         setAsideRecorded(home, identifier);
         // The record stays a minute more, for what macOS writes for the app as it ends; the next check clears that.
         recordFolders(home, identifier, Date.now(), LATE_MS);
