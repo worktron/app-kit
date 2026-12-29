@@ -56,6 +56,16 @@ test('a Mac that has not allowed screen recording stops the run, saying nothing 
   await display.close()
 })
 
+test('a locked Mac stops the run before there is a display, saying to unlock it', async () => {
+  const program = join(dir, 'locked')
+  writeFileSync(program, `#!/bin/sh\necho "error display: the Mac is locked and its screens are asleep, and macOS places no hidden display then. Unlock the Mac, keep its screens on and start again"\nexit 5\n`)
+  chmodSync(program, 0o755)
+  const failure = await openHiddenDisplay({ width: 1280, height: 800, out: join(dir, 'take.mp4') }, program, () => 1).catch((error: unknown) => error)
+  expect(failure).toBeInstanceOf(RecordingFailed)
+  expect((failure as RecordingFailed).kind).toBe('display')
+  expect((failure as RecordingFailed).message).toContain('Unlock the Mac')
+})
+
 test('a recorded program that came to the front fails the recording', async () => {
   const display = await openHiddenDisplay({ width: 1280, height: 800, out: join(dir, 'take.mp4') }, recording, () => 4242)
   await display.record(4242)
