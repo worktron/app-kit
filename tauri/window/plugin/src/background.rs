@@ -10,6 +10,10 @@
 //! Closing hides only once the icon was made: with no icon there would be no way back to the window, so an app whose icon
 //! could not be made quits when it is closed, and shows its window if it had started hidden.
 //!
+//! A menu that is open is never changed: Windows takes the lines out of a menu whose replacement is given while it shows
+//! it, leaving a small blank square. The change waits until the menu is closed and the line chosen in it has reached the
+//! app, so the menu stays readable and a click reaches the line the person saw.
+//!
 //! What only Windows does goes through `Pc`, which the tests on the Mac replace: a real icon there would appear in the
 //! person's own menu bar.
 
@@ -23,7 +27,8 @@ use std::any::Any;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::Duration;
 use tauri::menu::Menu;
 use tauri::{AppHandle, Manager, Runtime};
 
@@ -31,6 +36,9 @@ pub use crate::updates::in_background::{last_checked, set_updates_by_themselves,
 
 /// The icon's id, for an app that changes its picture: `app.tray_by_id(TRAY_ID)`, then `set_icon`.
 pub const TRAY_ID: &str = "app-kit-background";
+
+/// How often an open menu with a change waiting is looked at. Only then, and quicker than a person opens it again.
+const LOOK_AT_MENU_EVERY: Duration = Duration::from_millis(50);
 
 /// Builds the app's menu for its icon.
 pub(crate) type MenuOf<R> = fn(&AppHandle<R>) -> tauri::Result<Menu<R>>;
@@ -76,6 +84,8 @@ pub(crate) trait Pc<R: Runtime>: Send + Sync {
     fn make_icon(&self, app: &AppHandle<R>, menu: MenuOf<R>) -> tauri::Result<()>;
     /// Gives the icon the menu `menu` builds now, on the main thread.
     fn set_menu(&self, app: &AppHandle<R>, menu: MenuOf<R>) -> tauri::Result<()>;
+    /// Whether a menu is open, or a line chosen in one has not reached the app yet, asked on the main thread.
+    fn menu_in_use(&self, app: &AppHandle<R>) -> bool;
     fn show_icon(&self, app: &AppHandle<R>, shown: bool);
     /// Where Windows put the icon, for the log: none when Windows has not taken it.
     fn icon_place(&self, app: &AppHandle<R>) -> Option<String>;
@@ -109,6 +119,8 @@ pub(crate) struct Background<R: Runtime> {
     pub(crate) pc: Box<dyn Pc<R>>,
     pub(crate) started: Started,
     icon: Mutex<Icon>,
+    /// Whether a change to the menu waits for it to close.
+    change_waits: AtomicBool,
     /// Whether the window has been shown since this copy started.
     shown: AtomicBool,
 }
@@ -132,7 +144,7 @@ pub(crate) fn start<R: Runtime>(app: &AppHandle<R>, asked: &Asked, started: Star
         if started.hidden { "; this copy started with its window closed" } else { "" }
     );
     updates::in_background::start(app, started.data.clone(), pace);
-    app.manage(Background { menu, may_restart, pc, started, icon: Mutex::new(Icon::NotYet), shown: AtomicBool::new(false) });
+    app.manage(Background { menu, may_restart, pc, started, icon: Mutex::new(Icon::NotYet), change_waits: AtomicBool::new(false), shown: AtomicBool::new(false) });
     // The entry's plugin cannot be registered from this plugin's own setup (updates::start).
     let app = app.clone();
     std::thread::spawn(move || first_start_of_entry(&app));
@@ -190,7 +202,8 @@ pub(crate) fn make_icon<R: Runtime>(app: &AppHandle<R>) {
 }
 
 /// Builds the app's menu again and gives it to the icon: for an app whose menu shows something of its own that changed.
-/// The kit calls it whenever something it holds changes. Before the icon is made it does nothing.
+/// The kit calls it whenever something it holds changes. Before the icon is made it does nothing, and while the menu is
+/// open the change waits until it closes.
 pub fn refresh<R: Runtime>(app: &AppHandle<R>) {
     let on_main = app.clone();
     if let Err(error) = app.run_on_main_thread(move || redraw(&on_main)) {
@@ -203,10 +216,41 @@ fn redraw<R: Runtime>(app: &AppHandle<R>) {
     if *background.icon.lock().unwrap() != Icon::Made {
         return;
     }
+    if background.pc.menu_in_use(app) {
+        if !background.change_waits.swap(true, Ordering::SeqCst) {
+            log::info!("the menu of the icon by the clock is open, so its change waits until it closes");
+            redraw_once_closed(app);
+        }
+        return;
+    }
     updates::in_background::drawing(app);
     if let Err(error) = background.pc.set_menu(app, background.menu) {
         log::warn!("the menu of the icon by the clock could not change, so it keeps the one before: {error}");
     }
+}
+
+/// Looks at the open menu from a thread of its own until it is closed, then builds it as things stand then, once however
+/// many changes came meanwhile. Each look is on the main thread, which goes on taking work while Windows shows a menu.
+fn redraw_once_closed<R: Runtime>(app: &AppHandle<R>) {
+    let app = app.clone();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(LOOK_AT_MENU_EVERY);
+        let (looked, still_open) = mpsc::channel();
+        let on_main = app.clone();
+        let sent = app.run_on_main_thread(move || {
+            let Some(background) = of(&on_main) else { return };
+            let open = background.pc.menu_in_use(&on_main);
+            if !open {
+                background.change_waits.store(false, Ordering::SeqCst);
+                redraw(&on_main);
+            }
+            let _ = looked.send(open);
+        });
+        // No answer is an app that is ending.
+        if sent.is_err() || still_open.recv() != Ok(true) {
+            return;
+        }
+    });
 }
 
 /// The main window is closing: hides it instead, with the windows its pages opened closed, and says whether it did. An
@@ -303,6 +347,8 @@ pub(crate) use this_pc::ThisPc;
 mod this_pc {
     use super::*;
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetGUIThreadInfo, PeekMessageW, GUITHREADINFO, GUI_INMENUMODE, GUI_POPUPMENUMODE, MSG, PM_NOREMOVE, WM_COMMAND};
 
     /// The person's own PC.
     pub(crate) struct ThisPc;
@@ -330,6 +376,17 @@ mod this_pc {
         fn set_menu(&self, app: &AppHandle<R>, menu: MenuOf<R>) -> tauri::Result<()> {
             let menu = menu(app)?;
             app.tray_by_id(TRAY_ID).map_or(Ok(()), |icon| icon.set_menu(Some(menu)))
+        }
+
+        fn menu_in_use(&self, _: &AppHandle<R>) -> bool {
+            let mut thread = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+            let mut command = MSG::default();
+            // SAFETY: Windows fills the two during the calls, and `thread` says its own size.
+            unsafe {
+                let open = GetGUIThreadInfo(GetCurrentThreadId(), &mut thread) != 0 && thread.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE) != 0;
+                // Windows closes the menu first and then sends the line chosen, which only the menu it was in can read.
+                open || PeekMessageW(&mut command, std::ptr::null_mut(), WM_COMMAND, WM_COMMAND, PM_NOREMOVE) != 0
+            }
         }
 
         fn show_icon(&self, app: &AppHandle<R>, shown: bool) {
@@ -386,11 +443,16 @@ pub(crate) mod stand_in {
     pub(crate) struct Windows {
         pub(crate) refuses_icon: bool,
         pub(crate) refuses_installer: bool,
+        /// Refuses the sign-in entry, so the app's first start never draws the menu on a thread of its own.
+        pub(crate) refuses_entry: bool,
         /// Whether a window is open, changed by the app hiding it, or by a test for the person.
         pub(crate) open: bool,
         pub(crate) icon_shown: bool,
         /// Where the update stood each time the menu was built.
         pub(crate) menus: Vec<Update>,
+        /// Whether the person has the menu open, and how many times the app has looked.
+        pub(crate) menu_open: bool,
+        pub(crate) menu_looked_at: usize,
         /// What the page answers, in order, the last one for good; none is a page that says nothing.
         pub(crate) page: VecDeque<Option<&'static str>>,
         pub(crate) page_asked: usize,
@@ -449,6 +511,12 @@ pub(crate) mod stand_in {
             let _ = menu(app);
             Ok(())
         }
+        fn menu_in_use(&self, _: &AppHandle<MockRuntime>) -> bool {
+            self.see(|windows| {
+                windows.menu_looked_at += 1;
+                windows.menu_open
+            })
+        }
         fn show_icon(&self, _: &AppHandle<MockRuntime>, shown: bool) {
             self.see(|windows| windows.icon_shown = shown);
         }
@@ -494,7 +562,7 @@ pub(crate) mod stand_in {
             })
         }
         fn add_sign_in_entry(&self, _: &AppHandle<MockRuntime>) -> Result<(), String> {
-            Ok(())
+            if self.see(|windows| windows.refuses_entry) { Err("refused".into()) } else { Ok(()) }
         }
         fn sign_in_entry<'a>(&'a self, _: &'a AppHandle<MockRuntime>) -> Box<dyn SignInEntry + 'a> {
             Box::new(Entry(self.clone()))
@@ -591,6 +659,29 @@ mod tests {
         make_icon(app.handle());
         assert!(!hide_instead(app.handle()));
         assert!(windows.see(|windows| windows.open));
+    }
+
+    #[test]
+    fn a_menu_that_is_open_changes_once_it_is_closed() {
+        let (app, windows, _data) = started("background-open-menu", &[], |windows| windows.refuses_entry = true);
+        make_icon(app.handle());
+        windows.see(|windows| windows.menu_open = true);
+        let (drawn, looked) = windows.see(|windows| (windows.menus.len(), windows.menu_looked_at));
+        for _ in 0..3 {
+            refresh(app.handle());
+        }
+        wait_until("the open menu was never looked at again", || windows.see(|windows| windows.menu_looked_at) > looked + 5);
+        assert_eq!(windows.see(|windows| windows.menus.len()), drawn, "the menu was given another while it was open");
+        windows.see(|windows| windows.menu_open = false);
+        // One menu takes all three changes, the next change goes in at once, and the next open menu waits again.
+        wait_until("the closed menu never took its change", || windows.see(|windows| windows.menus.len()) > drawn);
+        refresh(app.handle());
+        assert_eq!(windows.see(|windows| windows.menus.len()), drawn + 2);
+        windows.see(|windows| windows.menu_open = true);
+        refresh(app.handle());
+        assert_eq!(windows.see(|windows| windows.menus.len()), drawn + 2);
+        windows.see(|windows| windows.menu_open = false);
+        wait_until("the menu closed a second time never took its change", || windows.see(|windows| windows.menus.len()) > drawn + 2);
     }
 
     #[test]

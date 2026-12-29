@@ -1,6 +1,7 @@
 # The window plugin's real-window tests of a page's popup opened as a window of the app's own
 # (tauri/window/plugin/tests/opened_window.rs) and of an app that works in the background, its icon by the clock, its
-# closing and its entry in what Windows starts at sign-in (tests/background.rs), on GitHub's Windows machine, since no Windows machine is on hand and
+# closing and its entry in what Windows starts at sign-in (tests/background.rs), and of updates behind a proxy that a
+# script in Windows' settings names (tests/windows_proxy.rs), on GitHub's Windows machine, since no Windows machine is on hand and
 # the Mac's gates only lint the plugin for Windows. It runs on every push that changes the plugin, a branch's included,
 # and is not a landing gate: a thread reads its run before it asks to land a change to the plugin's windows.
 name: Window plugin on Windows
@@ -40,6 +41,9 @@ jobs:
       - name: The background test
         if: ${{ !cancelled() }}
         run: cargo test --locked --test background
+      - name: The updates behind a proxy a script names
+        if: ${{ !cancelled() }}
+        run: cargo test --locked --test windows_proxy
       - name: The README's Windows shell and menu compile
         if: ${{ !cancelled() }}
         run: cargo test --locked --test readme --test readme_background

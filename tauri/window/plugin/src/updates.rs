@@ -486,13 +486,22 @@ fn ready<R: Runtime>(app: &AppHandle<R>) -> bool {
     app.try_state::<Updates>().is_some_and(|updates| updates.ready.load(Ordering::SeqCst))
 }
 
+/// Tauri's updater builder. On Windows every request it makes, the download's and a redirect's included, goes through the
+/// proxy Windows uses for that address (windows_proxy.rs), where Tauri's own reads only one set by address.
+fn updater_builder<R: Runtime>(app: &AppHandle<R>) -> tauri_plugin_updater::UpdaterBuilder {
+    let builder = app.updater_builder();
+    #[cfg(target_os = "windows")]
+    let builder = builder.configure_client(|client| client.proxy(reqwest::Proxy::custom(crate::proxy_for_address)));
+    builder
+}
+
 /// Tauri's updater, putting an update in place of the program the app was launched from.
 fn updater<R: Runtime>(app: &AppHandle<R>) -> tauri_plugin_updater::Result<tauri_plugin_updater::Updater> {
     #[cfg(any(target_os = "windows", test))]
     if in_background::on(app) {
         return in_background::updater(app, false);
     }
-    let builder = app.updater_builder();
+    let builder = updater_builder(app);
     match app.state::<Updates>().program.as_deref() {
         Some(program) => builder.executable_path(program).build(),
         None => builder.build(),

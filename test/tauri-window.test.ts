@@ -346,6 +346,14 @@ test('the README shows the menu by the clock that plugin/tests/readme_background
   expect(readFileSync(join(import.meta.dir, '../.github/workflows/windows-window-test.yml'), 'utf8')).toContain('--test readme_background');
 });
 
+// A proxy script's server can be anyone's on the network Windows looks on, and WinHTTP signs in to it as the person once this
+// flag is on. Read from the Rust, since GitHub's Windows machine sends no sign-in either way, so no run there can tell.
+test("the search for Windows' proxy script never offers the person's sign-in", () => {
+  const code = read('src/windows_proxy.rs').replace(/\/\/.*$/gm, '');
+  expect(code).toContain('WINHTTP_AUTOPROXY_OPTIONS::default()');
+  expect(code).not.toContain('fAutoLogonIfChallenged');
+});
+
 // On Windows a second copy of the app runs every plugin registered before single-instance before it quits, and the
 // window plugin finds the sign-in link through the deep-link plugin, so the shell apps copy registers them in that order.
 test("the README's shell registers single-instance before every plugin on Windows, and deep-link before the window", () => {

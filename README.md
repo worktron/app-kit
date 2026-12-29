@@ -1728,7 +1728,7 @@ In the shell above, under `#[cfg(target_os = "windows")]`: `let (site, builder) 
 - `update(app)`, where an update stands, `last_checked(app)`, when the releases last answered, `check_for_updates(app)` and `install_update(app)`.
 - `updates_by_themselves(app)` and `set_updates_by_themselves(app, on)`: off, nothing installs by itself, the releases are still asked and Update still installs. On until the person turns it off.
 - `opens_at_sign_in(app)` and `set_opens_at_sign_in(app, on)`. The installed app turns it on once, at its first start, and never again. The answer is Windows' own each time, so turned off in Task Manager is off, and stays off. A build that is not installed leaves it alone. An installer run by hand over the app removes the entry, as Tauri's does, and the kit does not put it back: the log says so and the menu shows it off. An app run as an administrator writes the entry for every user of the machine, which uninstalling leaves behind and the switch can then turn off only as an administrator; an app installed for one person, as Tauri's installer does by default, does not run as one.
-- `refresh(app)` builds the menu again when something of the app's own in it changed, and `TRAY_ID` finds the icon to change its picture: `app.tray_by_id(background::TRAY_ID)`, then `set_icon`. The picture is otherwise the app's own icon (`bundle.icon`).
+- `refresh(app)` builds the menu again when something of the app's own in it changed. While the person has the menu open it stays as it is, and is built again once it closes, so call it as often as something changes. `TRAY_ID` finds the icon to change its picture: `app.tray_by_id(background::TRAY_ID)`, then `set_icon`. The picture is otherwise the app's own icon (`bundle.icon`).
 - `quit(app)`, which closing the window no longer does.
 
 `site.may_restart(function)` asks the app itself, after its page, whether an update may end it now, for work the page knows nothing of. It is called on a thread of its own, with `update(app)` already `Installing`, so an app that reads that before starting such work never starts it too late. An update by itself waits until it answers true. A pressed Update asks every second for up to ten minutes, then stands as failed.
@@ -1743,7 +1743,7 @@ What to know before turning it on:
 
 The log says `the app works in the background: closing its window hides it, and the icon by the clock brings it back`, `the icon by the clock is made`, `the window was closed, so it is hidden and the app runs on; the icon by the clock, at …, brings it back`, `the window stays closed, as the app started; the icon by the clock opens it`, and for the switch `open at sign-in: turned on at the first start`, `open at sign-in: on` or why it is off.
 
-What the kit decides is tested on a Mac, with a stand-in for Windows, in `plugin/src/background.rs`, `plugin/src/sign_in_entry.rs` and `plugin/src/updates/in_background.rs`. `plugin/tests/background.rs` runs on GitHub's Windows machine at each push that changes the plugin: the real icon, closing, opening again, the menu and picture changing, the sign-in entry written and removed, and a start with the window closed. Only an installed app on a person's own Windows machine can show the rest, so the first app to turn this on checks each once:
+What the kit decides is tested on a Mac, with a stand-in for Windows, in `plugin/src/background.rs`, `plugin/src/sign_in_entry.rs` and `plugin/src/updates/in_background.rs`. `plugin/tests/background.rs` runs on GitHub's Windows machine at each push that changes the plugin: the real icon, closing, opening again, the menu and picture changing, a menu changed twenty times while it is open staying as it is and its chosen line reaching the app, the sign-in entry written and removed, and a start with the window closed. Only an installed app on a person's own Windows machine can show the rest, so the first app to turn this on checks each once:
 
 1. The icon is by the clock, a left click opens the window, a right click shows the menu beside it, and it comes back after Explorer restarts.
 2. Closing leaves no taskbar button, and the Start menu brings back the same window.
@@ -1756,7 +1756,7 @@ What the kit decides is tested on a Mac, with a stand-in for Windows, in `plugin
 9. SmartScreen and Windows' antivirus let the silent installer run.
 10. An icon dragged beside the clock stays there after an update. Tauri has no setting yet that would hold it.
 11. The app uses no processor time after the pointer has passed over the icon, which the tray library Tauri uses has a fault in.
-12. The menu changing while it is open neither closes it nor sends a click to the wrong item.
+12. The menu open while something in it changes, as a download's percentage does, stays as it is, and shows the change the next time it opens.
 
 ### Releases and updates
 
@@ -1829,7 +1829,7 @@ The workflow's side of it, which the release relies on:
 
 The release starts the workflow once it knows the version, so Windows builds while the Mac app builds and is tried, and waits for it until 40 minutes after it started. It refuses the installer unless the status is `Valid`, the checksum is the downloaded file's (the Mac cannot check an Authenticode signature, so the checksum ties the report to the file), and the commit and version are the release's; it then signs the update with `tauri signer sign --app-version <version>`, the key in that command's environment alone, and refuses a signature that names another version. The installer goes up as `<name>_x64-setup.exe` (`Past.the.Break_x64-setup.exe`), with no version in its name, so a website's link to `releases/latest/download/<name>_x64-setup.exe` always gives the newest, and `latest.json` lists it as `windows-x86_64`. The release's title then says `for Mac and Windows`.
 
-When the Windows step fails (no run started, the run failed or ran out of time, or a check above refused it), the Mac release still publishes: `latest.json` names the Mac alone, so Windows copies stay where they are, and the previous release's installer is carried into the new release under the same name, as the download only. The release says `published for the Mac only; Windows left out: <why>`. A release stopped or failed before the installer is taken cancels the run it found; a run GitHub has not listed 2 minutes after the start is left to finish, and nothing it builds is used. An installed Windows copy, one with the installer's `uninstall.exe` beside its program, checks at launch and each time the window comes forward; the page's Update runs the installer passively, which closes the app and opens it again, and a copy run from a build folder never asks.
+When the Windows step fails (no run started, the run failed or ran out of time, or a check above refused it), the Mac release still publishes: `latest.json` names the Mac alone, so Windows copies stay where they are, and the previous release's installer is carried into the new release under the same name, as the download only. The release says `published for the Mac only; Windows left out: <why>`. A release stopped or failed before the installer is taken cancels the run it found; a run GitHub has not listed 2 minutes after the start is left to finish, and nothing it builds is used. An installed Windows copy, one with the installer's `uninstall.exe` beside its program, checks at launch and each time the window comes forward; the page's Update runs the installer passively, which closes the app and opens it again, and a copy run from a build folder never asks. Its checks and downloads go through the proxy Windows itself uses ([Windows' proxy](#windows-proxy)).
 
 ##### An app that ships only on Windows
 
@@ -1914,6 +1914,29 @@ An app that [works in the background on Windows](#working-in-the-background-on-w
 Its lines are `the app started with its window closed, downloading version 0.1.9 to install by itself` (or `no window has been open for 5 minutes, …`), `version 0.1.9 is downloaded, and its signature is the app's`, `version 0.1.9 is downloaded and waits to install by itself: …` with the reason, `installing version 0.1.9 by itself: no window is open, and the page and the app say nothing would be lost; the app opens again with its window closed`, and in the new copy the same `updated from version …` as the Mac's.
 
 The release is tested against stand-ins for gh, 1Password, the keychain, codesign, Tauri's build, stapler and Gatekeeper in `test/mac-release.test.ts`, the watcher against real git repositories and stand-ins for gh, with GitHub's recorded answer to its question (`test/fixtures/github/`), bun and the release in `test/mac-watch.test.ts`, and the key in `test/mac-key.test.ts`; the window's half in Rust (`plugin/src/updates.rs`), against a releases feed the test serves with a release signed as Tauri signs one, through the check, the offer to the page and a download whose signature is checked, and a feed signed by another key or for another version, which is refused. Putting an update in place of a running app and restarting it need the app installed and its window on the screen, so they are checked in the first app that takes it, by its log.
+
+#### Windows' proxy
+
+A company can have every program reach the web through its proxy, and tell Windows which one by an address, by a script ("Use setup script" in Windows' proxy settings, an automatic configuration or PAC file) or by a script Windows finds on its network ("Automatically detect settings"). The page's requests heed all three, since WebView2 makes them. Rust's HTTP libraries read only the address, so a company that names its proxy by a script would let the page through and nothing else.
+
+The kit's update checks and downloads on Windows go through the proxy Windows uses for each address, with nothing to turn on. An app that makes requests of its own from Rust, as one that asks its releases for something the updater does not, asks for the same answer, on Windows alone:
+
+```rust
+let client = reqwest::Client::builder();
+#[cfg(target_os = "windows")]
+let client = client.proxy(reqwest::Proxy::custom(tauri_plugin_app_kit_window::proxy_for_address));
+let client = client.build()?;
+```
+
+`proxy_for_address(&url)` gives the proxy's address, or none when the request goes straight out. Handed to reqwest as above it is asked for each request, a redirect to another host included, so one client serves for as long as the app runs. An app with another HTTP library calls it with each address it is about to ask. What to know:
+
+- Looking for a script on the network can take seconds the first time, so it is never called on the main thread.
+- When there is no script to find, or it cannot be run, the proxy set by address counts, then none, as in Windows. A script that failed is tried again after 30 seconds.
+- Where a script names several proxies the first one is given. SOCKS proxies are passed over.
+- A proxy that asks for a name and password is given none, so it refuses the request. A script's server that asks for them is given none either, and the script counts as one that cannot be run.
+- `HTTPS_PROXY` and the like are not read, since the page does not heed them either.
+
+The log says `requests to github.com go through the proxy proxy.example.com:8080, as Windows' settings say`, or `go straight out`, once for each host and again when it changes, and `the script Windows' settings name for proxies could not be run (WinHTTP error …)`. How the settings are read is tested on a Mac (`plugin/src/windows_proxy.rs`), and `plugin/tests/windows_proxy.rs` has GitHub's Windows machine ask a release, and download it, through a proxy only a script names.
 
 ### Desktop sign-in
 

@@ -26,7 +26,6 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 use tauri::{AppHandle, Manager, Runtime};
-use tauri_plugin_updater::UpdaterExt;
 
 /// The file, in the app's data folder, that names the version whose installer was last run.
 const TRIED: &str = "app-kit-update-tried";
@@ -260,7 +259,7 @@ fn installer_args(from: String, pressed: bool) -> Vec<String> {
 /// window and takes every icon away, and leaves them so when Windows refuses to run the installer, so it is replaced.
 pub(super) fn updater<R: Runtime>(app: &AppHandle<R>, pressed: bool) -> tauri_plugin_updater::Result<tauri_plugin_updater::Updater> {
     let args = installer_args(app.package_info().version.to_string(), pressed);
-    let builder = app.updater_builder().restart_after_install(false).installer_args(args).on_before_exit(|| {});
+    let builder = super::updater_builder(app).restart_after_install(false).installer_args(args).on_before_exit(|| {});
     match app.state::<Updates>().program.as_deref() {
         Some(program) => builder.executable_path(program).build(),
         None => builder.build(),

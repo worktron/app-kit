@@ -1,6 +1,6 @@
 // An app that works in the background on Windows, on a real one: its icon by the clock is made and Windows gives it a
 // place, closing the window hides it and the app runs on, `open` shows it again, the app's menu and picture change on the
-// icon, opening at sign-in is written where Windows reads it and taken away again, and a copy started as Windows starts
+// icon, a menu that is open stays as it is until it closes, opening at sign-in is written where Windows reads it and taken away again, and a copy started as Windows starts
 // it at sign-in keeps its window closed until it is opened. The tests on the Mac hold what the plugin decides, with a
 // stand-in for Windows (src/background.rs, src/updates/in_background.rs); this holds that Windows does what it is asked.
 //
@@ -21,8 +21,11 @@ mod real {
 
     use tauri::image::Image;
     use tauri::menu::{Menu, MenuItem};
+    use tauri::tray::TrayIcon;
     use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, Wry};
     use tauri_plugin_app_kit_window::{background, show_once_placed, single_instance, Site, MAIN};
+    use windows_sys::Win32::Foundation::{HWND, RECT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowRect, IsWindowVisible, PostMessageW, WM_KEYDOWN, WM_RBUTTONUP};
 
     /// How long the test waits for Windows before it calls the step failed. Each step takes well under a second; this
     /// only keeps a broken one from holding the run forever.
@@ -39,6 +42,8 @@ mod real {
     static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
     static MENUS_BUILT: AtomicUsize = AtomicUsize::new(0);
     static QUITTING: AtomicBool = AtomicBool::new(false);
+    /// The line of the menu each click reached.
+    static CHOSEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
     struct Lines;
 
@@ -97,11 +102,83 @@ mod real {
         Image::new_owned([shade, shade, shade, 255].repeat(16 * 16), 16, 16)
     }
 
+    /// Its first line names the menu it is in, so a click says which one it reached.
     fn menu(app: &AppHandle<Wry>) -> tauri::Result<Menu<Wry>> {
-        MENUS_BUILT.fetch_add(1, Ordering::SeqCst);
-        let open = MenuItem::with_id(app, "open", "Open", true, None::<&str>)?;
+        let built = MENUS_BUILT.fetch_add(1, Ordering::SeqCst) + 1;
+        let open = MenuItem::with_id(app, first_line(built), format!("Open, menu {built}"), true, None::<&str>)?;
         let at_sign_in = MenuItem::with_id(app, "sign-in", format!("Open at sign-in: {}", background::opens_at_sign_in(app)), true, None::<&str>)?;
         Menu::with_items(app, &[&open, &at_sign_in])
+    }
+
+    fn first_line(built: usize) -> String {
+        format!("open-{built}")
+    }
+
+    /// The menu Windows shows now, and where: a menu is a window of the class `#32768`.
+    fn open_menu() -> Option<(i32, i32, i32, i32)> {
+        let class: Vec<u16> = "#32768\0".encode_utf16().collect();
+        let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        // SAFETY: `class` ends in a zero and outlives the call, and `rect` is written only during its own.
+        unsafe {
+            let window = FindWindowW(class.as_ptr(), std::ptr::null());
+            if window.is_null() || IsWindowVisible(window) == 0 || GetWindowRect(window, &mut rect) == 0 {
+                return None;
+            }
+        }
+        Some((rect.left, rect.top, rect.right, rect.bottom))
+    }
+
+    /// Sends the icon's own window a message, as Windows does for a click on the icon and a key pressed in its menu.
+    fn send(icon: &TrayIcon<Wry>, message: u32, wparam: usize, lparam: isize) {
+        let window = icon.with_inner_tray_icon(|icon| icon.window_handle() as isize).unwrap();
+        // SAFETY: a posted message holds numbers alone.
+        if unsafe { PostMessageW(window as HWND, message, wparam, lparam) } == 0 {
+            finish(1, &format!("failed: message {message} could not be sent to the icon"));
+        }
+    }
+
+    /// The menu open while the app changes it: it stays as it is, a click reaches the line shown, and the change is in
+    /// the menu the next time.
+    fn menu_changed_while_open(app: &AppHandle<Wry>, icon: &TrayIcon<Wry>) {
+        /// What the tray library has Windows send its window for the icon's clicks.
+        const ICON_CLICKED: u32 = 6002;
+        const VK_DOWN: usize = 0x28;
+        const VK_RETURN: usize = 0x0D;
+        send(icon, ICON_CLICKED, 0, WM_RBUTTONUP as isize);
+        wait_until("a right click on the icon never opened its menu", || open_menu().is_some_and(|(left, top, right, bottom)| right - left > 50 && bottom - top > 30));
+        // Read once the menu is open, which nothing changes: the app's first start draws one at a moment of its own.
+        let built = MENUS_BUILT.load(Ordering::SeqCst);
+        let before = open_menu();
+        for change in 1..=20 {
+            background::refresh(app);
+            // The main thread takes this after the change, so the change has been dealt with once it answers.
+            let (dealt_with, once_dealt_with) = mpsc::channel::<()>();
+            app.run_on_main_thread(move || {
+                let _ = dealt_with.send(());
+            })
+            .unwrap();
+            if once_dealt_with.recv_timeout(GIVE_UP_AFTER).is_err() {
+                finish(1, &format!("failed: with the menu open, the app never came to change {change}"));
+            }
+            let now = open_menu();
+            if now != before {
+                finish(1, &format!("failed: change {change} to the open menu moved it from {before:?} to {now:?}"));
+            }
+        }
+        if MENUS_BUILT.load(Ordering::SeqCst) != built {
+            finish(1, "failed: the menu was built again while it was open");
+        }
+        println!("ok: the open menu stays at {:?} through 20 changes", before.unwrap());
+
+        send(icon, WM_KEYDOWN, VK_DOWN, 0);
+        send(icon, WM_KEYDOWN, VK_RETURN, 0);
+        wait_until("a line chosen in the menu never reached the app", || !CHOSEN.lock().unwrap().is_empty());
+        let chosen = CHOSEN.lock().unwrap().clone();
+        if chosen != [first_line(built)] {
+            finish(1, &format!("failed: the first line of menu {built} was chosen, and the app was told {chosen:?}"));
+        }
+        wait_until("the menu closed and never took its change", || MENUS_BUILT.load(Ordering::SeqCst) > built);
+        println!("ok: the line chosen is the one shown, and the closed menu takes the change");
     }
 
     /// Where Windows reads what to start at sign-in: for this person, and for every user of the machine, where Tauri's
@@ -142,6 +219,7 @@ mod real {
         let app = single_instance(tauri::Builder::default())
             .plugin(tauri_plugin_opener::init())
             .plugin(site.plugin())
+            .on_menu_event(|_, event| CHOSEN.lock().unwrap().push(event.id().0.clone()))
             .setup(move |app| {
                 let window = window_site.window(app, WebviewUrl::External(address)).build()?;
                 show_once_placed(&window);
@@ -200,6 +278,7 @@ mod real {
             finish(1, &format!("failed: {line}"));
         }
         println!("ok: the icon takes another menu and another picture");
+        menu_changed_while_open(app, &icon);
 
         wait_until("the first start's line for opening at sign-in never came", || logged("open at sign-in").is_some());
         // A build that is not the installed app never adds itself to what Windows starts.

@@ -602,6 +602,20 @@ const WINDOWS_SET_UP: Feature = {
   appliesTo: (app) => shellsOf(app).some((shell) => shell.kind === 'windows'),
   present: async (app) => shellLacks(app, 'windows'),
 }
+// A Windows app on the window plugin (its shell calls the kit's `single_instance`, which only Windows has) that makes
+// requests of its own from Rust asks the kit for Windows' proxy, since the HTTP libraries read no script that names one.
+// An app whose Cargo.toml names no HTTP library makes none, and is not asked.
+const WINDOWS_PROXY_CALL = 'proxy_for_address'
+const WINDOWS_PROXY: Feature = {
+  feature: "a Windows app's own requests through the proxy Windows uses",
+  readme: "Windows' proxy",
+  names: ['tauri-plugin-app-kit-window', 'single_instance', WINDOWS_PROXY_CALL],
+  appliesTo: (app) =>
+    app.grep('tauri-plugin-app-kit-window', [':(glob)**/Cargo.toml', ':(exclude,glob)**/node_modules/**']).length > 0 &&
+    app.grep('(^|dependencies\\.)(reqwest|ureq)([^a-z_-]|$)', [':(glob)**/Cargo.toml', ':(exclude,glob)**/node_modules/**']).length > 0 &&
+    app.grep('(^|[^a-z_])single_instance\\(', SHELL_RUST).length > 0,
+  present: async (app) => has(app.grep(WINDOWS_PROXY_CALL, SHELL_RUST).length > 0),
+}
 const TESTFLIGHT_SET_UP: Feature = {
   feature: 'TestFlight set up in its files',
   readme: 'TestFlight',
@@ -826,6 +840,7 @@ export const FEATURES: Feature[] = [
   WINDOWS_UPDATES,
   MAC_UPDATES_SET_UP,
   WINDOWS_SET_UP,
+  WINDOWS_PROXY,
   TESTFLIGHT_SET_UP,
   SWIFT_UPDATES,
   TOOLBAR_ICON,

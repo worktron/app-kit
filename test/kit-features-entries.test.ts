@@ -620,6 +620,20 @@ test("an app that ships only on Windows carries its updater and its workflow; on
   expect(await verdict('Windows copies updated by the Mac release', { ...conf({ plugins: { updater } }), ...declared, ...workflow })).toBe('not asked');
 });
 
+test("a Windows app making its own requests asks the kit for Windows' proxy, and one that makes none, or is not on Windows, is not asked", async () => {
+  const PROXY = "a Windows app's own requests through the proxy Windows uses";
+  const plugin = 'tauri-plugin-app-kit-window = { path = "../node_modules/app-kit/tauri/window/plugin" }\n';
+  const windows = { 'src-tauri/src/lib.rs': 'let builder = tauri_plugin_app_kit_window::single_instance(tauri::Builder::default());\n' };
+  const asks = { 'src-tauri/src/releases.rs': 'let client = client.proxy(reqwest::Proxy::custom(tauri_plugin_app_kit_window::proxy_for_address));\n' };
+  for (const http of ['reqwest = "0.13"\n', '[target.\'cfg(windows)\'.dependencies.ureq]\nversion = "3"\n']) {
+    const cargo = { 'src-tauri/Cargo.toml': plugin + http };
+    expect(await verdict(PROXY, { ...cargo, ...windows })).toBe('lacks');
+    expect(await verdict(PROXY, { ...cargo, ...windows, ...asks })).toBe('has');
+    expect(await verdict(PROXY, { ...cargo, 'src-tauri/src/lib.rs': 'fn main() {}\n' })).toBe('not asked');
+  }
+  expect(await verdict(PROXY, { 'src-tauri/Cargo.toml': `${plugin}reqwest-eventsource = "0.6"\n`, ...windows })).toBe('not asked');
+});
+
 test("an Apple TV app running its own check or install script is told where; one calling the kit's apple-tv commands has it", async () => {
   const APPLE_TV = "an Apple TV app checked and installed by the kit's apple-tv commands";
   const project = 'name: Couch\ntargets:\n  Sofa:\n    type: application\n    platform: tvOS\n';

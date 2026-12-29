@@ -75,6 +75,8 @@ mod sign_in_entry;
 mod updates;
 #[cfg(any(target_os = "windows", test))]
 mod windows;
+#[cfg(any(target_os = "windows", test))]
+mod windows_proxy;
 #[cfg(all(test, target_os = "macos"))]
 mod test_support;
 
@@ -84,6 +86,8 @@ pub use menu::{update_item, AppMenu, FILE_MENU, VIEW_MENU};
 pub use settings::SETTINGS_WINDOW;
 #[cfg(target_os = "windows")]
 pub use windows::single_instance;
+#[cfg(target_os = "windows")]
+pub use windows_proxy::proxy_for_address;
 
 use links::{link_decision, loggable, new_window_decision, opens_own_window, Link};
 use tauri::ipc::CapabilityBuilder;

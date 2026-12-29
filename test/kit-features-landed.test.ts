@@ -51,7 +51,7 @@ const EVERY_KIND = [
   'const scripts = { check: "app-kit apple-tv check", install: "app-kit apple-tv install" };',
 ].join('\n');
 
-const RUST = 'let menu = AppMenu::new(app)?;\nlet url = WebviewUrl::External(site);\napp.settings_window()?;\nlet state = tauri_plugin_window_state::Builder::new().with_filter(keeps_window_state).build();\n';
+const RUST = 'let menu = AppMenu::new(app)?;\nlet url = WebviewUrl::External(site);\napp.settings_window()?;\nlet state = tauri_plugin_window_state::Builder::new().with_filter(keeps_window_state).build();\nlet builder = single_instance(builder);\n';
 
 /** Each file of the made-up app: its mode and its bytes, or a submodule's commit. */
 const FILES: Record<string, { mode: string; text: string | Buffer } | { submodule: string }> = {
@@ -62,7 +62,7 @@ const FILES: Record<string, { mode: string; text: string | Buffer } | { submodul
   'server/index.ts': { mode: '100644', text: EVERY_KIND },
   '.railway/railway.ts': { mode: '100644', text: "export default defineRailway(() => project('app', { env: { RAILWAY_DEPLOYMENT_DRAINING_SECONDS: '10' } }));\n" },
   'apps/cloud/.railway/railway.ts': { mode: '100644', text: "env: { RAILWAY_DEPLOYMENT_DRAINING_SECONDS: '0' }\n" },
-  'src-tauri/Cargo.toml': { mode: '100644', text: 'tauri-plugin-app-kit-window = { git = "https://example.com/app-kit" }\ntauri-plugin-calls = { git = "https://example.com/app-kit" }\n' },
+  'src-tauri/Cargo.toml': { mode: '100644', text: 'tauri-plugin-app-kit-window = { git = "https://example.com/app-kit" }\ntauri-plugin-calls = { git = "https://example.com/app-kit" }\nreqwest = "0.13"\n' },
   'src-tauri/src/lib.rs': { mode: '100644', text: RUST },
   'src-tauri/tauri.conf.json': { mode: '100644', text: JSON.stringify({ identifier: 'com.example.app', build: { frontendDist: '../node_modules/app-kit/tauri/window/start' } }) },
   // A second shell that ships only on Windows, which its entry applies to.
