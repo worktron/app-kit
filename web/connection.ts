@@ -4,6 +4,9 @@ import { onPageReturn } from './page-return';
 /** How long between two looks at the server while it cannot be reached. */
 export const PROBE_MS = 5_000;
 
+/** How long the server has to answer before a page load the person asked for. */
+export const SERVER_ANSWER_WAIT_MS = 10_000;
+
 type Listener = () => void;
 
 let reachable = true;

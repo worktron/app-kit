@@ -25,6 +25,23 @@ test('in an installed app, a pull down from the top of the page reloads it', asy
   await expect(loads(page)).toHaveText('2');
 });
 
+test('with no signal, a pull keeps the page and says the refresh failed, and once the signal is back a pull reloads', async ({ page, context }, testInfo) => {
+  await asInstalledApp(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/pieces.html');
+  await expect(loads(page)).toHaveText('1');
+  const touch = await finger(page);
+  await context.setOffline(true);
+  await touch.slide({ x: 200, y: 30 }, { x: 200, y: 330 });
+  await expect(page.getByText('Refresh failed. Pull down to try again.')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Pieces' })).toBeVisible();
+  await expect(loads(page)).toHaveText('1');
+  await page.screenshot({ path: testInfo.outputPath('no-signal.png') });
+  await context.setOffline(false);
+  await touch.slide({ x: 200, y: 30 }, { x: 200, y: 330 });
+  await expect(loads(page)).toHaveText('2');
+});
+
 test('a refresh that fails says so in words on the screen, within the narrowest phone at its largest Text Size, and reloads nothing', async ({ page }, testInfo) => {
   await asInstalledApp(page);
   await page.setViewportSize({ width: 320, height: 640 });

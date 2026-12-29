@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { DrawnUpdateLine } from '../../tauri/window/lines';
-import { asksServer } from '../connection';
+import { asksServer, SERVER_ANSWER_WAIT_MS } from '../connection';
 import { GateUpdateLine, SignInProblemLine } from '../lines';
 import { namedApp } from '../title';
 import { announceSignedOut, numberSignIn, setCurrentSession } from './current';
@@ -38,8 +38,6 @@ export const SIGN_IN_NOT_LOADED = 'Sign-in could not load. Check your connection
 export const SIGN_OUT_FAILED = 'Signing out did not work. You may still be signed in.';
 /** How long the gate waits for the provider, to load or to sign someone out, before it says so. */
 export const PROVIDER_LOAD_WAIT_MS = 20_000;
-/** How long the server has to answer before a page load the person pressed for. */
-const SERVER_ANSWER_WAIT_MS = 10_000;
 
 /**
  * The attribute the gate puts on `<html>` saying what it shows: `placeholder`, `sign-in` (the app's sign-in screen),

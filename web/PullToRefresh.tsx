@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Box, CircularProgress, Typography } from '@mui/material';
+import { asksServer, SERVER_ANSWER_WAIT_MS } from './connection';
 import { isInstalledApp } from './installed-app';
 import { lookForNewBuild, unsavedInput } from './new-build';
 import { heldBelow, pullPastTopTakes } from './pull-past-top';
@@ -13,6 +14,9 @@ import { heldBelow, pullPastTopTakes } from './pull-past-top';
  * events keep coming. The listeners are passive and take nothing from the page, so iOS's own bounce draws the pull. A
  * pull starts only with the page at its top, outside a scrolled element, a field, a menu or a dialog, and only when the
  * finger moves down more than sideways, so a row swipe never turns into one.
+ *
+ * The server is asked before the page is loaded again, since a page loaded with no connection gives way to the browser's
+ * own page saying so.
  */
 
 /** Finger travel is halved, so the mark lags the finger. */
@@ -38,8 +42,9 @@ export interface PullToRefreshProps {
   /**
    * What a pull does instead of reloading the page, for an app that fetches everything again in place. The mark spins
    * until a promise it returns settles, and the page is looked at for a newer deploy at once. A second pull while it
-   * has not settled reloads, so a refresh that hangs never leaves the page without one. A promise that rejects, or a
-   * throw, leaves the mark saying the refresh failed, for a few seconds, so the person knows to pull again.
+   * has not settled reloads the page once the server answers, so a refresh that hangs never leaves the page without
+   * one. A promise that rejects, or a throw, leaves the mark saying the refresh failed, for a few seconds, so the
+   * person knows to pull again.
    */
   onPull?: () => unknown;
   /** Where the mark sits below the top of the page: the height of the app's bar. The top safe area is added. */
@@ -53,7 +58,7 @@ type Shown = { pull: number; state: 'pulling' | 'refreshing' | 'reloading' | 'ke
 /**
  * Pull to refresh for an installed app. Mount it once, outside the app's ErrorBoundary, so a crashed page can still be
  * pulled. Anywhere but an installed app it draws nothing and listens to nothing. A pull never reloads over text typed
- * into a field: the mark says so and nothing happens.
+ * into a field, nor while the server does not answer: the mark says so and the page stays.
  */
 export function PullToRefresh({ onPull, top = 0, ignoreWhile }: PullToRefreshProps) {
   const [shown, setShown] = useState<Shown | null>(null);
@@ -66,33 +71,64 @@ export function PullToRefresh({ onPull, top = 0, ignoreWhile }: PullToRefreshPro
     // null until the finger has moved far enough to tell its direction.
     let pulling: boolean | null = null;
     let travel = 0;
+    // The app's own refresh has not settled: the next pull reloads.
     let refreshing = false;
+    // The server is being asked before a reload.
+    let asking = false;
+    // The app's own refresh finished while the server was asked.
+    let refreshedMeanwhile = false;
+    let stopped = false;
+    let drawn: Shown['state'] | null = null;
     let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 
     /** Whatever the mark shows next ends a notice, so a notice's timer never hides a pull or a refresh after it. */
     const show = (next: Shown | null) => {
       clearTimeout(noticeTimer);
+      drawn = next?.state ?? null;
       setShown(next);
     };
+    /** The mark spins for a refresh or a question under way, which no touch takes away. */
+    const spinning = () => asking || drawn === 'refreshing';
     /** A mark that says why a pull did nothing, in words under it, held for a moment. */
     const notice = (state: 'kept' | 'failed') => {
       show({ pull: PULL_DISTANCE, state });
-      noticeTimer = setTimeout(() => setShown(null), state === 'failed' ? 4_000 : 2_000);
+      noticeTimer = setTimeout(() => show(null), state === 'failed' ? 4_000 : 2_000);
     };
     const reset = () => {
       start = null;
       pulling = null;
       travel = 0;
-      if (!refreshing) show(null);
+      if (!spinning()) show(null);
     };
-    const reload = () => {
-      if (unsavedInput()) {
-        console.log('[app-kit] pull: released past the line, not reloaded, since a field holds typed text');
-        notice('kept');
+    const keepsText = () => {
+      if (!unsavedInput()) return false;
+      console.log('[app-kit] pull: released past the line, not reloaded, since a field holds typed text');
+      notice('kept');
+      return true;
+    };
+    const reload = async () => {
+      if (keepsText()) return;
+      console.log('[app-kit] pull: released past the line, asking the server before reloading');
+      asking = true;
+      refreshedMeanwhile = false;
+      show({ pull: PULL_DISTANCE, state: 'reloading' });
+      const answered = await asksServer({ signal: AbortSignal.timeout(SERVER_ANSWER_WAIT_MS) });
+      asking = false;
+      if (stopped) return;
+      if (!answered) {
+        console.log('[app-kit] pull: the server did not answer, so the page is not reloaded');
+        if (refreshedMeanwhile) show(null);
+        else notice('failed');
         return;
       }
-      console.log('[app-kit] pull: released past the line, reloading');
-      show({ pull: PULL_DISTANCE, state: 'reloading' });
+      // The person may have typed, or started a drag, while the server was asked.
+      if (keepsText()) return;
+      if (latest.current.ignoreWhile?.()) {
+        console.log('[app-kit] pull: not reloaded, the app started a drag');
+        show(null);
+        return;
+      }
+      console.log('[app-kit] pull: the server answered, reloading');
       window.location.reload();
     };
     const refresh = (onPull: () => unknown) => {
@@ -104,12 +140,13 @@ export function PullToRefresh({ onPull, top = 0, ignoreWhile }: PullToRefreshPro
       void new Promise((resolve) => resolve(onPull())).then(
         () => {
           refreshing = false;
-          show(null);
+          refreshedMeanwhile = asking;
+          if (!asking && drawn !== 'pulling') show(null);
         },
         (error: unknown) => {
           console.log('[app-kit] pull: the refresh failed', error);
           refreshing = false;
-          notice('failed');
+          if (!asking && drawn !== 'pulling') notice('failed');
         },
       );
     };
@@ -137,15 +174,15 @@ export function PullToRefresh({ onPull, top = 0, ignoreWhile }: PullToRefreshPro
         if (!pulling) return;
       }
       travel = Math.min(MAX_PULL, Math.max(0, dy * RESISTANCE));
-      if (!refreshing) show({ pull: travel, state: 'pulling' });
+      if (!spinning()) show({ pull: travel, state: 'pulling' });
     };
     const onEnd = () => {
       const past = pulling === true && travel >= PULL_DISTANCE;
       if (pulling && !past) console.log('[app-kit] pull: let go short of the line');
       reset();
-      if (!past) return;
+      if (!past || asking) return;
       const { onPull } = latest.current;
-      if (!onPull || refreshing) reload();
+      if (!onPull || refreshing) void reload();
       else refresh(onPull);
     };
 
@@ -154,6 +191,7 @@ export function PullToRefresh({ onPull, top = 0, ignoreWhile }: PullToRefreshPro
     window.addEventListener('touchend', onEnd);
     window.addEventListener('touchcancel', reset);
     return () => {
+      stopped = true;
       clearTimeout(noticeTimer);
       window.removeEventListener('touchstart', onStart);
       window.removeEventListener('touchmove', onMove);
