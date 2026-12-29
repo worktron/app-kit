@@ -63,6 +63,21 @@ test("the next version is one past the served feed's, never the local folder's",
   expect(lastVersion(readFileSync(join(result.folder, 'appcast.xml'), 'utf8'))).toBe('0.4.3');
 });
 
+for (const [own, last, next] of [
+  ['1.0', null, '1.0.1'],
+  ['2', null, '2.0.1'],
+  ['1.0', '0.0.3', '1.0.1'],
+  ['1.0', '1.0.4', '1.0.5'],
+  ['', null, '0.0.1'],
+] as const) {
+  test(`an app marked ${own ? `version ${own}` : 'with no version'}${last ? `, last released as ${last},` : ''} goes out as ${next}, above every copy installed`, async () => {
+    const feed = last ? { status: 200, text: `<sparkle:version>${last}</sparkle:version>` } : undefined;
+    const result = await releaseIn({ info: { CFBundleShortVersionString: own }, firstRelease: !last, feed });
+    expect(result.failed).toEqual([]);
+    expect(lastVersion(readFileSync(join(result.folder, 'appcast.xml'), 'utf8'))).toBe(next);
+  });
+}
+
 test("the release's git in these tests has an identity and is git itself, so its fetch never looks up the machine's name", async () => {
   const result = await releaseIn();
   const calls = result.named('git');

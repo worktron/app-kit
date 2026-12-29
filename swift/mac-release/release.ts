@@ -11,7 +11,8 @@
  *   origin/main and the folder equal to it, so About never names a commit main lacks; looked at again after the build.
  * - The feed address in the built app must be its target's, the public key in it the 1Password key's, and the Sparkle it
  *   embeds the kit's pinned one, or the release could strand every installed copy; all before anything is signed.
- * - The version only goes up: one past the higher of the last release and the app's own version. The last release is
+ * - The version only goes up: one past the higher of the last release and the app's own version, whose one or two
+ *   numbers count with zeros after them (Xcode's default, 1.0) and any other shape stops the release. The last release is
  *   read where the installed copies read it: GitHub's latest release, or the feed at the app's SUFeedURL for a folder,
  *   never the local folder, which a fresh checkout or another Mac would see empty. A feed that cannot be read stops the
  *   release; "not found" counts as no release only with --first-release.
@@ -51,6 +52,7 @@ import {
   sandboxed,
   signApp,
   stampApp,
+  threeNumbers,
 } from './app.ts';
 import { appName } from './key.ts';
 import { appcastXml, lastVersion } from './appcast.ts';
@@ -231,6 +233,8 @@ async function steps(options: SwiftReleaseOptions, run: Run, folders: Set<string
   if (typeof plist === 'string') return fail(plist);
   const info = appInfo(plist);
   if (typeof info === 'string') return fail(info);
+  const ownVersion = threeNumbers(info.version);
+  if (ownVersion === null) return fail(`the built app's Info.plist's CFBundleShortVersionString is ${info.version}, which the next version cannot be counted from: change it to three numbers such as 1.0.0`);
   const feedWrong = feedProblem(info.feed, target);
   if (feedWrong) return fail(feedWrong);
   if (info.publicKey !== key['public key']) return fail(`the built app's SUPublicEDKey is not the public key in "${item}", so every installed copy would refuse this release`);
@@ -261,7 +265,7 @@ async function steps(options: SwiftReleaseOptions, run: Run, folders: Set<string
       if (options.firstRelease) return fail(`--first-release, but the feed at ${info.feed} already lists ${last}`);
     }
   }
-  const version = nextVersion(last, /^\d+\.\d+\.\d+$/.test(info.version) ? info.version : '0.0.0');
+  const version = nextVersion(last, ownVersion);
   print(`releasing ${info.name} ${version} from ${short} (last release: ${last ?? 'none'}, Info.plist: ${info.version})`);
 
   // The copy that goes up: stamped, signed, notarized.

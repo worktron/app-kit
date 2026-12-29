@@ -128,6 +128,12 @@ export function appInfo(info: Record<string, unknown>): AppInfo | string {
   return { name, version: text('CFBundleShortVersionString') || '0.0.0', feed, publicKey, minimumSystemVersion: text('LSMinimumSystemVersion') || '14.0' };
 }
 
+/** The app's own version as three numbers, zeros after one or two so 1.0 counts as 1.0.0, or null for any other shape. */
+export function threeNumbers(version: string): string | null {
+  const [major, minor = '0', patch = '0'] = version.split('.');
+  return /^\d+(\.\d+){0,2}$/.test(version) ? `${major}.${minor}.${patch}` : null;
+}
+
 /** Why the feed address does not suit the target, or null. */
 export function feedProblem(feed: string, target: PublishTarget): string | null {
   if ('github' in target) {

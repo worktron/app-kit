@@ -19,6 +19,8 @@ for (const [name, world, words, code] of [
   ['a public key that is not 1Password’s', { info: { SUPublicEDKey: newKey().publicKey } }, 'every installed copy would refuse', 1],
   ['an app without Sparkle', { sparkle: null }, 'no Sparkle.framework', 1],
   ['an app with another Sparkle', { sparkle: '2.9.0' }, 'Sparkle 2.9.0', 1],
+  ['a version that is not one to three numbers', { info: { CFBundleShortVersionString: '1.0-beta' } }, 'CFBundleShortVersionString is 1.0-beta', 1],
+  ['a version of four numbers', { info: { CFBundleShortVersionString: '1.0.0.7' } }, 'change it to three numbers', 1],
   ['a build that fails', { buildFails: true }, 'the build failed', 3],
   ['an app outside the checkout, which the release would delete', { app: '../installed/Example.app' }, 'inside the app\'s folder', 1],
   ['a checkout with uncommitted changes', { dirty: true }, 'uncommitted changes', 1],
