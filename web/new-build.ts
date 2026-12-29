@@ -180,8 +180,17 @@ export function useNewBuild({ reloadsItself = true }: { reloadsItself?: boolean 
 const NOT_TYPED = ['checkbox', 'radio', 'hidden', 'button', 'submit', 'reset', 'image', 'file', 'range', 'color'];
 const TEXT_FIELDS = `textarea, input${NOT_TYPED.map((t) => `:not([type="${t}"])`).join('')}, [contenteditable="true"]`;
 
+/**
+ * The input MUI's Select keeps beside its menu, out of the person's sight and reach. It always holds the value chosen, so
+ * it is a choice, never text typed.
+ */
+const MENU_VALUE = 'input[aria-hidden="true"]';
+const MENU_VALUES = `[aria-haspopup="listbox"] + ${MENU_VALUE}`;
+/** The same input of each menu the person is at: the one with the keyboard, and the open one. */
+const MENUS_IN_USE = `[aria-haspopup="listbox"]:focus + ${MENU_VALUE}, [aria-haspopup="listbox"][aria-expanded="true"] + ${MENU_VALUE}`;
+
 /** Controls a person chooses with, whose state no attribute shows once React controls them. */
-const CHOICES = 'select, input[type="checkbox"], input[type="radio"]';
+const CHOICES = `select, input[type="checkbox"], input[type="radio"], ${MENU_VALUES}`;
 
 /**
  * The choices the person has changed since the page loaded. Whether a change was saved cannot be told from the page,
@@ -192,18 +201,46 @@ const noteChoice = (event: Event) => {
   if (event.target instanceof Element && event.target.matches(CHOICES)) changedChoices.add(event.target);
 };
 
+/**
+ * Notes a menu whose value the person's click or key changes. MUI's Select sets it through React, which sends no change
+ * event, so it is compared before the press reaches the menu and once React has drawn what the press did. A finger's tap
+ * ends in a click too. Chromium holds timers back until it has drawn the press, so unsavedInput compares as well.
+ */
+const menuPresses = new Set<() => void>();
+function noteMenuPress(doc: Document) {
+  for (const input of doc.querySelectorAll<HTMLInputElement>(MENUS_IN_USE)) {
+    const before = input.value;
+    const compare = () => {
+      if (input.value !== before) changedChoices.add(input);
+    };
+    menuPresses.add(compare);
+    setTimeout(() => {
+      compare();
+      menuPresses.delete(compare);
+    });
+  }
+}
+const MENU_PRESSES = ['click', 'keydown'];
+
 /** Notes each choice the person changes on the page, from now until the returned function stops it. */
 export function watchChoices(doc: Document = document): () => void {
   doc.addEventListener('change', noteChoice, true);
-  return () => doc.removeEventListener('change', noteChoice, true);
+  const press = () => noteMenuPress(doc);
+  for (const name of MENU_PRESSES) doc.addEventListener(name, press, true);
+  return () => {
+    doc.removeEventListener('change', noteChoice, true);
+    for (const name of MENU_PRESSES) doc.removeEventListener(name, press, true);
+  };
 }
 
 /** Whether the page holds something the person entered that a reload would lose: text in a field, or a choice they changed. */
 export function unsavedInput(doc: Document = document): boolean {
   for (const field of doc.querySelectorAll<HTMLElement>(TEXT_FIELDS)) {
+    if (field.matches(MENU_VALUES)) continue;
     const text = field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement ? field.value : field.textContent;
     if (text && text.trim()) return true;
   }
+  for (const compare of menuPresses) compare();
   for (const choice of doc.querySelectorAll(CHOICES)) if (changedChoices.has(choice)) return true;
   return false;
 }

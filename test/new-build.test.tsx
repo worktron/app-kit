@@ -1,5 +1,6 @@
 import { afterEach, expect, mock, spyOn, test, jest } from 'bun:test';
-import { cleanup, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { MenuItem, Select } from '@mui/material';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { markReachable, markUnreachable, resetConnection } from '../web/connection';
 import { NewBuildLine } from '../web/lines';
 import { LEAVING_MS, watchLeaving } from '../web/leaving';
@@ -64,6 +65,107 @@ test('a choice the person changed holds back the reload, and one only shown does
   } finally {
     stop();
   }
+});
+
+/** A settings page's drop-down menu, MUI's own, as the Text size and Appearance rows draw theirs. */
+function Menu({ value, multiple }: { value?: string; multiple?: boolean }) {
+  return (
+    <Select {...(value === undefined ? { defaultValue: multiple ? ['same'] : 'same' } : { value })} multiple={multiple} inputProps={{ 'aria-label': 'Appearance' }}>
+      <MenuItem value="same">Same as the device</MenuItem>
+      <MenuItem value="light">Light</MenuItem>
+      <MenuItem value="dark">Dark</MenuItem>
+    </Select>
+  );
+}
+
+/** Runs `body` with the person's choices watched, as useNewBuild watches them. */
+async function watched(body: () => Promise<void>) {
+  const stop = watchChoices();
+  try {
+    await body();
+  } finally {
+    stop();
+  }
+}
+/** After every timer already due, so what a press noted has been noted. */
+const later = () => act(() => new Promise<void>((resolve) => setTimeout(resolve)));
+const menu = () => screen.getByRole('combobox');
+const option = (name: string) => screen.getByRole('option', { name });
+/** A mouse's press and release, which is also how a browser reports a tap once the finger is up. */
+const press = (target: Element) => {
+  fireEvent.mouseDown(target);
+  fireEvent.mouseUp(target);
+  fireEvent.click(target);
+};
+const tap = (target: Element) => {
+  fireEvent.touchStart(target);
+  fireEvent.touchEnd(target);
+  press(target);
+};
+
+test('a drop-down menu nobody touched holds nothing back, nor does one opened and left as it was', async () => {
+  await watched(async () => {
+    const { rerender } = render(<Menu value="same" />);
+    expect(unsavedInput()).toBe(false);
+    press(menu());
+    press(option('Same as the device'));
+    await later();
+    expect(unsavedInput()).toBe(false);
+    fireEvent.keyDown(menu(), { key: 'ArrowDown' });
+    fireEvent.keyDown(option('Same as the device'), { key: 'Escape' });
+    await later();
+    expect(unsavedInput()).toBe(false);
+    // The app's own change, as when the server's answer comes in, is nobody's choice.
+    rerender(<Menu value="dark" />);
+    await later();
+    expect(unsavedInput()).toBe(false);
+  });
+});
+
+test('text typed beside a menu nobody touched still holds the reload back', () => {
+  render(
+    <>
+      <Menu />
+      <textarea aria-label="Note" />
+    </>,
+  );
+  expect(unsavedInput()).toBe(false);
+  fireEvent.change(screen.getByLabelText('Note'), { target: { value: 'half a note' } });
+  expect(unsavedInput()).toBe(true);
+});
+
+const ways: [string, () => void][] = [
+  ['by mouse', () => (press(menu()), press(option('Dark')))],
+  ['by mouse, held down on the menu and let go on an option', () => (fireEvent.mouseDown(menu()), fireEvent.click(option('Dark')))],
+  ['by touch', () => (tap(menu()), tap(option('Dark')))],
+  ['by Enter', () => (fireEvent.keyDown(menu(), { key: 'Enter' }), fireEvent.keyDown(option('Dark'), { key: 'Enter' }))],
+  ['by Space', () => (fireEvent.keyDown(menu(), { key: ' ' }), fireEvent.keyDown(option('Dark'), { key: ' ' }))],
+  ['by its first letter, with the menu closed', () => (act(() => menu().focus()), fireEvent.keyDown(menu(), { key: 'd' }))],
+];
+for (const [how, choose] of ways)
+  test(`an option the person chose ${how} holds the reload back, as a plain select they changed does`, async () => {
+    await watched(async () => {
+      render(<Menu />);
+      choose();
+      // Asked at once, before any timer runs, and after.
+      expect(unsavedInput()).toBe(true);
+      await later();
+      expect(menu().textContent).toBe('Dark');
+      expect(unsavedInput()).toBe(true);
+      cleanup();
+      expect(unsavedInput()).toBe(false);
+    });
+  });
+
+test('a menu that takes several options holds the reload back once one is added, while still open', async () => {
+  await watched(async () => {
+    render(<Menu multiple />);
+    expect(unsavedInput()).toBe(false);
+    press(menu());
+    press(option('Dark'));
+    await later();
+    expect(unsavedInput()).toBe(true);
+  });
 });
 
 test('a pull to refresh looks for a newer build at once, without the minute between looks', async () => {
