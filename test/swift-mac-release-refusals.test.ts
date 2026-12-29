@@ -21,6 +21,7 @@ for (const [name, world, words, code] of [
   ['an app with another Sparkle', { sparkle: '2.9.0' }, 'Sparkle 2.9.0', 1],
   ['a version that is not one to three numbers', { info: { CFBundleShortVersionString: '1.0-beta' } }, 'CFBundleShortVersionString is 1.0-beta', 1],
   ['a version of four numbers', { info: { CFBundleShortVersionString: '1.0.0.7' } }, 'change it to three numbers', 1],
+  ['a sandboxed app, whose installed copies would never update again', { entitlement: ['com.apple.security.app-sandbox', true] }, 'turns the App Sandbox on', 1],
   ['a build that fails', { buildFails: true }, 'the build failed', 3],
   ['an app outside the checkout, which the release would delete', { app: '../installed/Example.app' }, 'inside the app\'s folder', 1],
   ['a checkout with uncommitted changes', { dirty: true }, 'uncommitted changes', 1],
@@ -34,5 +35,13 @@ for (const [name, world, words, code] of [
     expect(result.published).toEqual([]);
     expect(existsSync(join(result.folder, 'appcast.xml'))).toBe(false);
     expect(existsSync(join(result.checkout, 'build/Example.app'))).toBe(false);
+  });
+}
+
+for (const entitlement of [['com.apple.security.app-sandbox', false], ['com.apple.security.network.client', true]] as [string, boolean][]) {
+  test(`releases an app whose entitlements hold ${entitlement[0]} ${entitlement[1] ? 'on' : 'off'} and no sandbox`, async () => {
+    const result = await release(place.folder, { firstRelease: true, entitlement });
+    expect(result.failed).toEqual([]);
+    expect(result.code).toBe(0);
   });
 }

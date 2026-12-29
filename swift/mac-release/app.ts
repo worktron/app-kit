@@ -162,7 +162,8 @@ export async function embeddedSparkle(run: Run, app: string): Promise<string | n
 
 /** Whether an entitlements file turns the App Sandbox on, which a Sparkle app without its XPC services cannot update in. */
 export async function sandboxed(run: Run, entitlements: string): Promise<boolean> {
-  const read = await run(['plutil', '-extract', 'com.apple.security.app-sandbox', 'raw', '-o', '-', entitlements]);
+  // plutil takes a bare dot as a step into a nested dictionary, and this key's dots are its own.
+  const read = await run(['plutil', '-extract', 'com\\.apple\\.security\\.app-sandbox', 'raw', '-o', '-', entitlements]);
   return read.code === 0 && read.stdout.trim() === 'true';
 }
 

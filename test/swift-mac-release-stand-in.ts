@@ -32,6 +32,8 @@ export type World = {
   identities?: string;
   info?: Record<string, string>;
   sparkle?: string | null;
+  /** An entitlements file the settings name, holding this one entitlement, on or off. */
+  entitlement?: [name: string, on: boolean];
   /** The settings' app, from the checkout. */
   app?: string;
   /** Bytes the program holds, such as a path; `{checkout}` is the checkout's folder. */
@@ -52,8 +54,9 @@ export async function release(place: string, world: World = {}) {
   const seed = repository(join(place, 'seed'), {
     'package.json': JSON.stringify({
       name: 'example',
-      'app-kit': { 'swift-release': { build: 'make app', app: world.app ?? 'build/Example.app', identity: world.identity ?? IDENTITY, publish: world.publish ?? { folder: '../published' } } },
+      'app-kit': { 'swift-release': { build: 'make app', app: world.app ?? 'build/Example.app', identity: world.identity ?? IDENTITY, publish: world.publish ?? { folder: '../published' }, ...(world.entitlement && { entitlements: 'app.entitlements' }) } },
     }),
+    ...(world.entitlement && { 'app.entitlements': `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0">\n<dict>\n  <key>${world.entitlement[0]}</key><${world.entitlement[1]}/>\n</dict>\n</plist>\n` }),
     '.gitignore': 'build/\n',
   });
   const origin = join(place, 'origin.git');
