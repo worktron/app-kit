@@ -100,6 +100,20 @@ describe('invitedCheckByEmail', () => {
     expect(await check('user_ana')).toBe(false);
   });
 
+  test('when the query that reads the addresses fails, the line has the code and the query', async () => {
+    let clock = 0;
+    let answer: () => Promise<string[]> = async () => ['ana@example.com'];
+    const logged: string[] = [];
+    const check = invitedCheckByEmail(['ana@example.com'], () => answer(), { now: () => clock, log: (l) => logged.push(l) });
+    expect(await check('user_ana')).toBe(true);
+    const refusal = Object.assign(new Error('"dinner at seven"'), { severity: 'ERROR', code: '22P02' });
+    answer = async () => Promise.reject(Object.assign(new Error('Failed query: select $1::int\nparams: dinner at seven', { cause: refusal }), { query: 'select $1::int', params: ['dinner at seven'] }));
+    clock = 120_000;
+    expect(await check('user_ana')).toBe(true);
+    expect(logged[0]).toStartWith('[auth] could not read the addresses of user user_ana, so the ones read before are used for now: a database query failed (22P02)\nselect $1::int\n');
+    expect(logged[0]).not.toContain('dinner');
+  });
+
   test('a list that cannot be read refuses with its error', async () => {
     const check = invitedCheckByEmail(async () => Promise.reject(new Error('no list')), async () => ['ana@example.com']);
     await expect(check('user_ana')).rejects.toThrow('no list');

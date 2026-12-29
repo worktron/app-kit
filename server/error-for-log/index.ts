@@ -11,13 +11,20 @@
  * an error wrapped around the database's says is left out too, since such an error often quotes the one it wraps.
  */
 export function errorForLog(error: unknown): string {
-  if (!(error instanceof Error)) return String(error);
+  return failedQuery(error) ?? (error instanceof Error ? (error.stack ?? error.message) : String(error));
+}
+
+/**
+ * What errorForLog says of an error a database query caused, or undefined for any other, for a line that prints its
+ * other errors in a form of its own: `console.error('no ticket:', failedQuery(error) ?? error)`.
+ */
+export function failedQuery(error: unknown): string | undefined {
   const chain: Error[] = [];
   for (let each: unknown = error; each instanceof Error && chain.length < 10; each = each.cause) chain.push(each);
   // Both drivers' server errors say how severe they are, which nothing else here does.
   const refusals = chain.filter((each) => textIn(each, 'severity'));
   const queries = chain.filter((each) => textIn(each, 'query') !== undefined && ('params' in each || 'parameters' in each));
-  if (refusals.length === 0 && queries.length === 0) return error.stack ?? error.message;
+  if (refusals.length === 0 && queries.length === 0) return undefined;
 
   // The innermost code, so one an app put on its own error never hides the database's.
   const code = firstText([...chain].reverse(), 'code');
@@ -31,7 +38,7 @@ export function errorForLog(error: unknown): string {
     `a database query failed (${kind})`,
     ...(query === undefined ? [] : [withoutValues(query, pairsUp)]),
     // With no code, where the cause was thrown is all there is to say what went wrong.
-    ...(code === undefined ? chain.flatMap(framesOf) : framesOf(error)),
+    ...(code === undefined ? chain.flatMap(framesOf) : framesOf(chain[0]!)),
   ].join('\n');
 }
 

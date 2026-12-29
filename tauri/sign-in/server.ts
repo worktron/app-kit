@@ -1,4 +1,5 @@
 import { Hono, type Context, type Env } from 'hono';
+import { failedQuery } from '../../server/error-for-log';
 import { fingerprint, HEX_32, randomHex } from './fingerprint';
 import { LOG_PREFIX } from './names';
 
@@ -30,11 +31,7 @@ export interface DesktopSignInRoutesOptions<E extends Env> {
    * key on anything but GET.
    */
   userId(c: Context<E>): string | null;
-  /**
-   * A one-time ticket that signs this user in elsewhere, good for a minute: Clerk's sign-in token, or another provider's.
-   * What it throws is logged whole, so one that asks the app's database throws `errorForLog`'s words
-   * (`app-kit/server/error-for-log`) in place of the database's error.
-   */
+  /** A one-time ticket that signs this user in elsewhere, good for a minute: Clerk's sign-in token, or another provider's. */
   makeTicket(userId: string, c: Context<E>): Promise<string>;
   /** The clock, for tests. */
   now?: () => number;
@@ -159,7 +156,7 @@ export function desktopSignInRoutes<E extends Env = Env>({ userId, makeTicket, n
     try {
       ticket = await makeTicket(handed.userId, c);
     } catch (err) {
-      console.error(`${LOG_PREFIX} no ticket: the ticket maker failed`, err);
+      console.error(`${LOG_PREFIX} no ticket: the ticket maker failed`, failedQuery(err) ?? err);
       return c.json({ error: 'Could not sign in just now. Sign in again.' }, 502);
     }
     console.log(`${LOG_PREFIX} a code was turned into a ticket for the window that asked`);

@@ -160,9 +160,10 @@ test("the fingerprint is the secret's SHA-256 in hex, as the browser's own hashi
   expect(fingerprint('abc')).toBe('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
 });
 
-test('a ticket maker that fails, as the provider out of reach, answers 502 and says so in the log', async () => {
+/** Asks for a ticket from a maker that throws, which answers 502. */
+async function ticketRefused(error: Error) {
   const app = new Hono();
-  app.route(DESKTOP_SIGN_IN_ROUTES, desktopSignInRoutes({ userId: () => 'user_a', makeTicket: () => Promise.reject(new Error('unreachable')) }));
+  app.route(DESKTOP_SIGN_IN_ROUTES, desktopSignInRoutes({ userId: () => 'user_a', makeTicket: () => Promise.reject(error) }));
   const secret = randomHex();
   const asked = await app.request(`${DESKTOP_SIGN_IN_ROUTES}/code`, {
     method: 'POST',
@@ -172,7 +173,18 @@ test('a ticket maker that fails, as the provider out of reach, answers 502 and s
   const { code } = (await asked.json()) as { code: string };
   const res = await app.request(DESKTOP_SIGN_IN_OPEN_PATH, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code, secret }) });
   expect(res.status).toBe(502);
+}
+
+test('a ticket maker that fails, as the provider out of reach, answers 502 and says so in the log', async () => {
+  await ticketRefused(new Error('unreachable'));
   expect(lines).toContain('[desktop-sign-in] no ticket: the ticket maker failed Error: unreachable');
+});
+
+test('a ticket maker whose query fails is logged by the code and the query', async () => {
+  await ticketRefused(Object.assign(new Error('Failed query: select $1::int\nparams: dinner at seven', { cause: Object.assign(new Error('"dinner at seven"'), { severity: 'ERROR', code: '22P02' }) }), { query: 'select $1::int', params: ['dinner at seven'] }));
+  const line = lines.find((said) => said.includes('no ticket'));
+  expect(line).toStartWith('[desktop-sign-in] no ticket: the ticket maker failed a database query failed (22P02)\nselect $1::int\n');
+  expect(line).not.toContain('dinner');
 });
 
 test("the iPhone's page saying why it stopped for a tap is logged as one line, cut to what the log takes", async () => {

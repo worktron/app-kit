@@ -3487,7 +3487,7 @@ insert into "notes" ("body", "email") values ($1, $2)
     at queryWithCache (…/drizzle-orm/pg-core/session.js:41:19)
 ```
 
-The kit's own lines print errors this way: a failed request, a failed `onStop`, a failed run of `every`, and the clocks of undo and equal owners. Where the app prints an error it caught that a query can have caused, or has its own `onError`, it does the same:
+The kit's own lines print a failed query this way: a failed request, a failed `onStop`, a failed run of `every`, the clocks of undo and equal owners, and the lines that say the app's `makeTicket` or `verifiedEmailsOf` failed. Where the app prints an error it caught that a query can have caused, or has its own `onError`, it does the same:
 
 ```ts
 import { errorForLog } from 'app-kit/server/error-for-log';
@@ -3497,7 +3497,8 @@ await saveDigest(db).catch((error) => console.error(`[digest] not saved: ${error
 
 - **Never beside the error itself.** `console.error('not saved:', error)`, `error.message` and `error.stack` all print the values.
 - **An error made from another** keeps it as its cause, `new Error('could not save', { cause: error })`, and is then printed the same way. One that only copies its words is an ordinary error, words and all.
-- **A value in the query's own text**, as `sql.raw` puts it there, is printed as `…`, and so is every quoted text and number in the query.
+- **To keep an error's other fields**, such as a provider's reasons, print `failedQuery(error) ?? error`: `failedQuery` gives the same line for a query's error and undefined for any other.
+- **Quoted text and numbers in the query's own text** are printed as `…`, since `sql.raw` may have put a value there. A word there without quotes is printed: Postgres reads it as a name, never a value, so pass every value beside the query.
 - **Where** is mostly the request or the job the line names, since the stack of a query Drizzle ran holds Drizzle's files and rarely the app's.
 - **A query nobody waits for** (`void db.insert(…)`) that fails never reaches a line of the kit's: Bun prints it whole and ends the process. Await it, or catch it and print `errorForLog(error)`.
 - It knows Drizzle's errors, PGlite's and postgres.js's by their shape and imports nothing.

@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { sql } from 'drizzle-orm';
 import { join } from 'node:path';
 import postgres from 'postgres';
-import { errorForLog } from '../server/error-for-log';
+import { errorForLog, failedQuery } from '../server/error-for-log';
 import { openDb, type Db } from '../server/postgres';
 import { readyMadeEmptyDatabase } from '../server/postgres/ready-made';
 import * as schema from './fixtures/postgres/schema';
@@ -168,6 +168,13 @@ test('any other error is its stack, and what is thrown that is no error is itsel
   const coded = Object.assign(new Error('not found', { cause: error }), { code: 'ENOENT' });
   expect(errorForLog(coded)).toBe(coded.stack!);
   expect(errorForLog('no answer')).toBe('no answer');
+});
+
+test('failedQuery gives the same line for a query error and nothing for any other', () => {
+  const refused = unanswered('select $1', { severity: 'ERROR', code: '42703' });
+  expect(failedQuery(refused)).toBe(errorForLog(refused));
+  expect(failedQuery(new Error('the mail server refused'))).toBeUndefined();
+  expect(failedQuery('no answer')).toBeUndefined();
 });
 
 test('causes that go round in a circle end', () => {

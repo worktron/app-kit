@@ -1,4 +1,5 @@
 import type { Context, MiddlewareHandler } from 'hono';
+import { failedQuery } from '../../server/error-for-log';
 
 /** Whether a signed-in user is the one person the app serves, or one of the people it lets in. */
 export type OwnerCheck = (userId: string) => Promise<boolean>;
@@ -118,7 +119,7 @@ export function invitedCheckByEmail(
   const emailsOf = holdAnswers(verifiedEmailsOf, {
     holdMs: options.holdMs ?? INVITED_HOLD_MS,
     now: options.now,
-    onStale: (userId, error) => log(`[auth] could not read the addresses of user ${userId}, so the ones read before are used for now: ${String(error)}`),
+    onStale: (userId, error) => log(`[auth] could not read the addresses of user ${userId}, so the ones read before are used for now: ${failedQuery(error) ?? String(error)}`),
   });
   return async (userId) => {
     const [emails, entries] = await Promise.all([emailsOf(userId), read()]);
