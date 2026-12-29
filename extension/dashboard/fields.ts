@@ -4,7 +4,7 @@
 
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { DATA_USES, LISTING, linkIn, readListing, sectionText } from '../listing.ts'
+import { DATA_USES, LISTING, linkIn, readListing, sectionText, unreadDataUses } from '../listing.ts'
 
 /** The dashboard pages the fill types into, by the names its side menu gives them. */
 export type PageName = 'Store listing' | 'Privacy' | 'Distribution' | 'Test instructions'
@@ -98,8 +98,10 @@ export function dashboardFields(folder: string): Fields {
 
   // Leaving Data collected out would clear every box, so the file says none in words rather than by omission.
   const data = answer('Privacy practices', 'Data collected')
+  const unread = unreadDataUses(data)
   if (!data) problems.push('Privacy practices has no Data collected answer; name each data use under it, or write "Data collected: none"')
-  else if (!data.children.length && !/^none\b/i.test(data.value)) problems.push('Data collected names no data use and does not say none; write "Data collected: none" for an extension that collects none')
+  else if (!data.children.length && !unread.length && !/^none\b/i.test(data.value)) problems.push('Data collected names no data use and does not say none; write "Data collected: none" for an extension that collects none')
+  problems.push(...unread)
   const collected = (data?.children ?? []).map((each) => each.label)
   for (const named of collected) {
     if (!(DATA_USES as readonly string[]).includes(named)) problems.push(`Data collected names "${named}", which is not one of the dashboard's: ${DATA_USES.join(', ')}`)

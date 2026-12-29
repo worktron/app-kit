@@ -237,6 +237,17 @@ test('a data use the dashboard has no box for fails, naming the dashboard\'s nin
   expect(failures(folder)).toEqual([expect.stringMatching(/^Data collected names "Web browsing activity", which is not one of the dashboard's: Personally identifiable information, .*Web history, User activity, Website content$/)])
 })
 
+test('a data use written without its colon fails, naming the line, beside one that has it or alone', () => {
+  const named = expect.stringMatching(/^Data collected has "- Web history of the order pages", which .*"- Web history: /)
+  const beside = LISTING.replace("  - Website content: the order pages' content.", "  - Website content: the order pages' content.\n  - Web history of the order pages\n    it reads.")
+  expect(failures(extension({ listing: beside }))).toEqual([named])
+  expect(failures(extension({ listing: LISTING.replace("  - Website content: the order pages' content.", '  - Web history of the order pages') }))).toEqual([named])
+  const starred = LISTING.replace("  - Website content: the order pages' content.", "  - Website content: the order pages' content.\n  * Location: the store's city.")
+  expect(failures(extension({ listing: starred }))).toEqual([expect.stringContaining('Data collected has "* Location: the store\'s city.", which cannot be read')])
+  expect(failures(extension({ listing: LISTING.replace("\n  - Website content: the order pages' content.", ' none') }))).toEqual([])
+  expect(failures(extension({ listing: LISTING.replace("\n  - Website content: the order pages' content.", '') }))).toEqual([])
+})
+
 test("a section's plain text keeps its paragraphs and joins each paragraph's lines", () => {
   const text = `${LISTING}\n## Test instructions\n\nSign in with an invited account,\nthen open Settings.\n\nReply for an account.\n`
   expect(sectionText(text, 'Test instructions')).toBe('Sign in with an invited account, then open Settings.\n\nReply for an account.')

@@ -138,6 +138,12 @@ test('a listing must name its data uses or say none, so leaving the answer out n
   expect(none.fields.filter((field) => field.kind === 'checkbox' && (DATA_USES as readonly string[]).includes(field.label)).map((field) => field.value)).toEqual(Array(9).fill(false))
 })
 
+test('a data use written without its colon is a problem naming the line, which stops the fill, never a box silently cleared', () => {
+  const named = expect.stringMatching(/^Data collected has "- Web history", which .*"- Web history: /)
+  expect(dashboardFields(extension(LISTING.replace('  - Web history: which order pages it reads.', '  - Web history'))).problems).toEqual([named])
+  expect(dashboardFields(extension(LISTING.replace(/- Data collected:\n(  - .*\n)+/, '- Data collected:\n  - Web history\n'))).problems).toEqual([named])
+})
+
 test('an item never published goes out Unlisted only, and a published one is never held', () => {
   expect(firstVisibility('Unlisted', false)).toBeUndefined()
   expect(firstVisibility('Private', false)).toContain('says Private; make it "- Visibility: Unlisted, to invited testers."')

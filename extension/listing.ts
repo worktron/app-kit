@@ -32,9 +32,10 @@ type Manifest = {
 /**
  * A top-level bullet, `- Label: value`, with its value joined with the indented lines under it: a blank line between
  * them kept as a paragraph break (`\n\n`), and each indented list item on a line of its own. An indented item with a
- * label, `  - Label: value`, is also one of its children.
+ * label, `  - Label: value`, is also one of its children; one with no label, or marked with `*` or `+`, is kept as
+ * written in `unread`.
  */
-export type Bullet = { label: string; quoted: boolean; value: string; children: Bullet[] }
+export type Bullet = { label: string; quoted: boolean; value: string; children: Bullet[]; unread?: string[] }
 
 /** The bullet a `- Label: value` line starts, or null for any other line. */
 function bulletIn(line: string): Bullet | null {
@@ -69,10 +70,12 @@ export function readListing(text: string): Map<string, Bullet[]> {
       // A list in the answer: each item keeps its own line in the value, and one with a label is a child too.
       child = bulletIn(line.trim()) ?? undefined
       if (child) last.children.push(child)
+      else (last.unread ??= []).push(line.trim())
       last.value = last.value ? `${last.value}${blank ? '\n\n' : '\n'}${line.trim()}` : line.trim()
     } else if (last && /^\s+\S/.test(line)) {
       // A line after a blank one starts a paragraph; any other carries on the line above, and on its list item.
       if (blank) child = undefined
+      if (/^\s+[*+] /.test(line)) (last.unread ??= []).push(line.trim())
       if (child) child.value = `${child.value} ${line.trim()}`.trim()
       last.value = last.value ? `${last.value}${blank ? '\n\n' : ' '}${line.trim()}` : line.trim()
     } else if (/^\S/.test(line)) {
@@ -109,6 +112,11 @@ export const DATA_USES = [
   'User activity',
   'Website content',
 ] as const
+
+/** What is wrong with each line under Data collected that names no data use, which would otherwise leave its box unticked. */
+export function unreadDataUses(collected: Bullet | undefined): string[] {
+  return (collected?.unread ?? []).map((line) => `Data collected has "${line}", which cannot be read: write each data use as a dash, its name and a colon, such as "- Web history: which pages it reads"`)
+}
 
 /** The width and height a PNG's header gives, or null for a file that is not a PNG. The image itself is not decoded. */
 export function pngSize(file: string): { width: number; height: number } | null {
@@ -206,7 +214,9 @@ export function listingChecklist(folder = '.'): ListingItem[] {
     if (!asked.includes(named)) items.push(failed(`Privacy practices gives a reason for \`${named}\`, which the manifest does not ask for`))
   }
 
-  for (const named of bullet('Privacy practices', 'Data collected')?.children ?? []) {
+  const collected = bullet('Privacy practices', 'Data collected')
+  items.push(...unreadDataUses(collected).map(failed))
+  for (const named of collected?.children ?? []) {
     if (!(DATA_USES as readonly string[]).includes(named.label)) items.push(failed(`Data collected names "${named.label}", which is not one of the dashboard's: ${DATA_USES.join(', ')}`))
   }
 
