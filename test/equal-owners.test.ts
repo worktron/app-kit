@@ -271,6 +271,17 @@ describe('deleting', () => {
     expect(await shared.eraseEnded()).toBe(1);
     expect(await kept(bad)).toEqual([]);
   });
+
+  test('erasing whose query fails is written by the account, the code and the query', async () => {
+    const account = await start();
+    await put(account, 'ana', 'milk');
+    await remove(account, 'ana', 'milk');
+    await timePasses('ana');
+    const failing = ownersWith({ eraseItems: (tx) => tx.execute(sql`select ${'dinner at seven'}::int`) });
+    expect(await failing.eraseEnded()).toBe(0);
+    expect(lines.find((line) => line.includes('failed:'))).toStartWith(`equal owners: erasing deleted items of account ${account} failed: a database query failed (22P02)\nselect $1::int\n`);
+    expect(lines.join('\n')).not.toContain('dinner');
+  });
 });
 
 describe('closing', () => {

@@ -23,5 +23,11 @@ listen(app, {
   hostname: '127.0.0.1',
   websocket,
   graceMs: 200,
-  onStop: () => console.log('onStop ran'),
+  onStop: async () => {
+    // A stop that saves something last, and whose query the database refuses, as PGlite throws it.
+    if (process.env.STOP_WITH_FAILED_QUERY) {
+      throw Object.assign(new Error('invalid input syntax for type integer: "dinner at seven"'), { severity: 'ERROR', code: '22P02', query: 'select $1::int', params: ['dinner at seven'] });
+    }
+    console.log('onStop ran');
+  },
 });

@@ -30,7 +30,11 @@ export interface DesktopSignInRoutesOptions<E extends Env> {
    * key on anything but GET.
    */
   userId(c: Context<E>): string | null;
-  /** A one-time ticket that signs this user in elsewhere, good for a minute: Clerk's sign-in token, or another provider's. */
+  /**
+   * A one-time ticket that signs this user in elsewhere, good for a minute: Clerk's sign-in token, or another provider's.
+   * What it throws is logged whole, so one that asks the app's database throws `errorForLog`'s words
+   * (`app-kit/server/error-for-log`) in place of the database's error.
+   */
   makeTicket(userId: string, c: Context<E>): Promise<string>;
   /** The clock, for tests. */
   now?: () => number;

@@ -14,6 +14,7 @@
 import { and, eq, gt, inArray, isNotNull, isNull, lte, sql } from 'drizzle-orm';
 import type { PgDatabase, PgQueryResultHKT } from 'drizzle-orm/pg-core';
 import { Hono, type Context } from 'hono';
+import { errorForLog } from '../../server/error-for-log';
 import { every } from '../../server/every';
 import { UNDO_CLOCK_MS, UNDO_KEEP_MS, UNDO_WORDS, type UndoState } from './names';
 import { undoActs, type UndoAct } from './table';
@@ -212,7 +213,7 @@ export function undoable<TDb extends AnyDb>({ db, kinds, clockMs = UNDO_CLOCK_MS
         });
       } catch (error) {
         // Left in place, so the next run tries again; the others still finish.
-        print(`undo: finishing act ${id} failed: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`);
+        print(`undo: finishing act ${id} failed: ${errorForLog(error)}`);
       }
     }
     await db.delete(undoActs).where(and(lte(undoActs.endsAt, sql`now()`), isNotNull(undoActs.undoneAt)));

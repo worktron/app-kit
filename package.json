@@ -64,6 +64,7 @@
     "./server/equal-owners/table": "./server/equal-owners/table.ts",
     "./server/start": "./server/start/index.ts",
     "./server/every": "./server/every/index.ts",
+    "./server/error-for-log": "./server/error-for-log/index.ts",
     "./server/process-usage": "./server/process-usage/index.ts",
     "./server/ask-model": "./server/ask-model/index.ts",
     "./amazon-orders": "./server/amazon-orders/index.ts",

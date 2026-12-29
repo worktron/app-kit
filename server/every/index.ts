@@ -2,8 +2,10 @@
  * A job on a clock for a server (app-kit/server/every). setInterval starts a run while the last one goes on, so a job
  * slower than its interval sends alarms twice or changes the same mailbox twice; Bun.cron never stacks runs, but a
  * throw in it ends the process unless the app listens for unhandled rejections, its stop() does not wait for a run in
- * progress, and it keeps to the wall clock in whole minutes. No imports, so a worker with no web server takes it too.
+ * progress, and it keeps to the wall clock in whole minutes. It imports only the log line of an error, which
+ * imports nothing, so a worker with no web server takes it too.
  */
+import { errorForLog } from '../error-for-log';
 
 /** The longest delay a timer holds, a signed 32-bit number of milliseconds: about 24.8 days. */
 export const LONGEST_DELAY_MS = 2_147_483_647;
@@ -43,7 +45,7 @@ export function every(
     try {
       await job();
     } catch (error) {
-      print(`${name} failed: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`);
+      print(`${name} failed: ${errorForLog(error)}`);
     }
     running = undefined;
     if (!stopped) schedule(started + intervalMs);

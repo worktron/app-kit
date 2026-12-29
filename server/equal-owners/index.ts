@@ -11,6 +11,7 @@
  */
 import { and, eq, gt, inArray, lte, sql } from 'drizzle-orm';
 import type { PgDatabase, PgQueryResultHKT } from 'drizzle-orm/pg-core';
+import { errorForLog } from '../error-for-log';
 import { every } from '../every';
 import { sharedAccounts, sharedDeletions, sharedInvitations, sharedOwners, type Deleting } from './table';
 
@@ -467,7 +468,7 @@ export function equalOwners<TDb extends AnyDb>({
         }
       } catch (error) {
         // Left in place, so the next run tries again; the other accounts still have theirs erased.
-        print(`equal owners: erasing deleted items of account ${accountId} failed: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`);
+        print(`equal owners: erasing deleted items of account ${accountId} failed: ${errorForLog(error)}`);
       }
     }
     if (erased > 0) print(`equal owners: erased ${erased} deleted item${erased === 1 ? '' : 's'} whose time was up`);

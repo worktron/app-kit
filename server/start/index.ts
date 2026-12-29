@@ -1,6 +1,7 @@
 import { Hono, type MiddlewareHandler } from 'hono';
 import { cors } from 'hono/cors';
 import { HTTPException } from 'hono/http-exception';
+import { errorForLog } from '../error-for-log';
 import { signInRecordRoute } from './sign-in-record';
 import { SIGN_IN_RECORD_PATH } from '../../web/sign-in/record-names';
 
@@ -105,7 +106,7 @@ export function appServer({ service, print = console.log, otherSites = [], signI
   app.onError((error, c) => {
     // An answer a route chose to throw, such as the agent keys' 401 with its own body, goes out as it was made.
     if (error instanceof HTTPException) return error.getResponse();
-    print(`${c.req.method} ${loggedPath(c.req.url)} failed: ${error.stack ?? error.message}`);
+    print(`${c.req.method} ${loggedPath(c.req.url)} failed: ${errorForLog(error)}`);
     return c.json({ error: 'Something went wrong on the server.' }, 500);
   });
   app.notFound((c) => (c.req.path.startsWith('/api/') ? c.json({ error: 'Not found' }, 404) : c.text('Not found', 404)));
@@ -154,7 +155,7 @@ export function listen<WebSocketData = undefined>(
     try {
       await onStop?.();
     } catch (error) {
-      print(`stopping failed: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`);
+      print(`stopping failed: ${errorForLog(error)}`);
       process.exit(1);
     }
     process.exit(0);

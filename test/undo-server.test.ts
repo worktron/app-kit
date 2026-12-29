@@ -260,6 +260,23 @@ test('the clock finishes only acts whose time is up, and a finish that fails lea
   }
 });
 
+test('a finish whose query fails is written by the act, the code and the query', async () => {
+  await remove('task-1', 'act-1');
+  const failing = undoable({
+    db,
+    print: (line) => lines.push(line),
+    kinds: { 'remove-task': { undo: async () => 'undone', finish: (tx) => tx.execute(sql`select ${'dinner at seven'}::int`) } },
+  });
+  try {
+    await timePasses();
+    expect(await failing.finishEnded()).toBe(0);
+    expect(lines.find((line) => line.includes('failed:'))).toStartWith('undo: finishing act act-1 failed: a database query failed (22P02)\nselect $1::int\n');
+    expect(lines.join('\n')).not.toContain('dinner');
+  } finally {
+    await failing.stop();
+  }
+});
+
 test('an undo and the clock on one act: whichever claims it first wins, and the other does nothing', async () => {
   // The clock first: the undo that follows finds the act gone, and the item stays deleted, never half put back.
   await remove('task-1', 'act-1');

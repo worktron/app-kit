@@ -4,10 +4,15 @@ import { join } from 'node:path';
 import { callerOf, requireCaller, type Caller } from '../authentication/agent-keys';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { PGlite } from '@electric-sql/pglite';
+import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
 import { cors } from 'hono/cors';
+import { openDb, type Db } from '../server/postgres';
+import { readyMadeEmptyDatabase } from '../server/postgres/ready-made';
 import { appServer, listen } from '../server/start';
 import { serveBuiltPage } from '../web/server';
 import { ServerRequest } from './dom';
+import * as schema from './fixtures/postgres/schema';
 
 const anasKey: Caller = { kind: 'key', personId: 'person-ana', keyId: 'key-1', keyName: 'Reading agent' };
 
@@ -104,6 +109,59 @@ test('an ordinary error is logged with its stack and answered as JSON with a 500
   expect(printed).toContainEqual(expect.stringMatching(/^GET \/api\/items\?\[redacted\] 500 \d+ms$/));
 });
 
+/** A request whose insert the database refuses, and the line the server printed for it. */
+async function failedInsert(db: Db<typeof schema>) {
+  const app = server();
+  app.post('/api/notes', async (c) => {
+    const { body } = (await c.req.json()) as { body: string };
+    await db.insert(schema.notes).values({ body, length: body as unknown as number });
+    return c.json({ saved: true });
+  });
+  const answer = await app.fetch(new ServerRequest('http://localhost:3000/api/notes', { method: 'POST', body: JSON.stringify({ body: 'dinner at seven' }) }));
+  expect(answer.status).toBe(500);
+  expect(await answer.json()).toEqual({ error: 'Something went wrong on the server.' });
+  return printed.find((line) => line.includes('failed:'));
+}
+
+const FAILED_INSERT = [
+  'POST /api/notes failed: a database query failed (22P02)',
+  'insert into "notes" ("id", "body", "length", "created_at") values (default, $1, $2, default)',
+];
+
+test('a query PGlite refuses is logged by the request, the code, the query and where', async () => {
+  const db = await openDb(':memory:', { schema, migrationsFolder: join(import.meta.dir, 'fixtures/postgres/drizzle') });
+  try {
+    const line = await failedInsert(db);
+    expect(line?.split('\n').slice(0, 2)).toEqual(FAILED_INSERT);
+    expect(line).toMatch(/\n +at /);
+    expect(printed.join('\n')).not.toContain('dinner');
+  } finally {
+    await db.close();
+  }
+}, 15_000);
+
+test('a query a Postgres server refuses is logged by the request, the code, the query and where', async () => {
+  const empty = await readyMadeEmptyDatabase();
+  if (!('files' in empty)) throw new Error(empty.reason);
+  const served = new PGlite({ loadDataDir: empty.files });
+  const socket = new PGLiteSocketServer({ db: served, port: 0, maxConnections: 10 });
+  await socket.start();
+  try {
+    const db = await openDb(`postgres://postgres@${socket.getServerConn()}/postgres`, { schema, migrationsFolder: join(import.meta.dir, 'fixtures/postgres/drizzle') });
+    try {
+      const line = await failedInsert(db);
+      expect(line?.split('\n').slice(0, 2)).toEqual(FAILED_INSERT);
+      expect(line).toMatch(/\n +at /);
+      expect(printed.join('\n')).not.toContain('dinner');
+    } finally {
+      await db.close();
+    }
+  } finally {
+    await socket.stop();
+    await served.close();
+  }
+}, 15_000);
+
 test('an address under /api/ that no route takes is a JSON 404', async () => {
   const answer = await server().request('/api/nothing');
   expect(answer.status).toBe(404);
@@ -161,6 +219,23 @@ test('on SIGTERM the server closes a websocket and a stream that never ends, run
     expect(await streamEnded).toBe('ended');
     // 1001 is going away, as the forced close sends it; a process that only exited leaves 1006.
     expect(await socketClosed).toBe(1001);
+  } finally {
+    child.kill('SIGKILL');
+  }
+});
+
+test('an onStop whose query fails is logged by the code and the query, and the server exits with 1', async () => {
+  const child = Bun.spawn(['bun', join(import.meta.dir, 'server-start-child.ts')], { env: { ...process.env, STOP_WITH_FAILED_QUERY: '1' }, stdout: 'pipe', stderr: 'inherit' });
+  const lines = linesOf(child.stdout);
+  try {
+    await lineMatching(lines, /^listening on /);
+    child.kill('SIGTERM');
+    const said: string[] = [];
+    for await (const line of lines) said.push(line);
+    expect(await child.exited).toBe(1);
+    expect(said).toContain('stopping failed: a database query failed (22P02)');
+    expect(said).toContain('select $1::int');
+    expect(said.join('\n')).not.toContain('dinner');
   } finally {
     child.kill('SIGKILL');
   }

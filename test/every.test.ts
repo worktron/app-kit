@@ -88,6 +88,21 @@ test('a run that throws, at once or later, is written with the job name and the 
   await stop();
 });
 
+/** A refused query as Drizzle throws it, with the driver's own error as its cause. */
+function refusedQuery() {
+  const refusal = Object.assign(new Error('invalid input syntax for type integer: "dinner at seven"'), { severity: 'ERROR', code: '22P02' });
+  return Object.assign(new Error('Failed query: select $1::int\nparams: dinner at seven', { cause: refusal }), { query: 'select $1::int', params: ['dinner at seven'] });
+}
+
+test('a run whose query fails is written with the job name, the code and the query', async () => {
+  const stop = every('mailbox triage', INTERVAL, () => { throw refusedQuery(); }, { print: (line) => printed.push(line) });
+  await advance(INTERVAL);
+  expect(printed).toHaveLength(1);
+  expect(printed[0]).toStartWith('mailbox triage failed: a database query failed (22P02)\nselect $1::int\n');
+  expect(printed[0]).not.toContain('dinner');
+  await stop();
+});
+
 test('runAtStart runs it at once, then once an interval', async () => {
   let runs = 0;
   const stop = every('refresh', INTERVAL, () => void (runs += 1), { runAtStart: true });
@@ -132,9 +147,10 @@ test('an interval of 0, below it, past the longest delay a timer holds or no num
   }
 });
 
-test('a worker with no web server imports it by app-kit/server/every with nothing else coming with it', async () => {
-  const source = await Bun.file(new URL('../server/every/index.ts', import.meta.url)).text();
-  expect(source).not.toMatch(/^\s*import\s/m);
+test('a worker with no web server imports it by app-kit/server/every with only the log line of an error coming with it', async () => {
+  const importsOf = async (path: string) => (await Bun.file(new URL(path, import.meta.url)).text()).match(/^\s*import\s.*|\bfrom\s+['"].*|\bimport\(.*/gm) ?? [];
+  expect(await importsOf('../server/every/index.ts')).toEqual(["import { errorForLog } from '../error-for-log';"]);
+  expect(await importsOf('../server/error-for-log/index.ts')).toEqual([]);
   const { exports } = (await import('../package.json')).default as { exports: Record<string, string> };
   expect(exports['./server/every']).toBe('./server/every/index.ts');
 });
