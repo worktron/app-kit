@@ -1828,3 +1828,20 @@ Ruled out: the web page, the status bar being shown, the launch storyboard, the 
 Not checked: any other app. On 2026-12-29 no Info.ios.plist in ~/Workspace had the declaration, among them metamax, getter, icarus, yuzu, caticorn and checkpoint; which of them allow landscape was not looked at one by one.
 
 To reproduce: an XCUITest that sets `XCUIDevice.shared.orientation = .landscapeLeft` turns a windowless Simulator, which `simctl` cannot; read a web element's frame, or a page that prints its safe-area insets.
+
+## swift-mac-key-second-key · Fault: `app-kit mac key` makes a second update key for a Swift app that already has one
+Written by: app-kit/mac-releases-stay-safe
+
+What fails: a released Swift app whose built `.app` was renamed gets a new update key from `app-kit mac key`, with the lines to paste into its Info.plist. The release's own check then passes, since the Info.plist and 1Password agree on the new key, and every installed copy refuses all later updates, for good.
+
+Cause, read in the code on 2026-12-29 and not run: `makeSwiftKey` (`swift/mac-release/key.ts`) looks only for a 1Password item named after the built app's current file name (`appName(settings.app)`), then makes a key. It never asks whether the app already names one as `SUPublicEDKey`. The Tauri command had the same gap; its fix reads `plugins.updater.pubkey` from the config (`tauri/mac-release/key.ts`), and `tauri/updates-set-up/index.ts` refuses the same case.
+
+How often: rare. It takes a released Swift app that was renamed, then the key command run by hand. No failure has been reported; a review of the Tauri fix found it.
+
+Why it is not the same small fix: package.json's `swift-release` settings do not say where the source Info.plist is, so the command has no file to read the existing key from. The choices are a built app at the settings' `app` path when one is there, the feed or the latest release its settings name (a published release means a key exists), or a new setting naming the Info.plist.
+
+To reproduce, with stand-ins and never a real key: a folder whose package.json has `swift-release` settings, an Info.plist with an `SUPublicEDKey`, and an `op` that answers "isn't an item"; `makeSwiftKey` goes on to `op item create`.
+
+Done when: the command makes nothing for a Swift app that already has an update key and says to find the key that matches it, held by a test that fails today.
+
+Touches: swift/mac-release/key.ts and its test, README "Updates for a Swift app".
