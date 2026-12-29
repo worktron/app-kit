@@ -16,6 +16,7 @@ public final class HiddenDisplay {
     public private(set) var bounds: CGRect
 
     public init(window: CGSize, scale: Int) throws {
+        if let why = whyNoDisplay(locked: Self.locked(), displays: Self.listedDisplays()) { throw DisplayError(description: why) }
         let size = displaySize(window: window)
         let others = Self.activeDisplays().map(CGDisplayBounds)
         let descriptor = CGVirtualDisplayDescriptor()
@@ -25,11 +26,11 @@ public final class HiddenDisplay {
         descriptor.maxPixelsHigh = UInt32(size.height) * UInt32(scale)
         // 110 points to the inch, a laptop's density, so the display reads as an ordinary one.
         descriptor.sizeInMillimeters = CGSize(width: 25.4 * size.width / 110, height: 25.4 * size.height / 110)
-        // A serial of its own for each run, so two runs at once make two displays, and a nonzero vendor (macOS 14).
+        // A serial of its own for each run, so two runs at once make two displays.
         let serial = UInt32(truncatingIfNeeded: getpid())
         descriptor.serialNum = serial
         descriptor.serialNumber = serial
-        descriptor.vendorID = 0xA11C
+        descriptor.vendorID = hiddenDisplayVendor
         descriptor.productID = 1
         // sRGB's primaries.
         descriptor.redPrimary = CGPoint(x: 0.64, y: 0.33)
@@ -75,6 +76,20 @@ public final class HiddenDisplay {
         for _ in 0..<100 where Self.activeDisplays().contains(id) {
             Thread.sleep(forTimeInterval: 0.02)
         }
+    }
+
+    /** Whether the owner's screen is locked, from the window server's record of this session. */
+    static func locked() -> Bool {
+        let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+        return session?["CGSSessionScreenIsLocked"] as? Bool ?? false
+    }
+
+    /** Every display macOS lists, the sleeping ones included, which the active list leaves out. */
+    static func listedDisplays() -> [ListedDisplay] {
+        var ids = [CGDirectDisplayID](repeating: 0, count: 32)
+        var count: UInt32 = 0
+        CGGetOnlineDisplayList(32, &ids, &count)
+        return ids.prefix(Int(count)).map { ListedDisplay(vendor: CGDisplayVendorNumber($0), asleep: CGDisplayIsAsleep($0) != 0) }
     }
 
     static func activeDisplays() -> [CGDirectDisplayID] {

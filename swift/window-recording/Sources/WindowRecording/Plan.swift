@@ -79,6 +79,33 @@ public func displayOrigin(beside displays: [CGRect]) -> CGPoint {
     return CGPoint(x: all.maxX, y: all.maxY)
 }
 
+/** The vendor number every hidden display is made with (nonzero, as macOS 14 asks), which tells one from a real display. */
+public let hiddenDisplayVendor: UInt32 = 0xA11C
+
+/** A display macOS lists, and whether it sleeps. */
+public struct ListedDisplay: Equatable {
+    public var vendor: UInt32
+    public var asleep: Bool
+
+    public init(vendor: UInt32, asleep: Bool) {
+        self.vendor = vendor
+        self.asleep = asleep
+    }
+}
+
+/**
+ * Why no hidden display can be made now, or nil when one can. With the Mac locked and its screens asleep, macOS makes
+ * the display but does not place it: it gives up after 10 seconds and goes on listing the display after the program has
+ * ended. So this is asked before one is made. A hidden display left that way stays awake, so only real ones count.
+ */
+public func whyNoDisplay(locked: Bool, displays: [ListedDisplay]) -> String? {
+    let screens = displays.filter { $0.vendor != hiddenDisplayVendor }
+    let asleep = !screens.isEmpty && screens.allSatisfy(\.asleep)
+    guard locked || asleep else { return nil }
+    let state = locked && asleep ? "the Mac is locked and its screens are asleep" : locked ? "the Mac is locked" : "the Mac's screens are asleep"
+    return "\(state), and macOS places no hidden display then. Unlock the Mac, keep its screens on and start again"
+}
+
 /** A window as the screen's list of windows gives it. */
 public struct Candidate: Equatable {
     public var id: UInt32

@@ -35,6 +35,19 @@ import Testing
     #expect(displayOrigin(beside: [main, above]) == CGPoint(x: 2560, y: 1440))
 }
 
+@Test func noDisplayIsMadeWhileTheMacIsLockedOrEveryScreenSleeps() throws {
+    let awake = ListedDisplay(vendor: 0x610, asleep: false)
+    let asleep = ListedDisplay(vendor: 0x610, asleep: true)
+    let leftover = ListedDisplay(vendor: hiddenDisplayVendor, asleep: false)
+    #expect(whyNoDisplay(locked: false, displays: [awake, asleep]) == nil)
+    #expect(whyNoDisplay(locked: false, displays: []) == nil)
+    let both = try #require(whyNoDisplay(locked: true, displays: [asleep, asleep, leftover]))
+    #expect(both.hasPrefix("the Mac is locked and its screens are asleep"))
+    #expect(try #require(whyNoDisplay(locked: true, displays: [awake])).hasPrefix("the Mac is locked,"))
+    // A hidden display macOS still lists after its program ended is awake, and is no screen of the owner's.
+    #expect(try #require(whyNoDisplay(locked: false, displays: [asleep, leftover])).hasPrefix("the Mac's screens are asleep"))
+}
+
 @Test func theWindowSitsInsideTheDisplayWithRoomForItsMenuBar() {
     let size = displaySize(window: CGSize(width: 1280, height: 800))
     let display = CGRect(origin: CGPoint(x: 2560, y: 1440), size: size)
