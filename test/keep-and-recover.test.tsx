@@ -12,6 +12,7 @@ import { forgetReload } from '../web/crash-reload';
 import { forgetNewBuild } from '../web/new-build';
 import { NoConnectionError } from '../web/sign-in/provider';
 import { setCurrentSession } from '../web/sign-in/current';
+import { resetTextSize } from '../web/text-size';
 import { mayRestart } from '../tauri/window';
 import { pageRuns } from './dom';
 
@@ -35,6 +36,8 @@ afterEach(() => {
   forgetReload();
   forgetNewBuild();
   resetConnection();
+  // The Text size row starts the page following the phone's, which every test file shares.
+  resetTextSize();
   setCurrentSession(null);
   sessionStorage.clear();
   globalThis.fetch = realFetch;
