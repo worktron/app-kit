@@ -2,7 +2,7 @@
 // copy of the app, which leftover copies it ends, and what it prints of a stuck app's main thread. The lines are the
 // shape the app's log printed on a worker Mac (2026-11-21), and the sample report's is `sample`'s on macOS 27.
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   appNumbers,
@@ -16,6 +16,8 @@ import {
   kitLines,
   leftCopies,
   type Listed,
+  type Mac,
+  main,
   newestChange,
   otherCopies,
   otherCopiesOnceEnded,
@@ -26,6 +28,7 @@ import {
   LATE_MS,
   recordFolders,
   SET_ASIDE_DAYS,
+  START_MS,
   setAsideFolder,
   setAsideRecorded,
   stuckFrames,
@@ -366,3 +369,87 @@ test("the check asks for its own copy's number once its check has started, and a
   for (let round = 0; round < 4; round++) noted = ownNoted(noted, started, noteOwn);
   expect([noted, asked]).toEqual([true, 3]);
 });
+
+/**
+ * A worker that starts the app only once `late` says so, given the clock and the app's path: it then runs from the
+ * check's own folder and writes its cookies, and macOS lists it until it is killed. `real` is another copy macOS lists
+ * from the same moment. What macOS answers in each case is made up, in the shapes recorded above; tar is the real one.
+ */
+function lateWorker(home: string, identifier: string, late: (clock: number, app: string) => boolean, real?: { pid: number; program: string }) {
+  let clock = 0;
+  let app = '';
+  let running = false;
+  let ended = false;
+  const killed: number[] = [];
+  const look = () => {
+    if (!app || running || ended || !late(clock, app)) return;
+    running = true;
+    const webkit = dataFolders(home, identifier)[1]!;
+    mkdirSync(webkit, { recursive: true });
+    writeFileSync(join(webkit, 'cookies'), 'the check');
+  };
+  const answer = (program: string, args: string[]): string => {
+    look();
+    const others = real && (running || ended) ? [real] : [];
+    if (program === '/usr/bin/open') app = args.at(-1)!;
+    if (program === '/usr/bin/plutil') return args[1] === 'CFBundleIdentifier' ? identifier : 'example';
+    if (program === '/bin/ps') return [...(running ? [{ pid: 501, program: `${app}/Contents/MacOS/example` }] : []), ...others].map((each) => `  ${each.pid} ${each.program}`).join('\n');
+    if (program === '/usr/bin/lsappinfo' && args[0] === 'find') return [...(running ? ['ASN:0x0-0x501-"Example":'] : []), ...others.map((each) => `ASN:0x0-0x${each.pid}-"Example":`)].join(' ');
+    if (program === '/usr/bin/lsappinfo') return `pid = ${args.at(-1)!.includes('0x501') ? 501 : real?.pid}`;
+    return '';
+  };
+  const mac: Mac = {
+    command: (program, args) => (program === '/usr/bin/tar' ? { code: Bun.spawnSync([program, ...args]).exitCode, out: '' } : { code: 0, out: answer(program, args) }),
+    kill: (pid) => {
+      killed.push(pid);
+      if (pid === 501) [running, ended] = [false, true];
+    },
+    now: () => clock,
+    sleep: async (ms) => void (clock += ms),
+  };
+  return { mac, killed };
+}
+
+/** The check's exit code and lines, run in this process with `home` as its home folder. */
+async function check(home: string, identifier: string, mac: Mac) {
+  const before = process.env.HOME;
+  process.env.HOME = home;
+  const printed: string[] = [];
+  try {
+    return { code: await main(job(identifier), (each) => printed.push(each), mac), printed };
+  } finally {
+    process.env.HOME = before;
+  }
+}
+
+for (const [when, late] of [
+  ['between the wait and the cleanup', (clock: number) => clock >= START_MS],
+  ['once the cleanup has deleted its folder', (clock: number, app: string) => clock >= START_MS && !existsSync(app)],
+] as const) {
+  test(`the check's own copy that appears only ${when} is ended and its folders cleared, so the next check runs`, async () => {
+    const home = join(place.folder, 'home');
+    const id = 'com.example.late';
+    const worker = lateWorker(home, id, late);
+    const ran = await check(home, id, worker.mac);
+    expect(ran.code).toBe(1);
+    expect(ran.printed.at(-1)).toStartWith('menu check: Example.app did not start within 30 s');
+    expect(worker.killed).toEqual([501]);
+    expect(ran.printed.join('\n')).not.toContain('was opened on');
+    expect(dataFolders(home, id).filter((folder) => existsSync(folder))).toEqual([]);
+    // Set aside, as after any run, and the next check is not refused.
+    expect(readdirSync(setAsideFolder(home))).toHaveLength(1);
+    expect(unrecordedFolders(home, id)).toEqual([]);
+  });
+
+  test(`a real copy opened beside the check's own that appears only ${when} keeps its folders and runs on`, async () => {
+    const home = join(place.folder, 'home');
+    const id = 'com.example.late';
+    const worker = lateWorker(home, id, late, { pid: 777, program: '/Applications/Example.app/Contents/MacOS/example' });
+    const ran = await check(home, id, worker.mac);
+    expect(worker.killed).toEqual([501]);
+    expect(ran.printed.join('\n')).toContain('with process 777');
+    expect(readFileSync(join(dataFolders(home, id)[1]!, 'cookies'), 'utf8')).toBe('the check');
+    expect(existsSync(setAsideFolder(home))).toBe(false);
+    expect(existsSync(recordFile(home, id))).toBe(false);
+  });
+}

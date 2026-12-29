@@ -20,7 +20,8 @@
  * - A copy an earlier check left running, stopped with the job (a lost connection, the release's own limit), is ended
  *   first, found by its program's path under this check's own temporary folders. macOS starts the app through
  *   LaunchServices (`open`), since a program started directly from the door's session cannot reach the desktop (a
- *   worker Mac, 2026-11-21), so it is not in the job's process group, and the door's stop never reaches it.
+ *   worker Mac, 2026-11-21), so it is not in the job's process group, and the door's stop never reaches it. The check's
+ *   own copy that appears only after START_MS, on a busy worker, is found the same way as the check ends, and ended too.
  * - A freeze is judged from the app's own lines, never from time alone: an item that does not answer within the app's
  *   own limit logs that it stopped answering, and a log that stops moving for STILL_MS, or a run past RUN_MS, is the
  *   same verdict. The stuck app is sampled first, and its main thread's frames from the app, Tauri and the kit printed,
@@ -303,10 +304,23 @@ export function stuckFrames(report: string): string[] {
   return frames.slice(-12);
 }
 
-function command(program: string, args: string[]): { code: number; out: string } {
-  const done = spawnSync(program, args, { encoding: 'utf8' });
-  return { code: done.status ?? -1, out: `${done.stdout ?? ''}${done.stderr ?? ''}` };
-}
+/** The Mac the check runs on: its programs, a process ended, and the clock its wait for the app goes by. Tests pass a stand-in. */
+export type Mac = {
+  command: (program: string, args: string[]) => { code: number; out: string };
+  kill: (pid: number) => void;
+  now: () => number;
+  sleep: (ms: number) => Promise<void>;
+};
+
+const THIS_MAC: Mac = {
+  command: (program, args) => {
+    const done = spawnSync(program, args, { encoding: 'utf8' });
+    return { code: done.status ?? -1, out: `${done.stdout ?? ''}${done.stderr ?? ''}` };
+  },
+  kill: (pid) => void process.kill(pid, 'SIGKILL'),
+  now: Date.now,
+  sleep: Bun.sleep,
+};
 
 const LSREGISTER = '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister';
 
@@ -318,7 +332,8 @@ function checkFolderStarts(): string[] {
 }
 
 /** Runs the check on this worker, from the job's folder holding the archive, and returns its exit code. */
-export async function main(jobFolder: string, print: (line: string) => void): Promise<number> {
+export async function main(jobFolder: string, print: (line: string) => void, mac: Mac = THIS_MAC): Promise<number> {
+  const { command } = mac;
   const home = process.env.HOME || homedir();
   const worker = process.env.FLEET_WORKER_NAME || 'this worker';
   const archive = readdirSync(jobFolder).find((name) => name.endsWith('.app.tar.gz'));
@@ -330,7 +345,7 @@ export async function main(jobFolder: string, print: (line: string) => void): Pr
   for (const pid of leftCopies(command('/bin/ps', ['-axo', 'pid=,command=']).out, checkFolderStarts())) {
     print(`${NOTE}ending process ${pid}, a copy an earlier check left running`);
     try {
-      process.kill(pid, 'SIGKILL');
+      mac.kill(pid);
     } catch {
       // already gone
     }
@@ -342,12 +357,25 @@ export async function main(jobFolder: string, print: (line: string) => void): Pr
   // Whether this run has recorded the app's folders as its own: until then the cleanup touches none of them, nor an
   // earlier check's record, which nothing has judged.
   let recorded = false;
-  let pid = 0;
-  // The numbers LaunchServices lists the check's own copy under, read while it runs, since one that quit is gone.
-  const numbers = new Set<string>();
+  // The app's program as ps may write its path, in the check's own folder: what tells the check's own copy from a real one.
+  let programs: string[] = [];
+  const ownPid = (): number => leftCopies(command('/bin/ps', ['-axo', 'pid=,command=']).out, programs)[0] ?? 0;
+  // The numbers LaunchServices lists the check's own copy under are read while it runs, since one that quit is gone.
+  const own: Own = { pid: 0, numbers: [] };
   const noteOwn = (): boolean => {
-    if (pid && identifier) for (const copy of listed(identifier)) if (copy.pid === pid) numbers.add(copy.number);
-    return numbers.size > 0;
+    if (own.pid) for (const copy of listed(command, identifier)) if (copy.pid === own.pid && !own.numbers.includes(copy.number)) own.numbers.push(copy.number);
+    return own.numbers.length > 0;
+  };
+  // Ends the check's own copy, one that appeared only after the wait for it gave up included.
+  const endOwn = (): void => {
+    own.pid ||= ownPid();
+    if (!own.pid) return;
+    noteOwn();
+    try {
+      mac.kill(own.pid);
+    } catch {
+      // it ended
+    }
   };
   // The verdict is printed last, after every line the cleanup prints, since the release takes the last line as it.
   let verdict = '';
@@ -368,7 +396,7 @@ export async function main(jobFolder: string, print: (line: string) => void): Pr
       say(`menu check: refused: ${bundle} names no identifier or program in its Info.plist`);
       return REFUSED;
     }
-    if (listed(identifier).length > 0) {
+    if (listed(command, identifier).length > 0) {
       say(`menu check: refused: ${identifier} is running on ${worker}; the check never runs beside a real copy`);
       return REFUSED;
     }
@@ -383,6 +411,7 @@ export async function main(jobFolder: string, print: (line: string) => void): Pr
       say(`menu check: refused: ${worker} holds ${identifier}'s own data (${real.join(', ')}); the check never touches a real copy's`);
       return REFUSED;
     }
+    programs = [program, realpathSync(program)];
     recordFolders(home, identifier);
     recorded = true;
     print(`menu check: starting ${bundle} on ${worker}`);
@@ -391,24 +420,24 @@ export async function main(jobFolder: string, print: (line: string) => void): Pr
       say(`menu check: macOS could not start ${bundle}: ${opened.out.trim()}`);
       return 1;
     }
-    const started = Date.now();
-    while (!pid && Date.now() - started < START_MS) {
-      pid = leftCopies(command('/bin/ps', ['-axo', 'pid=,command=']).out, [program, realpathSync(program)])[0] ?? 0;
-      if (!pid) await Bun.sleep(250);
+    const started = mac.now();
+    while (!own.pid && mac.now() - started < START_MS) {
+      own.pid = ownPid();
+      if (!own.pid) await mac.sleep(250);
     }
-    if (!pid) {
+    if (!own.pid) {
       // No process is a fact about the worker as much as the build (LaunchServices slow, a desktop that starts
       // nothing), so it is tried again, not held: an app that dies at launch fails each hourly try and says so.
       say(`menu check: ${bundle} did not start within ${START_MS / 1000} s on ${worker}`);
       return 1;
     }
-    const ending = await follow(out, pid, noteOwn);
+    const ending = await follow(out, own.pid, noteOwn);
     const lines = existsSync(out) ? readFileSync(out, 'utf8').split('\n') : [];
     // The check's lines and the kit's own, which say what each item did; the app's own lines stay on the worker.
     for (const line of lines) if (parseLine(line)?.target.startsWith(MENU_CHECK_KIT_TARGET)) print(line);
     if (ending !== 'exited') {
       const sample = join(folder, 'sample.txt');
-      command('/usr/bin/sample', [String(pid), '2', '-file', sample]);
+      command('/usr/bin/sample', [String(own.pid), '2', '-file', sample]);
       if (existsSync(sample)) {
         const frames = stuckFrames(readFileSync(sample, 'utf8'));
         if (frames.length > 0) print(`menu check: the main thread, innermost last:\n  ${frames.join('\n  ')}`);
@@ -419,19 +448,18 @@ export async function main(jobFolder: string, print: (line: string) => void): Pr
     return judged.passed ? PASSED : FAILED;
   } finally {
     // The check's own copy as macOS lists it, read once more while it may still run, so the cleanup tells it from any other.
-    noteOwn();
-    const own: Own = { pid, numbers: [...numbers] };
-    if (pid) {
-      try {
-        process.kill(pid, 'SIGKILL');
-      } catch {
-        // it ended
-      }
-    }
+    endOwn();
     if (app) command(LSREGISTER, ['-u', app]);
     rmSync(folder, { recursive: true, force: true });
     try {
-      const others = recorded ? await otherCopiesOnceEnded(() => listed(identifier), own) : [];
+      // macOS could start the check's own copy until its folder was gone, so one not seen yet is looked for after each
+      // list, before what is listed is judged.
+      const list = () => {
+        const copies = listed(command, identifier);
+        if (!own.pid) endOwn();
+        return copies;
+      };
+      const others = recorded ? await otherCopiesOnceEnded(list, own, mac.sleep) : [];
       if (others.length > 0) {
         // A copy opened during the run shares the folders, so they are its now: the record goes, and they stay.
         rmSync(recordFile(home, identifier), { force: true });
@@ -465,7 +493,7 @@ export interface Listed {
 }
 
 /** The copies of the app of this identifier that macOS lists. */
-function listed(identifier: string): Listed[] {
+function listed(command: Mac['command'], identifier: string): Listed[] {
   return appNumbers(command('/usr/bin/lsappinfo', ['find', `bundleid=${identifier}`]).out).map((number) => ({
     number,
     pid: appPid(command('/usr/bin/lsappinfo', ['info', '-only', 'pid', number]).out),
