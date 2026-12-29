@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
+import { waitFor } from '@testing-library/react';
 import { ApiError, request, SIGN_IN_LOOP_MS } from '../web/fetch';
-import { resetConnection, serverReachable } from '../web/connection';
+import { onReconnect, resetConnection, serverReachable } from '../web/connection';
 import { setCurrentSession, type CurrentSession } from '../web/sign-in/current';
+import { NoConnectionError } from '../web/sign-in/provider';
 
 const realFetch = globalThis.fetch;
 type Answer = { status: number; body: string };
@@ -210,6 +212,42 @@ test('no answer at all marks the server unreachable, and its next answer marks i
   expect(serverReachable()).toBe(false);
   answer({ status: 200, body: '{}' });
   await request('/api/tasks');
+  expect(serverReachable()).toBe(true);
+});
+
+test('no connection to ask for a token over is a server that cannot be reached, and the app loads again once it is back', async () => {
+  let online = false;
+  setCurrentSession(session({ token: () => (online ? Promise.resolve('new-token') : Promise.reject(new NoConnectionError())) }));
+  let loadedAgain = 0;
+  onReconnect(() => loadedAgain++);
+  const error = await request('/api/tasks').catch((e: unknown) => e);
+  expect(error).toBeInstanceOf(ApiError);
+  expect(error).toMatchObject({ status: 0, message: 'The server could not be reached.' });
+  expect(sent).toHaveLength(0);
+  expect(serverReachable()).toBe(false);
+  // The browser says the connection is back: the page looks, and the server's answer brings the app's load.
+  online = true;
+  answer({ status: 200, body: '{}' }, { status: 200, body: '{"tasks":[1]}' });
+  window.dispatchEvent(new Event('online'));
+  await waitFor(() => expect(loadedAgain).toBe(1));
+  expect(serverReachable()).toBe(true);
+  expect(await request<{ tasks: number[] }>('/api/tasks')).toEqual({ tasks: [1] });
+});
+
+test('the connection lost before the fresh token a 401 asks for is a server that cannot be reached too, never a sign-out', async () => {
+  const s = session({ token: (options) => (options?.fresh ? Promise.reject(new NoConnectionError()) : Promise.resolve('cached-token')) });
+  setCurrentSession(s);
+  answer({ status: 401, body: '' });
+  const error = await request('/api/tasks').catch((e: unknown) => e);
+  expect(error).toMatchObject({ name: 'ApiError', status: 0 });
+  expect(serverReachable()).toBe(false);
+  expect(s.refusals).toBe(0);
+});
+
+test("a token refused for any other reason is the provider's own error, and says nothing of the server", async () => {
+  const refused = new Error('Too many requests');
+  setCurrentSession(session({ token: () => Promise.reject(refused) }));
+  expect(await request('/api/tasks').catch((e: unknown) => e)).toBe(refused);
   expect(serverReachable()).toBe(true);
 });
 

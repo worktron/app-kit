@@ -1,5 +1,6 @@
 import { isProxyFailure, markReachable, markUnreachable } from './connection';
 import { currentSession } from './sign-in/current';
+import { NoConnectionError } from './sign-in/provider';
 
 /** A server that refuses a session this soon after a sign-in on the page refuses every session, so sign-in is not offered again. */
 export const SIGN_IN_LOOP_MS = 15_000;
@@ -67,10 +68,21 @@ function fetchWith(path: string, init: RequestInit, token: string | null | undef
   return fetch(path, { ...init, headers });
 }
 
+/** Marks the server unreachable, for the line that says so, and gives the error the request fails with. */
+function unreachable(): ApiError {
+  markUnreachable();
+  return new ApiError('The server could not be reached.', 0, null);
+}
+
 async function send(path: string, init: RequestInit, fresh: boolean): Promise<{ res: Response; token: string | null; own: boolean }> {
   const asked = tokenFor(path, init, fresh);
   // A token already in hand, as a keepalive request's first send has it, starts the fetch before any await.
-  const asking = asked instanceof Promise ? await asked : asked;
+  const asking =
+    asked instanceof Promise
+      ? await asked.catch((error: unknown) => {
+          throw error instanceof NoConnectionError ? unreachable() : error;
+        })
+      : asked;
   // Read again as the fetch starts, since the page's base address may have changed while the token was asked for.
   const own = onOwnOrigin(path);
   const token = own ? (asking ?? null) : null;
@@ -80,8 +92,7 @@ async function send(path: string, init: RequestInit, fresh: boolean): Promise<{ 
   } catch (error) {
     // Aborted on purpose: not the server's fault.
     if (error instanceof DOMException && error.name === 'AbortError') throw error;
-    markUnreachable();
-    throw new ApiError('The server could not be reached.', 0, null);
+    throw unreachable();
   }
 }
 

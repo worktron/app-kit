@@ -21,6 +21,17 @@ export const TICKET_FAILED = 'Signing in from the browser did not finish. Try ag
 export const noAccountFor = (email: string) => `There is no account for ${email}.`;
 
 /**
+ * What a provider's `token` rejects with when it could not ask for a new one because there is no connection, so a request
+ * fails as it does when the server cannot be reached.
+ */
+export class NoConnectionError extends Error {
+  constructor(options?: ErrorOptions) {
+    super('There is no connection to ask for a session token over.', options);
+    this.name = 'NoConnectionError';
+  }
+}
+
+/**
  * What the kit needs from a sign-in provider such as Clerk or WorkOS, read on each render inside the provider's
  * `Root`. An adapter for another provider implements this and nothing in an app changes beyond which adapter it
  * passes to the gate.
@@ -29,7 +40,10 @@ export interface ProviderSession {
   /** False until the provider knows whether anyone is signed in. */
   loaded: boolean;
   person: SignedInPerson | null;
-  /** A token for a request to the app's server. `fresh` asks the provider for a new one rather than its cached one. */
+  /**
+   * A token for a request to the app's server. `fresh` asks the provider for a new one rather than its cached one. Rejects
+   * with NoConnectionError when a new one is needed and there is no connection.
+   */
   token(options?: { fresh?: boolean }): Promise<string | null>;
   /**
    * The token the provider holds now, without asking anyone, or null when it holds none that is still good. A request

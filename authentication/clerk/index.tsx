@@ -7,6 +7,7 @@ import { clerkMove, finishGoogleReturn, startProvider } from './google';
 import { pageRenewal, type PageRenewal } from './renew';
 import { signOutOfClerk } from './sign-out';
 import { signInWithTicket } from './ticket';
+import { sessionToken } from './token';
 import { tokenStillGood } from './token-now';
 
 export {
@@ -129,7 +130,7 @@ export function useClerkSession(): ProviderSession {
   return {
     loaded: isLoaded,
     person,
-    token: (options) => getToken(options?.fresh ? { skipCache: true } : undefined),
+    token: (options) => sessionToken(getToken, options),
     tokenNow: () => tokenStillGood(clerk.session?.lastActiveToken),
     google: ({ callbackPath, account }) => start('google', callbackPath, account),
     microsoft: ({ callbackPath, account }) => start('microsoft', callbackPath, account),
