@@ -2,6 +2,12 @@
 
 What an app does when it moves to each version, newest first, written by the landing from each change's Urgency and Apps lines. A version not listed asks nothing of an app. The kit starts no upgrades: each app keeps itself current by reading this, when it is next worked on, from the oldest version any of its package.json files installs, and taking in what that work needs. Urgency says what a version asks: now (a security hole, lost data, or something broken people hit; take it first, and its landing names the apps on an older version to the owner and files a catch-up ticket in each), next round (something an app must change or will want, taken when the app is next worked on) or rides along (nothing for an app to do). scripts/owed.ts lists the now and next round versions an app has not taken, for metamax's landing of the app's code to hold on once one is more than 14 days old.
 
+## v0.112.3
+
+Urgency: rides along
+
+- nothing to change in the app; take this version and a pull with no signal keeps the screen instead of showing the browser's error page. An app's own test that fakes fetch and pulls to refresh has to answer the pull's request to the server too, and expects the reload after it (README "Pull to refresh").
+
 ## v0.112.2
 
 Urgency: now
