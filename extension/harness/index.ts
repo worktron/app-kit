@@ -106,10 +106,14 @@ export async function launchExtension(options: HarnessOptions): Promise<LoadedEx
   const profile = join(scratch, 'profile')
   mkdirSync(checkout)
 
+  // Git names the repository a hook runs for in GIT_DIR, GIT_INDEX_FILE and the like, which would win over the folder
+  // these run in, so a test started from a hook would commit there. Git lists them itself.
+  const env = { ...process.env }
+  for (const name of execFileSync('git', ['rev-parse', '--local-env-vars'], { encoding: 'utf8' }).split('\n')) delete env[name]
   const git = (...args: string[]) =>
-    execFileSync('git', ['-c', 'user.name=harness', '-c', 'user.email=harness@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: checkout, encoding: 'utf8' }).trim()
+    execFileSync('git', ['-c', 'user.name=harness', '-c', 'user.email=harness@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: checkout, encoding: 'utf8', env }).trim()
 
-  const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard'], { cwd: options.source, encoding: 'utf8' }).split('\n').filter(Boolean)
+  const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard'], { cwd: options.source, encoding: 'utf8', env }).split('\n').filter(Boolean)
   for (const file of files) {
     const from = join(options.source, file)
     // A tracked file deleted in the working tree is not in the checkout either.
