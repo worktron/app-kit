@@ -185,6 +185,118 @@ test('no token, a refused permission or a failed registration leaves the app wor
   expect(opened).toEqual(['/after']);
 });
 
+/** Come back to the app, then wait for the plugin's answers to a try, all of them promises already settled. */
+async function comeBack() {
+  setVisibility('hidden');
+  setVisibility('visible');
+  await new Promise((resolve) => setTimeout(resolve));
+}
+
+test('a phone the server did not take is registered again when the app comes back in front, until it is taken', async () => {
+  const p = phone();
+  const answers = [() => Promise.reject(new Error('the server is restarting')), () => { throw new Error('no network'); }, () => Promise.resolve()];
+  let tries = 0;
+  stop = startIphoneNotifications({ register: () => answers[tries++]!(), open: () => {}, invoke: p.invoke });
+  await logged('registration failed');
+  expect(tries).toBe(1);
+  for (const want of [2, 3, 3]) {
+    await comeBack();
+    expect(tries).toBe(want);
+  }
+  expect(lines).toContain('[iphone-notifications] registered this phone for development');
+});
+
+test('a phone Apple gave no answer for asks again when the app comes back in front', async () => {
+  let asked = 0;
+  const p = phone({ token: async () => {
+    asked += 1;
+    if (asked === 1) throw new Error('timed out');
+    return { token: 'ab12', environment: 'production' };
+  } });
+  const registered: IphoneDevice[] = [];
+  stop = startIphoneNotifications({ register: async (d) => void registered.push(d), open: () => {}, invoke: p.invoke });
+  await logged('registration failed');
+  await comeBack();
+  await comeBack();
+  expect(asked).toBe(2);
+  expect(registered).toEqual([{ token: 'ab12', environment: 'production' }]);
+});
+
+test('an empty token from Apple is an answer: coming back asks for no other', async () => {
+  let asked = 0;
+  const p = phone({ token: async () => ((asked += 1), { token: '', environment: 'production' }) });
+  stop = startIphoneNotifications({ register: async () => {}, open: () => {}, invoke: p.invoke });
+  await logged('no device token from Apple: not registered');
+  await comeBack();
+  expect(asked).toBe(1);
+});
+
+test('coming back while a try is under way starts no second one, and tries once more if that one fails', async () => {
+  const p = phone();
+  const tries: { fail: () => void; take: () => void }[] = [];
+  stop = startIphoneNotifications({
+    register: () => new Promise<void>((resolve, reject) => tries.push({ take: resolve, fail: () => reject(new Error('timed out')) })),
+    open: () => {},
+    invoke: p.invoke,
+  });
+  await comeBack();
+  await comeBack();
+  expect(tries).toHaveLength(1);
+  tries[0]!.fail();
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(tries).toHaveLength(2);
+  // The second try fails with nobody back since it started: it waits for the next return.
+  tries[1]!.fail();
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(tries).toHaveLength(2);
+  await comeBack();
+  expect(tries).toHaveLength(3);
+  tries[2]!.take();
+  await comeBack();
+  expect(tries).toHaveLength(3);
+});
+
+test('once the app stopped it, a failed registration is never tried again', async () => {
+  // Stopped after the failure.
+  const after = phone();
+  let tries = 0;
+  const stopAfter = startIphoneNotifications({ register: async () => { tries += 1; throw new Error('offline'); }, open: () => {}, invoke: after.invoke });
+  await logged('registration failed');
+  stopAfter();
+  await comeBack();
+  expect(tries).toBe(1);
+
+  // Stopped while the first try is under way, with the person back since it started.
+  const during = phone();
+  const first = Promise.withResolvers<void>();
+  let started = 0;
+  const stopDuring = startIphoneNotifications({
+    register: () => ((started += 1), first.promise),
+    open: () => {},
+    invoke: during.invoke,
+  });
+  await comeBack();
+  stopDuring();
+  first.reject(new Error('offline'));
+  await comeBack();
+  expect(started).toBe(1);
+
+  // Stopped while a later try waits for Apple: the server is not given the phone.
+  let giveToken: (device: IphoneDevice) => void = () => {};
+  let asked = 0;
+  const waiting = phone({ token: () => ((asked += 1) === 1 ? Promise.reject(new Error('timed out')) : new Promise((resolve) => (giveToken = resolve))) });
+  const registered: IphoneDevice[] = [];
+  lines = [];
+  const stopWaiting = startIphoneNotifications({ register: async (d) => void registered.push(d), open: () => {}, invoke: waiting.invoke });
+  await logged('registration failed');
+  await comeBack();
+  expect(asked).toBe(2);
+  stopWaiting();
+  giveToken({ token: 'ab12', environment: 'production' });
+  await comeBack();
+  expect(registered).toEqual([]);
+});
+
 test('the Mac app and a browser make no plugin call', () => {
   for (const [agent, tauri] of [[MAC, true], [IPHONE, false]] as const) {
     setAgent(agent);
