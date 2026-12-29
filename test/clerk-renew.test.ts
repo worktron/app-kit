@@ -9,6 +9,7 @@ import {
   RENEWAL_KEY,
   renewalDue,
   RETRY_AFTER_MS,
+  type PageRenewal,
   type RenewalPage,
   type RenewalRecord,
   type RenewingClerk,
@@ -99,6 +100,7 @@ function fakePage(
 ) {
   const loads: string[] = [];
   const lines: string[] = [];
+  const restores: (() => void)[] = [];
   let address = href;
   let clock = now;
   const page: RenewalPage = {
@@ -112,10 +114,13 @@ function fakePage(
     href: () => address,
     replace: (to) => void (address = new URL(to, address).toString()),
     assign: (to) => void loads.push(to),
+    onRestored: (restored) => void restores.push(restored),
     log: (line) => void lines.push(line),
     now: () => clock,
   };
-  return { page, loads, lines, stored, tab, address: () => address, tick: (ms: number) => void (clock += ms) };
+  /** The browser bringing the page back as it was left, on Back. */
+  const restore = () => restores.forEach((restored) => restored());
+  return { page, restore, loads, lines, stored, tab, address: () => address, tick: (ms: number) => void (clock += ms) };
 }
 
 const touchFor = (href: string) => `https://clerk.app.example.com/v1/client/touch?redirect_url=${encodeURIComponent(href)}`;
@@ -230,6 +235,38 @@ describe("one page's renewal", () => {
     expect(renewal.renewing(fakeClerk('sess_1'), true)).toBe(false);
     renewal.decideAtOpen(fakeClerk('sess_1'));
     expect(reloaded.loads).toEqual([]);
+  });
+
+  for (const [how, leave] of [
+    ['as it opened', (renewal: PageRenewal) => renewal.decideAtOpen(fakeClerk('sess_1'))],
+    ['after a sign-in handed to the window', (renewal: PageRenewal) => (renewal.signingInByTicket(), renewal.afterSignIn(fakeClerk('sess_1')))],
+  ] as const)
+    test(`Back to the page that left for a renewal ${how}, which the browser kept as it was, shows the app and renews no more`, () => {
+      const { page, restore, loads, lines } = fakePage('https://app.example.com/notes');
+      const renewal = pageRenewal(page);
+      let drawn = 0;
+      renewal.subscribe(() => drawn++);
+      leave(renewal);
+      expect(renewal.renewing(fakeClerk('sess_1'), true)).toBe(true);
+      const before = drawn;
+      restore();
+      // The gate draws again, with nothing held.
+      expect(drawn).toBe(before + 1);
+      expect(renewal.renewing(fakeClerk('sess_1'), true)).toBe(false);
+      expect(lines.at(-1)).toBe("[app-kit sign-in] back on the page that left to renew Clerk's cookie: showing the app");
+      renewal.decideAtOpen(fakeClerk('sess_1'));
+      expect(renewal.afterSignIn(fakeClerk('sess_1'))).toBe(false);
+      expect(loads).toHaveLength(1);
+    });
+
+  test('a page brought back that had not left for a renewal is left as it stands', () => {
+    const { page, restore } = fakePage('https://app.example.com/notes');
+    const renewal = pageRenewal(page);
+    restore();
+    expect(renewal.state()).toBe('undecided');
+    renewal.signingInByTicket();
+    restore();
+    expect(renewal.state()).toBe('after-sign-in');
   });
 
   test('a page that opens signed out never renews, not even after a sign-in in the page', () => {

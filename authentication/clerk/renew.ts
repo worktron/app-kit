@@ -190,13 +190,15 @@ export interface RenewalPage {
   replace(address: string): void;
   /** Loads the address, as `location.assign` does. */
   assign(address: string): void;
+  /** Calls it each time the browser brings the page back as it was left, as WebKit does on Back. */
+  onRestored(restored: () => void): void;
   log(line: string): void;
   now(): number;
 }
 
 /**
  * Where this page stands: `undecided` until Clerk has loaded, `none` once it is decided there is none now, `leaving` once
- * the page has left for one, and `after-sign-in` from a ticket sign-in in the window until it has finished handing over.
+ * the page has left for one, until the browser brings that page back as it was, and `after-sign-in` from a ticket sign-in in the window until it has finished handing over.
  */
 export type RenewalState = 'undecided' | 'none' | 'after-sign-in' | 'leaving';
 
@@ -269,6 +271,14 @@ export function pageRenewal(page: RenewalPage) {
     page.assign(touch);
     return true;
   };
+
+  // The browser may keep the page that left as it stood and bring it back on Back, still leaving, with nothing left to end
+  // that. The person asked for this page, so it shows the app, and leaves for no other renewal.
+  page.onRestored(() => {
+    if (state !== 'leaving') return;
+    page.log(`${LOG_PREFIX} back on the page that left to renew Clerk's cookie: showing the app`);
+    set('none');
+  });
 
   return {
     subscribe(listener: () => void) {

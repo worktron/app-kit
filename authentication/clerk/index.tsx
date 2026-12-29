@@ -93,6 +93,10 @@ function renewalHere(): PageRenewal {
     href: () => window.location.href,
     replace: (address) => window.history.replaceState(window.history.state, '', address),
     assign: (address) => window.location.assign(address),
+    onRestored: (restored) =>
+      window.addEventListener('pageshow', (event) => {
+        if (event.persisted) restored();
+      }),
     log: (line) => console.log(line),
     now: () => Date.now(),
   });
