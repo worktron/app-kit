@@ -1,4 +1,4 @@
-// Copied from app-kit 0.71.2 by `app-kit extension copy`. Change it in the kit.
+// Copied from app-kit 0.113.2 by `app-kit extension copy`. Change it in the kit.
 // An unpacked install reloads itself when the checkout it was loaded from moves.
 //
 // Chrome reads an unpacked extension's worker once, at load, and keeps running
@@ -17,13 +17,19 @@
 // version_name, which the build stamps with its commit, is compared with the
 // one Chrome parsed at load.
 //
-// A file the worker loads that is gone from disk reloads it too, so Chrome
+// A file the worker loads that goes missing under it reloads it too, so Chrome
 // shows the load's error instead of running code the checkout no longer has.
+// One already missing at the first look since the load was missing when Chrome
+// loaded this worker, as when a deleted file's name stays in the list: another
+// reload would change nothing, so the worker runs, and its console names it.
 //
 // Only unpacked installs do any of this. A Chrome Web Store install carries an
 // update_url in its manifest, never reads the disk and never reloads.
 
 const KEY = "loadedCheckout";
+// The listed files missing at the first look since the load, an empty list when
+// none was. A built folder stores no commit, so this key marks that first look.
+const MISSING_KEY = "missingAtLoad";
 const SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 const REF = /^ref: (refs\/[\w./-]+)$/;
 
@@ -33,6 +39,9 @@ const REF = /^ref: (refs\/[\w./-]+)$/;
 // share one run, so a moved checkout is answered with one reload.
 /** @type {Promise<CheckoutCheck> | null} */
 let inFlight = null;
+
+// Whether this worker's console has named the files it was loaded without.
+let named = false;
 
 /**
  * Resolves to the commit this worker was loaded from (null when there is no
@@ -58,13 +67,21 @@ async function check(loadedFiles) {
   const manifest = chrome.runtime.getManifest();
   if (manifest.update_url) return { commit: null, reloading: false };
 
-  const { [KEY]: loaded } = /** @type {{ [KEY]?: string }} */ (await chrome.storage.session.get(KEY));
+  const { [KEY]: loaded, [MISSING_KEY]: missingAtLoad } = /** @type {{ [KEY]?: string, [MISSING_KEY]?: string[] }} */ (
+    await chrome.storage.session.get([KEY, MISSING_KEY])
+  );
   const loadedCommit = loaded?.startsWith("git:") ? loaded.slice(4) : null;
 
   const present = await Promise.all(loadedFiles.map(async (path) => (await readText(path)) !== null));
-  if (present.includes(false)) {
+  const missing = loadedFiles.filter((_, at) => !present[at]);
+  if (missingAtLoad && missing.some((path) => !missingAtLoad.includes(path))) {
     chrome.runtime.reload();
     return { commit: loadedCommit, reloading: true };
+  }
+  if (!missingAtLoad) await chrome.storage.session.set({ [MISSING_KEY]: missing });
+  if (missing.length && !named) {
+    named = true;
+    console.warn(`Listed among the files this extension loads, but missing from its folder: ${missing.join(", ")}`);
   }
 
   const commit = await readCheckoutCommit();

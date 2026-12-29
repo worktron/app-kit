@@ -1085,7 +1085,7 @@ removed[task.id] ? <UndoRow {...removed[task.id]} onUndone={reload} />
 
 | Piece | Where | What it does |
 | --- | --- | --- |
-| Self-reload | `extension/worker/self-reload.js` | An extension loaded unpacked from its checkout reloads itself when the checkout's commit changes, when a file it loads is deleted, or, for a built folder, when the build on disk changes. A Web Store install never does. |
+| Self-reload | `extension/worker/self-reload.js` | An extension loaded unpacked from its checkout reloads itself when the checkout's commit changes, when a file it loads is deleted, or, for a built folder, when the build on disk changes. A listed file still missing after that reload is named in the worker's console, and the worker runs. A Web Store install never does. |
 | Build identity | `extension/worker/build.js` | The version and the commit the worker loaded from, as `0.1.0-src (abc1234)`, and a record in `storage.local` of when this profile first ran that build. |
 | Account identity | `extension/worker/account.js` | The profile's signed-in account from `chrome.identity.getProfileUserInfo`, with `identity.email` an optional permission asked for when a feature needs it. |
 | Jobs on a clock | `extension/worker/alarms.js` | Work on a clock runs on `chrome.alarms`, which survive Chrome stopping the worker, unlike `setInterval`, one run at a time, with a record of each run in `storage.local`, a time limit on the run and on each request, and an error kept when the job has gone quiet. See below. |

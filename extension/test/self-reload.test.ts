@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from 'bun:test'
+import { beforeEach, describe, expect, spyOn, test } from 'bun:test'
 import { reset, shim } from '../testing/chrome.ts'
 import { checkForNewCheckout } from '../worker/self-reload.js'
 
@@ -13,6 +13,12 @@ function checkoutAt(sha: string, packed = false) {
   if (packed) files['.git/packed-refs'] = `# pack-refs with: peeled\n${sha} refs/heads/main\n`
   else files['.git/refs/heads/main'] = `${sha}\n`
   return files
+}
+
+// A new worker's own copy of the module, as each start and each reload gives Chrome.
+let workers = 0
+async function newWorker(): Promise<typeof checkForNewCheckout> {
+  return (await import(`../worker/self-reload.js?worker=${++workers}`)).checkForNewCheckout
 }
 
 // A built folder: no .git, and a manifest stamped with its build.
@@ -74,6 +80,60 @@ describe('self reload from a repository root', () => {
     shim.files = checkoutAt(SECOND)
     await checkForNewCheckout(LOADED)
     expect(shim.reloads).toBe(0)
+  })
+})
+
+describe('a listed file deleted while its name stays in the list', () => {
+  const without = (path: string, files: Record<string, string>) => Object.fromEntries(Object.entries(files).filter(([each]) => each !== path))
+
+  for (const [folder, files, manifest] of [
+    ['a repository root', checkoutAt(FIRST), undefined],
+    ['a built folder', { ...builtAs('1.0.0 (aaaaaaa)'), 'kit/self-reload.js': '// code' }, { version: '1.0.0', version_name: '1.0.0 (aaaaaaa)' }],
+  ] as const) {
+    test(`reloads the worker of ${folder} once, which then runs and names the file in its console`, async () => {
+      const said = spyOn(console, 'warn').mockImplementation(() => {})
+      try {
+        reset({ ...files }, manifest)
+        expect((await (await newWorker())(LOADED)).reloading).toBe(false)
+        shim.files = without('kit/self-reload.js', files)
+        expect((await (await newWorker())(LOADED)).reloading).toBe(true)
+        expect(shim.reloads).toBe(1)
+        expect(said).not.toHaveBeenCalled()
+
+        // Chrome clears storage.session on the reload, and every look after it finds the file still gone.
+        shim.session = {}
+        const reloaded = await newWorker()
+        expect((await reloaded(LOADED)).reloading).toBe(false)
+        expect((await reloaded(LOADED)).reloading).toBe(false)
+        expect(shim.reloads).toBe(1)
+        expect(said.mock.calls).toEqual([[expect.stringContaining('kit/self-reload.js')]])
+
+        // A worker Chrome stopped and started again has a console of its own.
+        expect((await (await newWorker())(LOADED)).reloading).toBe(false)
+        expect(shim.reloads).toBe(1)
+        expect(said).toHaveBeenCalledTimes(2)
+
+        // Another file that goes missing under the running worker still reloads it at once.
+        shim.files = without('worker.js', shim.files)
+        expect((await reloaded(LOADED)).reloading).toBe(true)
+        expect(shim.reloads).toBe(2)
+      } finally {
+        said.mockRestore()
+      }
+    })
+  }
+
+  test('a landing that puts the file back reloads the worker that ran without it', async () => {
+    const said = spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      reset(without('kit/self-reload.js', checkoutAt(FIRST)))
+      const running = await newWorker()
+      expect(await running(LOADED)).toEqual({ commit: FIRST, reloading: false })
+      shim.files = checkoutAt(SECOND)
+      expect(await running(LOADED)).toEqual({ commit: FIRST, reloading: true })
+    } finally {
+      said.mockRestore()
+    }
   })
 })
 
