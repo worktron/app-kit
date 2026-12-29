@@ -118,6 +118,25 @@ test('a key that exists in either vault is never replaced, and a failed look for
   expect(locked.named('op item create')).toEqual([]);
 });
 
+test("an app whose config already names an update key gets no second one when 1Password holds none under its name", async () => {
+  const config = (pubkey: string) => writeFileSync(join(app, 'src-tauri/tauri.conf.json'), JSON.stringify({ productName: 'Example App', version: '0.1.0', plugins: { updater: { pubkey } } }));
+  config(PUBLIC);
+  const renamed = await runKey();
+  expect(renamed.code).toBe(1);
+  expect(renamed.failed).toEqual([
+    `src-tauri/tauri.conf.json has an update key, and neither 1Password's TestFlight vault nor Personal holds "Example App update signing key"; nothing made: find the key that matches it (a renamed item, or an app renamed since), since a new key would strand every installed copy`,
+  ]);
+  expect(renamed.named('tauri signer')).toEqual([]);
+  expect(renamed.named('op item create')).toEqual([]);
+  expect(renamed.printed).toEqual([]);
+  // An app whose item is found gets the answer it always had.
+  const existing = await runKey({ get: ok('{"title":"Example App update signing key"}') });
+  expect(existing.failed[0]).toStartWith(`1Password's TestFlight vault already holds "Example App update signing key"`);
+  // A block with no key in it yet is an app that has none.
+  config(' ');
+  expect((await runKey()).code).toBe(0);
+});
+
 test('output with no keys in it saves nothing', async () => {
   expect(generatedKeys(GENERATED)).toEqual({ privateKey: PRIVATE, publicKey: PUBLIC });
   const result = await runKey({ generated: 'Your keys were generated successfully!\n' });

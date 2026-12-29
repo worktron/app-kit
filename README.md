@@ -1721,7 +1721,7 @@ A Mac shell is a `src-tauri` whose Rust builds the window plugin's Mac menu (`Ap
 By hand, the four steps:
 
 1. The releases repository, public and not empty: `gh repo create <owner>/<app>-releases --public --add-readme`.
-2. The key that signs its updates, from the folder holding `src-tauri`: `bun run app-kit mac key <owner>/<app>-releases`. It makes the key with no password, keeps it in 1Password's TestFlight vault as "<productName> update signing key" (the private key and the public key as two fields), where the release reads it through the TestFlight vault's read-only service account with nobody there (TestFlight, below), and prints the block for `tauri.conf.json`. It never replaces an item that exists in that vault or in Personal, where keys were kept before, since a new key would strand every installed copy; the key is in no program's arguments and no file.
+2. The key that signs its updates, from the folder holding `src-tauri`: `bun run app-kit mac key <owner>/<app>-releases`. It makes the key with no password, keeps it in 1Password's TestFlight vault as "<productName> update signing key" (the private key and the public key as two fields), where the release reads it through the TestFlight vault's read-only service account with nobody there (TestFlight, below), and prints the block for `tauri.conf.json`. It never replaces an item that exists in that vault or in Personal, where keys were kept before, and makes none when `tauri.conf.json` already names an update key, as a renamed app's does, since a new key would strand every installed copy; the key is in no program's arguments and no file.
 3. In `src-tauri/tauri.conf.json`, the printed block under `plugins`, and the identity:
 
    ```json

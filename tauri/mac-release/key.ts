@@ -8,9 +8,10 @@
  * no secret is in any program's arguments either.
  *
  * Exit codes: 0 made; 1 anything else, such as an item that already exists, in that vault or in Personal, where keys
- * were kept before, which it never replaces.
+ * were kept before, which it never replaces, or a config that already names an update key, whose item an app renamed
+ * since keeps under its old name.
  */
-import { keyItem, moveCommand, OLD_VAULT, readNameAndVersion, VAULT } from './app.ts';
+import { CONFIG, keyItem, moveCommand, OLD_VAULT, readNameAndVersion, VAULT } from './app.ts';
 import { lastLine, notFound } from '../testflight/key.ts';
 import { runCommand, type Run } from '../../command-line/run.ts';
 import type { Env } from '../build-env.ts';
@@ -99,6 +100,12 @@ export async function makeKey(options: KeyOptions): Promise<0 | 1> {
       return fail(`1Password's ${vault} vault already holds "${item}"; nothing made, since a new key would strand every installed copy${move}`);
     }
     if (!notFound(existing.out)) return fail(`op could not look for "${item}" in the vault "${vault}": ${lastLine(existing.out)}`);
+  }
+
+  // Installed copies trust the key the config names, which 1Password may hold under the app's name before a rename.
+  const { updater } = (app.config.plugins ?? {}) as { updater?: { pubkey?: unknown } };
+  if (typeof updater?.pubkey === 'string' && updater.pubkey.trim()) {
+    return fail(`${CONFIG} has an update key, and neither 1Password's ${VAULT} vault nor ${OLD_VAULT} holds "${item}"; nothing made: find the key that matches it (a renamed item, or an app renamed since), since a new key would strand every installed copy`);
   }
 
   const keys = await saveNewKey({ cwd: options.cwd, item, run, env });
