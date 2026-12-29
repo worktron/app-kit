@@ -26,9 +26,9 @@
 // update_url in its manifest, never reads the disk and never reloads.
 
 const KEY = "loadedCheckout";
-// The listed files missing at the first look since the load, an empty list when
-// none was. A built folder stores no commit, so this key marks that first look.
-const MISSING_KEY = "missingAtLoad";
+// The listed files missing since the first look since the load, an empty list
+// when none is. A built folder stores no commit, so this key marks that first look.
+const MISSING_KEY = "missingSinceLoad";
 const SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 const REF = /^ref: (refs\/[\w./-]+)$/;
 
@@ -66,18 +66,20 @@ async function check(loadedFiles) {
   const manifest = chrome.runtime.getManifest();
   if (manifest.update_url) return { commit: null, reloading: false };
 
-  const { [KEY]: loaded, [MISSING_KEY]: missingAtLoad } = /** @type {{ [KEY]?: string, [MISSING_KEY]?: string[] }} */ (
+  const { [KEY]: loaded, [MISSING_KEY]: missingSinceLoad } = /** @type {{ [KEY]?: string, [MISSING_KEY]?: string[] }} */ (
     await chrome.storage.session.get([KEY, MISSING_KEY])
   );
   const loadedCommit = loaded?.startsWith("git:") ? loaded.slice(4) : null;
 
   const present = await Promise.all(loadedFiles.map(async (path) => (await readText(path)) !== null));
   const missing = loadedFiles.filter((_, at) => !present[at]);
-  if (missingAtLoad && missing.some((path) => !missingAtLoad.includes(path))) {
+  if (missingSinceLoad && missing.some((path) => !missingSinceLoad.includes(path))) {
     chrome.runtime.reload();
     return { commit: loadedCommit, reloading: true };
   }
-  if (!missingAtLoad) await chrome.storage.session.set({ [MISSING_KEY]: missing });
+  // Every file missing here was missing at the last look too, so a shorter list means one came back: from now on, losing
+  // it again counts as going missing.
+  if (missing.length !== missingSinceLoad?.length) await chrome.storage.session.set({ [MISSING_KEY]: missing });
   if (missing.length && !named) {
     named = true;
     console.warn(`Listed among the files this extension loads, but missing from its folder: ${missing.join(", ")}`);

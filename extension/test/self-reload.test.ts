@@ -123,6 +123,22 @@ describe('a listed file deleted while its name stays in the list', () => {
     })
   }
 
+  test('a file that came back and goes missing again reloads the worker once more', async () => {
+    const said = spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      reset(without('kit/self-reload.js', checkoutAt(FIRST)))
+      const running = await newWorker()
+      expect((await running(LOADED)).reloading).toBe(false)
+      shim.files = checkoutAt(FIRST)
+      expect((await running(LOADED)).reloading).toBe(false)
+      shim.files = without('kit/self-reload.js', shim.files)
+      expect((await running(LOADED)).reloading).toBe(true)
+      expect(shim.reloads).toBe(1)
+    } finally {
+      said.mockRestore()
+    }
+  })
+
   test('a landing that puts the file back reloads the worker that ran without it', async () => {
     const said = spyOn(console, 'warn').mockImplementation(() => {})
     try {
