@@ -1845,3 +1845,12 @@ To reproduce, with stand-ins and never a real key: a folder whose package.json h
 Done when: the command makes nothing for a Swift app that already has an update key and says to find the key that matches it, held by a test that fails today.
 
 Touches: swift/mac-release/key.ts and its test, README "Updates for a Swift app".
+
+## extension-unit-tests-in-a-hook · Fault: the extension's own tests commit in the repository whose git hook runs them
+Written by: app-kit/extension-tools-work-right
+
+Goal: the extension's own tests write only to their scratch folders when a git hook starts them. Git gives a hook GIT_DIR, GIT_INDEX_FILE and the like, which win over the folder a command runs in, and these tests' git helpers pass only the folder. So `init`, `add -A` and `commit` act on the repository whose hook runs them and leave a stray commit there. The places: extension/test/install.test.ts:26, extension/test/layout.test.ts:13, extension/test/listing.test.ts:13, extension/e2e/reload-alarms.ts:357, and `git init` in extension/e2e/toolbar-icon.e2e.ts:74. Tests in test/ with git helpers of their own (apps, owed, land, command) are not checked.
+
+Seen by reading, in the review of the same fault's fix in extension/harness/index.ts on 2026-12-29; not run here. How often: every time a hook runs these tests, and no hook in this repository does today. To reproduce, only ever against a scratch repository: set GIT_DIR and GIT_INDEX_FILE to its .git and index, run `bun test extension/test/listing.test.ts`, and read its log. One shared test helper that runs git without the variables `git rev-parse --local-env-vars` lists, as the harness does, would fix them all.
+
+Done when: each of those files, run with GIT_DIR and GIT_INDEX_FILE naming a scratch repository, leaves that repository's log and index as they were, held by a test.
