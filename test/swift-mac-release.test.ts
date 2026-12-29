@@ -49,6 +49,21 @@ test("a folder target's first release writes the signed archive and the feed int
   expect(existsSync(join(result.checkout, 'build/Example.app'))).toBe(false);
 });
 
+test('the versions the lockfile names are installed in the app\'s folder before it is built, so the build holds the kit main names', async () => {
+  const result = await releaseIn({ firstRelease: true });
+  const steps = result.calls.filter((call) => ['bun', '/bin/sh'].includes(call.command[0]!));
+  expect(steps.map((call) => call.command.join(' '))).toEqual(['bun install --frozen-lockfile', '/bin/sh -c make app']);
+  expect(steps[0]!.options.cwd).toBe(result.checkout);
+});
+
+test('an install that fails stops the release before anything is built', async () => {
+  const result = await releaseIn({ firstRelease: true, installFails: true });
+  expect(result.code).toBe(1);
+  expect(result.failed).toEqual(['bun install --frozen-lockfile failed: error: lockfile had changes, but lockfile is frozen']);
+  expect(result.named('/bin/sh')).toEqual([]);
+  expect(existsSync(join(result.folder, 'appcast.xml'))).toBe(false);
+});
+
 test("a folder's feed that is not found stops the release unless it is the first", async () => {
   const result = await releaseIn();
   expect(result.code).toBe(1);

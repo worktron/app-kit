@@ -37,6 +37,8 @@ export type World = {
   /** Bytes the program holds, such as a path; `{checkout}` is the checkout's folder. */
   program?: string;
   buildFails?: boolean;
+  /** `bun install --frozen-lockfile` refuses, as when package.json and the lockfile disagree. */
+  installFails?: boolean;
   item?: RunResult;
   lastRelease?: RunResult;
   feed?: { status: number; text: string } | { error: string };
@@ -85,6 +87,7 @@ export async function release(place: string, world: World = {}) {
       const [program, ...args] = command;
       const words = args.join(' ');
       if (program === '/bin/sh') return build(command, options);
+      if (program === 'bun' && words === 'install --frozen-lockfile') return world.installFails ? exit(1, 'error: lockfile had changes, but lockfile is frozen\n') : ok();
       if (program === 'security') return ok(world.identities ?? SELF_SIGNED);
       if (program === 'codesign' && args[0] === '-dv') return { ...ok(), stderr: `Authority=${world.identity === FINGERPRINT ? DEVELOPER_ID_NAME : IDENTITY}\n`, out: `Executable=x\nAuthority=${world.identity === FINGERPRINT ? DEVELOPER_ID_NAME : IDENTITY}\n` };
       if (program === 'codesign') return ok();

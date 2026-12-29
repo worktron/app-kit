@@ -9,6 +9,7 @@
  * What each check heads off:
  * - Only landed code is built, as the Tauri release holds it (tauri/mac-release/release.ts): the checkout clean, HEAD on
  *   origin/main and the folder equal to it, so About never names a commit main lacks; looked at again after the build.
+ *   The versions its lockfile names are installed first, since git ignores node_modules, where the build takes the kit.
  * - The feed address in the built app must be its target's, the public key in it the 1Password key's, and the Sparkle it
  *   embeds the kit's pinned one, or the release could strand every installed copy; all before anything is signed.
  * - The version only goes up: one past the higher of the last release and the app's own version, whose one or two
@@ -207,6 +208,9 @@ async function steps(options: SwiftReleaseOptions, run: Run, folders: Set<string
   const seed = key['private key']!;
   if (!seed || publicKeyOf(seed) === null) return fail(`the 1Password item "${item}" has no "private key" that is the base64 of a 32-byte Ed25519 seed`);
   if (publicKeyOf(seed) !== key['public key']) return fail(`the 1Password item "${item}"'s "public key" is not its private key's`);
+
+  const installed = await run(['bun', 'install', '--frozen-lockfile'], { cwd, env, output });
+  if (installed.code !== 0) return fail(`bun install --frozen-lockfile failed: ${lastLine(installed.out)}`);
 
   // The build: the app's own command, with the commit About shows and the mark of a release build.
   print(`building with: ${settings.build}`);
