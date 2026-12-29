@@ -1,5 +1,5 @@
 import { pageLeaving } from './leaving';
-import { isNewBuild, runningEntry, servedEntry, unsavedInput } from './new-build';
+import { isNewBuild, newBuildHeld, runningEntry, servedEntry, unsavedInput } from './new-build';
 import { read, session, write, type KeyValueStore } from './storage';
 
 const KEY = 'app-kit.crashReload';
@@ -24,12 +24,15 @@ export type CrashDecision = { reload: boolean; reason: string };
 export function crashReload({
   running,
   served,
+  held = false,
   typed,
   store = session,
   now = Date.now(),
 }: {
   running: string | null;
   served: string | null;
+  /** Whether the app holds back the loads of a newer build the kit starts by itself (holdNewBuild). */
+  held?: boolean;
   /** Whether the page holds text a reload would lose, outside the part that crashed. */
   typed: boolean;
   store?: () => KeyValueStore;
@@ -37,6 +40,7 @@ export function crashReload({
 }): CrashDecision {
   if (served === null) return { reload: false, reason: 'the index page the server sent names no built entry' };
   if (!isNewBuild(running, served)) return { reload: false, reason: `the server serves this build, ${String(running)}` };
+  if (held) return { reload: false, reason: 'the app holds back every load of a newer build (holdNewBuild)' };
   if (typed) return { reload: false, reason: 'the page holds typed text a reload would lose' };
   const last = lastReload(store);
   if (last?.to === served) return { reload: false, reason: `the page already reloaded once toward ${served}` };
@@ -78,7 +82,8 @@ interface Failure {
  * waiting at most `waitMs`, and reloads onto it when crashReload says to. Resolves true when the page is reloading, false
  * when the failure is to be shown. One failure brings on others, as code that failed to load crashes the screen that
  * asked for it, so they share one decision and one reload. Every decision is logged with its reason. A page being left
- * for another (pageLeaving) does not reload, since that would cancel the move. Its crash is drawn but not seen: Safari
+ * for another (pageLeaving) does not reload, since that would cancel the move, nor does one the app holds (holdNewBuild),
+ * whose recording or call a reload would cut off: the failure is shown with its Reload. A left page's crash is drawn but not seen: Safari
  * paints nothing more on a page once it is being left. A page that asks before it unloads, and is told to stay, keeps what
  * it drew while asking: no app on the kit asks.
  */
@@ -114,7 +119,8 @@ async function decide(
     return false;
   }
   // Typed text holds back only a crash's reload: code is asked for at a move to another screen, which leaves the text too.
-  const decision = crashReload({ running, served, typed: what === 'crash' && unsavedInput(), store });
+  // The app's hold holds back both, and is read only now, so one the crashed part let go of as it went away no longer counts.
+  const decision = crashReload({ running, served, held: newBuildHeld(), typed: what === 'crash' && unsavedInput(), store });
   if (!decision.reload) {
     console.info(`[app-kit] ${what}, not reloading: ${decision.reason}`);
     return false;

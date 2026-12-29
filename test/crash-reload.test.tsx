@@ -1,13 +1,15 @@
 import { afterEach, expect, test } from 'bun:test';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterFailure, crashReload, forgetReload, RELOAD_GUARD_MS } from '../web/crash-reload';
 import { ErrorBoundary } from '../web/ErrorBoundary';
 import { watchLeaving } from '../web/leaving';
+import { forgetNewBuild, holdNewBuild } from '../web/new-build';
 import type { KeyValueStore } from '../web/storage';
 
 afterEach(() => {
   cleanup();
   forgetReload();
+  forgetNewBuild();
   for (const script of document.querySelectorAll('script')) script.remove();
 });
 
@@ -131,6 +133,51 @@ test('a page being left for another never reloads onto a newer build', async () 
   expect(said).toEqual(['[app-kit] crash, not reloading: the page is being left']);
 });
 
+test('a crash while the app holds newer builds back never reloads, and reloads once the hold is let go', async () => {
+  runBuild(OLDER);
+  let reloads = 0;
+  const said: string[] = [];
+  const log = console.info;
+  console.info = (line: string) => void said.push(line);
+  const store = memory();
+  const options = { look: () => Promise.resolve(NEWER), reload: () => reloads++, store: () => store };
+  const recording = holdNewBuild();
+  try {
+    expect(await afterFailure('crash', options)).toBe(false);
+    expect(reloads).toBe(0);
+    expect(said).toEqual(['[app-kit] crash, not reloading: the app holds back every load of a newer build (holdNewBuild)']);
+    recording();
+    expect(await afterFailure('crash', options)).toBe(true);
+    expect(reloads).toBe(1);
+  } finally {
+    console.info = log;
+  }
+});
+
+test('a hold the crashed part lets go of while the server is asked no longer counts, and one taken meanwhile does', async () => {
+  runBuild(OLDER);
+  let reloads = 0;
+  const log = console.info;
+  console.info = () => {};
+  const store = memory();
+  /** Crashes with `meanwhile` run after the server is asked and before it answers. */
+  const crash = (meanwhile: () => void) => {
+    let answer: (entry: string) => void = () => {};
+    const decided = afterFailure('crash', { look: () => new Promise((resolve) => (answer = resolve)), reload: () => reloads++, store: () => store });
+    meanwhile();
+    answer(NEWER);
+    return decided;
+  };
+  try {
+    let letGo = () => {};
+    expect(await crash(() => (letGo = holdNewBuild()))).toBe(false);
+    expect(await crash(letGo)).toBe(true);
+    expect(reloads).toBe(1);
+  } finally {
+    console.info = log;
+  }
+});
+
 function Broken(): never {
   throw new Error('Cannot read properties of undefined');
 }
@@ -178,6 +225,36 @@ test('a built page given no placeholder draws the crash at once while it asks', 
     );
     expect(screen.getByRole('alert').textContent).toContain('Cannot read properties of undefined');
   } finally {
+    globalThis.fetch = realFetch;
+    [console.error, console.info] = quiet;
+  }
+});
+
+test('a held page shows the crash with its Reload button on a newer build, and the button still reloads', async () => {
+  runBuild(OLDER);
+  const quiet = [console.error, console.info];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = Object.assign(() => Promise.resolve(new Response(`<script type="module" crossorigin src="${NEWER}"></script>`)), {
+    preconnect: realFetch.preconnect,
+  });
+  let reloads = 0;
+  Object.defineProperty(window.location, 'reload', { value: () => reloads++, configurable: true });
+  console.error = () => {};
+  console.info = () => {};
+  const recording = holdNewBuild();
+  try {
+    render(
+      <ErrorBoundary placeholder={<p>fixture</p>}>
+        <Broken />
+      </ErrorBoundary>,
+    );
+    const button = await screen.findByRole('button', { name: 'Reload' });
+    expect(reloads).toBe(0);
+    fireEvent.click(button);
+    expect(reloads).toBe(1);
+  } finally {
+    recording();
+    delete (window.location as { reload?: unknown }).reload;
     globalThis.fetch = realFetch;
     [console.error, console.info] = quiet;
   }

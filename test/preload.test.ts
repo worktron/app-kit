@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, expect, test, setSystemTime } from 'bun:test';
 import { afterFailure, forgetReload, RELOAD_GUARD_MS } from '../web/crash-reload';
 import { LEAVING_MS } from '../web/leaving';
-import { unsavedInput } from '../web/new-build';
+import { holdNewBuild, unsavedInput } from '../web/new-build';
 import { reloadOnFailedLoad } from '../web/preload';
 import type { KeyValueStore } from '../web/storage';
 
@@ -125,6 +125,20 @@ test('typed text does not hold the reload back, since a move to another screen l
   } finally {
     field.remove();
   }
+});
+
+test('a hold of the app\'s keeps the page when a screen\'s code is gone after a deploy, and letting it go reloads again', async () => {
+  const recording = holdNewBuild();
+  try {
+    expect(await failsAfter()).toEqual({
+      reloads: 0,
+      asked: 1,
+      said: ['[app-kit] screen code failed to load, not reloading: the app holds back every load of a newer build (holdNewBuild)'],
+    });
+  } finally {
+    recording();
+  }
+  expect((await failsAfter()).reloads).toBe(1);
 });
 
 test('a download cancelled while the server serves this same build never reloads, whatever the page was told', async () => {

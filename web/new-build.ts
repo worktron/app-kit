@@ -59,10 +59,10 @@ export function forgetNewBuild() {
 }
 
 /**
- * Holds back every load of a newer build the kit starts by itself (on a move, while hidden, when idle) until the
- * returned function lets it go, which may be called more than once. For something the app keeps across screens that a
- * load would lose: a recording running, typing not yet saved, a draft in a panel that stays put. The person's own Update
- * or Reload is never held.
+ * Holds back every load of a newer build the kit starts by itself (on a move, while hidden, when idle, after a crash or
+ * screen code that failed to load) until the returned function lets it go, which may be called more than once. For
+ * something the app keeps across screens that a load would lose: a recording running, typing not yet saved, a draft in a
+ * panel that stays put. The person's own Update or Reload is never held.
  */
 export function holdNewBuild(): () => void {
   waiting.holds += 1;
