@@ -1804,3 +1804,20 @@ Written by: yuzu/core
 
 Goal: with an app's notifications off, `Calls.kt`'s `ring` (tauri/calls/plugin, v0.111.0) drops a ring message with a line in the log and tells the server nothing. The app's page takes the phone off the server's list only the next time it opens, so until then the caller sees "Calling…" for the whole ring and nobody's phone shows anything. Found by a review of Yuzu's Android app, 2026-12-28. Let the phone say so to the call's own ring address, which it already has and which its secret opens, so the server can tell the caller and drop the phone.
 Done when: `bun scripts/android-e2e.ts` turns notifications off with the app closed, sends a ring, and sees the phone tell the ring address it cannot show it, and tauri/calls' README and server half say what an app does with that.
+
+## reload-button-offline · Fault: Reload and Update load the browser's error page while the page is offline
+Written by: app-kit/pull-to-refresh-keeps-the-screen-offline
+
+Goal: the person's own Reload or Update never swaps a working page for the browser's "no internet" page.
+
+Seen: four places load the page again without asking whether the server answers (origin/main at 419bbf1, v0.112.3): NewBuildLine's button (web/lines.tsx:167), the update line's button (tauri/window/lines.tsx:102 and 151) and the crash screen's Reload (web/ErrorBoundary.tsx:24). With no signal and no service worker, the page gives way to the browser's error page, and an app opened from the home screen has no controls to try again. Found by reading the code on 2026-12-29, not run for these buttons. The same bare `window.location.reload()` was run offline that day for a pull to refresh, in Chromium and WebKit, and failed every time; v0.112.3 fixed the pull alone. It happens on every press with no connection. How often people press it so is unknown.
+
+Ruled out: the sign-in gate's Try again and the pull to refresh, which both ask first (`asksServer` with `SERVER_ANSWER_WAIT_MS`, web/connection.ts).
+
+Fix: ask the server first in the same way, and stay on the page with no answer. It needs a choice by the owner first: what the line or the crash screen says while it asks and when there is no answer, since a deploy under way (502, 503, 504) counts as no answer too. The Mac window's Update that asks the releases first (`updateAsks`) goes another way and is not covered here.
+
+Reproduce: open a built page with a newer deploy found so the line shows, or one that crashed, go offline (Playwright `context.setOffline(true)`) and press Reload: the page navigates to the browser's error page.
+
+Not this ticket: `loadWaitingBuild`, which is `offline-move-load`.
+
+Done when: with the connection off, each of those buttons leaves the page in place and says why, held by a unit test for each and one browser test in web/e2e that fails on the code before it.
