@@ -1,8 +1,11 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { ask, hostStatus, NotConnected } from '../host/client.ts'
+import { listenWhereFree } from '../host/serve.ts'
+import { until } from '../harness/index.ts'
 import { startHostAsChrome, type HostAsChrome } from '../testing/host.ts'
 
 // The real host, started the way Chrome starts it, with this test as the extension.
@@ -14,12 +17,12 @@ let host: HostAsChrome
 // Bigger than any socket buffer, with characters of two, three and four bytes throughout.
 const BIG = 'Greek Yogurt® › 32 oz ★ é 🥑 '.repeat(60_000)
 
-const start = () =>
+const start = (version = '9.9.9') =>
   startHostAsChrome({
     command: [process.execPath, join(import.meta.dir, 'hosts/echo-host.ts')],
     env: { KIT_HOST_DIR: dir },
     logPath,
-    state: { version: '9.9.9', commit: null },
+    state: { version, commit: null },
     answer: (message) => (message.type === 'echo' ? { echoed: message.text === 'big' ? BIG : message.text } : null),
   })
 
@@ -120,3 +123,32 @@ test('a host that exits leaves alone the socket a newer host made', async () => 
   await newer.stop()
   expect(existsSync(socket)).toBe(false)
 })
+
+test('a host looking for a free path never takes a socket another one holds', async () => {
+  const held = join(dir, 'held.sock')
+  const holder = createServer((caller) => caller.end('the holder'))
+  expect(await listenWhereFree(holder, held)).toBe(true)
+  const itsSocket = statSync(held).ino
+  expect(await listenWhereFree(createServer(), held)).toBe(false)
+  expect(statSync(held).ino).toBe(itsSocket)
+  holder.close()
+})
+
+// Two Chrome profiles with the extension each start a host, and the older one's port never closes when the newer goes.
+test('when the newest host exits, the one still running serves the socket again by itself, and gives it up to a newer one', async () => {
+  const serving = () => hostStatus(socket).then((status) => status.extension?.version, () => null)
+  const first = await start('first profile')
+  const second = await start('second profile')
+  expect(await serving()).toBe('second profile')
+  await second.stop()
+  expect(await until(serving, (version) => version !== null, 10_000)).toBe('first profile')
+  expect(await ask(socket, { type: 'echo', text: 'still here' })).toEqual({ echoed: 'still here' })
+
+  const third = await start('third profile')
+  expect(await serving()).toBe('third profile')
+  await third.stop()
+  expect(await until(serving, (version) => version !== null, 10_000)).toBe('first profile')
+  // The socket it took back is its own to remove.
+  await first.stop()
+  expect(existsSync(socket)).toBe(false)
+}, 30_000)
