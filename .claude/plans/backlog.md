@@ -1886,3 +1886,16 @@ To reproduce: run each file alone, named, on the Mac's ordinary busy load, never
 
 Done when: the usage test checks each wrong usage without a process of its own, or is several tests; the others are traced process by process and cut the same way; and each file passes ten runs at a load of 170 or more with the limit unchanged.
 Touches: test/command.test.ts, test/public.test.ts, test/apps.test.ts, test/kit-features-landed.test.ts.
+
+## public-pages-past-5s-busy-mac · Fault: the public pages build test runs past Bun's 5-second limit on a busy Mac
+Written by: app-kit/browser-tests-to-workers
+Goal: this is a fault. It failed once in a landing that changes neither the test nor what it tests.
+
+What fails: test/public-pages.test.ts "a page that renders no words, and a font the build lacks, stop the build", at 5,011 ms against Bun's 5-second limit, once in that landing's whole unit suite on 2026-12-29 at load about 180, as the server-answers-stay-true thread reported. The other nine failures in that run were in test/land.test.ts, since fixed at 87e25fa. The same cause as unit-tests-past-5s-busy-mac, which does not name this test. The whole suite passed on an idle Mac the same evening.
+
+Not known: how many processes or builds the test runs, or how long it takes alone.
+
+To reproduce: `bun test test/public-pages.test.ts` on the Mac's ordinary busy load, never a load made on purpose on a Mac other sessions use.
+
+Done when: the test's time is traced and cut, or its two cases are two tests, and ten runs of the file at a load of 170 or more pass with the limit unchanged.
+Touches: test/public-pages.test.ts.
