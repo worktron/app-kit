@@ -89,6 +89,7 @@ public final class Updates {
         menuItem = NSMenuItem(title: "", action: #selector(MenuTarget.chosen), keyEquivalent: "")
         menuItem.target = target
         target.onChoose = { [weak self] in self?.choose() }
+        target.canChoose = { [weak self] in self?.item.isEnabled ?? false }
         show()
         if !released { log("this build was not made by app-kit mac release, so it never asks the feed") }
     }
@@ -213,10 +214,17 @@ public final class Updates {
 
 /// The menu item's target, since an NSMenuItem's action needs an Objective-C object.
 @MainActor
-private final class MenuTarget: NSObject {
+private final class MenuTarget: NSObject, NSMenuItemValidation {
     var onChoose: () -> Void = {}
+    var canChoose: () -> Bool = { true }
 
     @objc func chosen(_ sender: Any?) {
         onChoose()
+    }
+
+    /// Asked each time the menu opens, unless the app turned `autoenablesItems` off: a menu enables an item whose target
+    /// answers its action, whatever `isEnabled` was set to, unless this says no.
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        canChoose()
     }
 }

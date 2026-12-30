@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Testing
 @testable import AppUpdates
 
@@ -36,6 +36,32 @@ func made(released: Bool = true) -> (Updates, StandInEngine, Clock, () -> [Strin
         updates.choose()
         #expect(engine.quiet == 0 && engine.asked == 0)
         #expect(lines().contains { $0.contains("never asks the feed") })
+    }
+
+    /// A menu that enables its own items, as every AppKit menu does unless told not to, asks the item's target each time
+    /// it opens, and `update()` asks as opening does.
+    @Test func anOpenMenuGreysTheItemOutWhenItCannotBeChosen() {
+        // Without an app object a menu disables every item. This one is background-only and never runs, so nothing shows.
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        func opened(_ updates: Updates) -> Bool {
+            let menu = NSMenu()
+            menu.addItem(updates.menuItem)
+            #expect(menu.autoenablesItems)
+            menu.update()
+            defer { menu.removeAllItems() }
+            return updates.menuItem.isEnabled
+        }
+        #expect(!opened(made(released: false).0))
+        let (updates, _, _, _) = made()
+        #expect(opened(updates))
+        updates.choose()
+        #expect(updates.item == .checking)
+        #expect(!opened(updates))
+        updates.found(version: "1.3.0") {}
+        #expect(opened(updates))
+        updates.choose()
+        #expect(updates.item == .installing(version: "1.3.0"))
+        #expect(!opened(updates))
     }
 
     @Test func theReleaseMarkIsInfoPlistsBoolean() {
