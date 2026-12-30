@@ -131,6 +131,24 @@ describe('what a process used between two readings, in cores', () => {
   });
 });
 
+describe('a helper that ended and that its parent has not reaped yet', () => {
+  // Recorded on macOS 27.2.1 around a child of 0.40 s of CPU that its parent left unreaped: ps's two lines, the reader's
+  // answer for the ended child, and the parent's child time before and after the reap, all as they came.
+  const ENDED = '34377 34283   501   0:00.00   0.0      0 <defunct>\n';
+  const PARENT = '34283 34200   501   0:00.06   0.0  16864 Python\n';
+  const helper = use(0.402218875);
+  const parent = (child: number) => use(0.067792375, child);
+
+  test('its time is taken off when its parent is charged for it, so no window shows a spike', () => {
+    const running = reading(0, [row(34283, 34200), row(34377, 34283)], [[34283, parent(0.049665041)], [34377, use(0.4)]]);
+    const ended = reading(WINDOW, parsePs(PARENT + ENDED), [[34283, parent(0.049665041)], [34377, helper]]);
+    const reaped = reading(2 * WINDOW, parsePs(PARENT), [[34283, parent(0.451883916)]]);
+    expect(ended.rows.map((r) => r.pid)).toEqual([34283, 34377]);
+    expect(coresBetween(running, ended, ME).get(34283)).toEqual(cores(0, 0));
+    expect(coresBetween(ended, reaped, ME).get(34283)!.finishedChildrenCores).toBeCloseTo(0, 6);
+  });
+});
+
 describe('a process that ends between ps and the reader', () => {
   test('listed by the second ps, gone before the second reader: it is gone, its old time taken from its parent, never counted again by ps', () => {
     // The child (11) had used 100 seconds before the window, 1 inside it, and ended after ps listed it.
@@ -171,7 +189,7 @@ describe('reading ps', () => {
     const text = [
       '  771     1    88 771:18.84  12.5 409600 /System/Library/WindowServer',
       '   12     1   501   0:00.01   0.0   2048 postgres: io worker 0',
-      '   13     1   501         -   0.0      0 zombie',
+      '   13     1   501         -   0.0      0 no time',
       '',
     ].join('\n');
     expect(parsePs(text)).toEqual([

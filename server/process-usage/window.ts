@@ -49,7 +49,7 @@ export function psArguments(program: 'path' | 'name' = 'path'): string[] {
   return program === 'name' ? ['-A', '-c', '-o', COLUMNS] : ['-A', '-o', COLUMNS];
 }
 
-/** `ps`'s time, [[dd-]hh:]mm:ss.cc such as 771:18.84, as seconds, or null for anything else (a zombie's `-`). */
+/** `ps`'s time, [[dd-]hh:]mm:ss.cc such as 771:18.84, as seconds, or null for anything else. */
 export function parseCpuTime(text: string): number | null {
   const m = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+(?:\.\d+)?)$/.exec(text);
   if (!m) return null;
@@ -57,8 +57,10 @@ export function parseCpuTime(text: string): number | null {
 }
 
 /**
- * The output of `ps` run with psArguments. A line with no time, a zombie's, is left out. Under a locale such as de_DE
- * `ps` prints pcpu with a comma (22,1) and the time still with a point, so pcpu takes either.
+ * The output of `ps` run with psArguments. A line with no time is left out. A process that ended and that its parent has
+ * not reaped yet is kept: `ps` prints it as `<defunct>` with a time of 0:00.00, and readProcessUsage still reads its real
+ * time, so coresBetween takes that off its parent in the window that reaps it. Under a locale such as de_DE `ps` prints
+ * pcpu with a comma (22,1) and the time still with a point, so pcpu takes either.
  */
 export function parsePs(text: string): ProcessRow[] {
   const rows: ProcessRow[] = [];
