@@ -1,7 +1,10 @@
 // app-kit/server/ask-model: which way a question goes from each kind of server, what the sign-in's Claude Code is
 // started with, what the key's request holds, the daily limit on both ways, and the line each call writes. The runner and
 // the API client are stand-ins: no test here calls a model.
-import { describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, jest, test } from 'bun:test';
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type Anthropic from '@anthropic-ai/sdk';
 import { spawnRunner } from '../server/ask-model/sign-in.ts';
 import {
@@ -188,6 +191,120 @@ describe('the sign-in way', () => {
   test('the real runner says Claude Code did not start when it is not there', async () => {
     const missing = spawnRunner(['/nonexistent/claude-for-this-test'], '', {}, 5000);
     await expect(missing).rejects.toBeInstanceOf(NotStarted);
+  });
+
+  describe('Claude Code that does not stop when asked', () => {
+    // The test moves the clock, once the shell has written that it is up, so the signal never comes before its trap is set.
+    beforeEach(() => void jest.useFakeTimers());
+    afterEach(() => void jest.useRealTimers());
+
+    /** A shell command that writes its own id and that of what it started to `pids`, and waits. */
+    const stuck = (script: string) => {
+      const pids = join(mkdtempSync(join(tmpdir(), 'ask-model-')), 'pids');
+      return { command: ['sh', '-c', `${script} & echo $$ $! > "$0.part"; mv "$0.part" "$0"; wait`, pids], pids };
+    };
+    // The shell ignores the stop signal, and so does the sleep it starts, which holds the output open as it does.
+    const ignoresStop = 'trap "" TERM; sleep 60';
+    const env = { PATH: process.env.PATH };
+    // Bun.sleep waits on the clock the test holds, so this lets the process's own events run between looks instead.
+    const until = async (done: () => boolean) => {
+      while (!done()) {
+        Bun.sleepSync(5);
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    };
+    const running = (pid: number) => {
+      try {
+        return process.kill(pid, 0);
+      } catch {
+        return false;
+      }
+    };
+    /** Waits until the shell and what it started have both ended. */
+    const allEnded = async (pids: string) => {
+      for (const pid of readFileSync(pids, 'utf8').trim().split(' ')) await until(() => !running(Number(pid)));
+    };
+
+    test('is ended by force with what it started, and the next question runs', async () => {
+      const { command, pids } = stuck(ignoresStop);
+      const runner: Runner = (_cmd, ...rest) => spawnRunner(command, ...rest);
+      const slots: Slots = { free: 1, waiting: [] };
+      const { options, spend } = setup({ env: { ...MAC_DEV, ...env }, runner, slots });
+      const first = noAnswer(askModel({ ...question, timeoutMs: 60_000 }, options));
+      const next = askModel(question, { ...options, runner: recordingRunner().runner });
+      await until(() => existsSync(pids));
+      jest.advanceTimersByTime(60_000);
+      jest.advanceTimersByTime(5_000);
+      expect((await first).message).toBe('Claude gave no answer through the sign-in: stopped after 60s with no answer.');
+      expect((await next).text).toBe('Matter first.');
+      expect(slots).toEqual({ free: 1, waiting: [] });
+      // It may have been billed, so it keeps the most it could cost, beside the next one's real cost.
+      expect(spend.dollars).toBeGreaterThan(0.021);
+      await allEnded(pids);
+    });
+
+    test('ends at its limit with a question it never read, too long to hand over at once', async () => {
+      const { command, pids } = stuck(ignoresStop);
+      const run = spawnRunner(command, 'x'.repeat(4_000_000), env, 60_000);
+      await until(() => existsSync(pids));
+      jest.advanceTimersByTime(60_000);
+      jest.advanceTimersByTime(5_000);
+      expect((await run).timedOut).toBe(true);
+      await allEnded(pids);
+    });
+
+    test('and what it started that outlives its own end is ended by force after it', async () => {
+      // The shell ends at the signal; its child ignores it and has let go of the output, so the answer does not wait on it.
+      const { command, pids } = stuck('(trap "" TERM; exec sleep 60 >/dev/null 2>&1 </dev/null)');
+      const run = spawnRunner(command, '', env, 60_000);
+      await until(() => existsSync(pids));
+      const child = Number(readFileSync(pids, 'utf8').split(' ')[1]);
+      // The child's trap is set by the time it has become the sleep.
+      await until(() => Bun.spawnSync(['ps', '-o', 'command=', '-p', String(child)]).stdout.toString().startsWith('sleep'));
+      jest.advanceTimersByTime(60_000);
+      expect((await run).timedOut).toBe(true);
+      expect(running(child)).toBe(true);
+      jest.advanceTimersByTime(5_000);
+      await allEnded(pids);
+    });
+  });
+
+  /** A process asking through a stand-in for Claude Code, ended by `end` once that is up; how it ended, and that the stand-in did too. */
+  async function askingProcess(end: string, handler = '') {
+    const pids = join(mkdtempSync(join(tmpdir(), 'ask-model-')), 'pids');
+    const script = `
+      const { spawnRunner } = await import(${JSON.stringify(join(import.meta.dir, '../server/ask-model/sign-in.ts'))});
+      const { existsSync } = await import('node:fs');
+      ${handler}
+      void spawnRunner(['sh', '-c', 'echo $$ > "$0.part"; mv "$0.part" "$0"; exec sleep 60', ${JSON.stringify(pids)}], '', process.env, 60_000);
+      while (!existsSync(${JSON.stringify(pids)})) await Bun.sleep(5);
+      ${end}`;
+    const asking = Bun.spawn(['bun', '-e', script], { stdout: 'ignore' });
+    await asking.exited;
+    const pid = Number(readFileSync(pids, 'utf8'));
+    for (;;) {
+      try {
+        process.kill(pid, 0);
+      } catch {
+        return { code: asking.exitCode, signal: asking.signalCode };
+      }
+      await Bun.sleep(5);
+    }
+  }
+
+  test('a server that exits stops the Claude Code it is waiting on', async () => {
+    expect(await askingProcess('process.exit(0);')).toEqual({ code: 0, signal: null });
+  });
+
+  test('so does a script ended by Ctrl-C, a stop or a closed terminal, which still ends by that signal', async () => {
+    const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+    const ended = await Promise.all(signals.map((signal) => askingProcess(`process.kill(process.pid, '${signal}');`)));
+    expect(ended.map((each) => each.signal)).toEqual([...signals]);
+  });
+
+  test("a signal the app handles stays the app's, and its own exit stops Claude Code", async () => {
+    const ended = await Promise.all(['on', 'once'].map((listen) => askingProcess("process.kill(process.pid, 'SIGTERM');", `process.${listen}('SIGTERM', () => setTimeout(() => process.exit(3), 1));`)));
+    expect(ended).toEqual([{ code: 3, signal: null }, { code: 3, signal: null }]);
   });
 
   test('runs two at once in a server and queues the rest', async () => {

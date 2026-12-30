@@ -6,6 +6,8 @@
 // used: it never reads the sign-in, and Anthropic says it will become print mode's default, which is why the command
 // names --safe-mode.
 
+import { STOP_SIGNALS } from '../../command-line/run';
+
 /**
  * The variables that send Claude Code anywhere but the account's own sign-in: an API key or token that bills in its
  * place, another base URL, or a cloud provider. In print mode an ANTHROPIC_API_KEY silently wins over the sign-in
@@ -51,25 +53,90 @@ export function signInEnv(env: Record<string, string | undefined>, maxTokens: nu
 /** Claude Code never started, so nothing reached Claude; a runner throws it so the day's limit holds nothing for the call. */
 export class NotStarted extends Error {}
 
-export const spawnRunner: Runner = async (cmd, stdin, env, timeoutMs) => {
-  let child;
+/** Why a question past its limit has no answer, on both ways. */
+export const stoppedAfter = (timeoutMs: number) => `stopped after ${Math.round(timeoutMs / 1000)}s with no answer`;
+
+/** How long a run past its limit has between the polite stop signal and the forced one. */
+const GRACE_MS = 5_000;
+
+/** Signals a run's process group, Claude Code and what it started; false when nothing is left of it. */
+function signalGroup(pid: number, signal: NodeJS.Signals | 0): boolean {
   try {
-    child = Bun.spawn({ cmd, env, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' });
+    return process.kill(-pid, signal);
+  } catch {
+    return false;
+  }
+}
+
+/** The runs under way. Each is in a group of its own, out of reach of what stops the asking process's, so that stops them as it ends. */
+const runs = new Set<number>();
+const stopRuns = () => {
+  for (const pid of runs) signalGroup(pid, 'SIGTERM');
+};
+/** A signal that ends the process at once skips its exit listeners. One the app handles is the app's: its exit stops the runs. */
+const onSignal = (signal: NodeJS.Signals) => {
+  if (process.listenerCount(signal) > 1) return;
+  stopRuns();
+  process.off(signal, onSignal);
+  process.kill(process.pid, signal);
+};
+function addRun(pid: number): void {
+  if (runs.size === 0) {
+    process.on('exit', stopRuns);
+    // First in line, since a listener the app added with `once` is gone from the count by the time it runs.
+    for (const signal of STOP_SIGNALS) process.prependListener(signal, onSignal);
+  }
+  runs.add(pid);
+}
+function removeRun(pid: number): void {
+  runs.delete(pid);
+  if (runs.size > 0) return;
+  process.off('exit', stopRuns);
+  for (const signal of STOP_SIGNALS) process.off(signal, onSignal);
+}
+
+/**
+ * Runs Claude Code. Past `timeoutMs` its whole process group gets the stop signal, then the forced one after the
+ * grace, and the run ends then whatever still holds its output or has not read the question.
+ */
+export const spawnRunner: Runner = async (cmd, stdin, env, timeoutMs) => {
+  let child: Bun.Subprocess<'pipe', 'pipe', 'pipe'>;
+  try {
+    child = Bun.spawn({ cmd, env, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', detached: true });
   } catch (error) {
     throw new NotStarted(error instanceof Error ? error.message : String(error));
   }
+  const { pid } = child;
+  addRun(pid);
   let timedOut = false;
+  let grace: ReturnType<typeof setTimeout> | undefined;
+  const stopped: RunResult = { code: -1, out: '', err: '', timedOut: true };
+  const forced = Promise.withResolvers<RunResult>();
   const timer = setTimeout(() => {
     timedOut = true;
-    child.kill();
+    signalGroup(pid, 'SIGTERM');
+    grace = setTimeout(() => {
+      signalGroup(pid, 'SIGKILL');
+      forced.resolve(stopped);
+    }, GRACE_MS);
   }, timeoutMs);
-  try {
+  const run = async (): Promise<RunResult> => {
     child.stdin.write(stdin);
     await child.stdin.end();
     const [out, err] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);
     return { code: await child.exited, out: out.trim(), err: err.trim(), timedOut };
+  };
+  try {
+    return await Promise.race([run(), forced.promise]);
+  } catch (error) {
+    // Stopped before it had read the question, its input breaks; that is the limit's doing, not a fault of its own.
+    if (timedOut) return stopped;
+    throw error;
   } finally {
     clearTimeout(timer);
+    // The forced signal stays due while anything that ignored the polite one is left.
+    if (!signalGroup(pid, 0)) clearTimeout(grace);
+    removeRun(pid);
   }
 };
 
@@ -88,7 +155,7 @@ const firstLine = (text: string) => text.split('\n').map((line) => line.trim()).
 
 /** The answer in a run's output, or Claude Code's own reason there is none. */
 export function signInAnswerOf(run: RunResult, request: SignInRequest, timeoutMs: number): SignInAnswer | { why: string } {
-  if (run.timedOut) return { why: `stopped after ${Math.round(timeoutMs / 1000)}s with no answer` };
+  if (run.timedOut) return { why: stoppedAfter(timeoutMs) };
   const exit = run.code === 0 ? '' : `, exit ${run.code}`;
   let envelope: Envelope;
   try {
