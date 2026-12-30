@@ -112,6 +112,32 @@ describe('showLink', () => {
     expect(await showLink('https://example.com/inbox')).toEqual({ how: 'new-tab', tabsUnreadable: true })
   })
 
+  test('when the tab showing the link closes as it is brought forward, or its window cannot be raised, the link opens in a new tab', async () => {
+    const link = 'https://example.com/inbox'
+    const front = addWindow()
+    addTab({ windowId: front.id, url: 'https://example.com/other', active: true })
+    const closing = addTab({ windowId: front.id, url: link })
+    const update = spyOn(chrome.tabs, 'update').mockImplementationOnce(async () => {
+      shim.tabs.delete(closing.id)
+      throw new Error(`No tab with id: ${closing.id}.`)
+    })
+    try {
+      expect(await showLink(link)).toEqual({ how: 'new-tab' })
+    } finally {
+      update.mockRestore()
+    }
+    expect([...shim.tabs.values()].filter((tab) => tab.url === link)).toMatchObject([{ windowId: front.id, active: true }])
+
+    const raise = spyOn(chrome.windows, 'get').mockImplementationOnce(async () => {
+      throw new Error(`No window with id: ${front.id}.`)
+    })
+    try {
+      expect(await showLink(link)).toEqual({ how: 'new-tab' })
+    } finally {
+      raise.mockRestore()
+    }
+  })
+
   test('a refusal from Chrome is answered failed, never thrown', async () => {
     addTab({ url: 'https://example.com/other', active: true })
     const refused = spyOn(chrome.tabs, 'create').mockImplementation(async () => {

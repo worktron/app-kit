@@ -1,7 +1,8 @@
 // Showing a link: a tab already showing its address comes forward, with its
 // window raised (and brought back when minimized), before a new tab opens.
-// Otherwise it opens in a new tab of the profile's last focused window, or in
-// a new window when the profile has none, and that window is focused.
+// Otherwise, or when Chrome will not bring that tab forward, it opens in a new
+// tab of the profile's last focused window, or in a new window when the
+// profile has none, and that window is focused.
 //
 // Chrome gives a tab's address only to an extension holding the "tabs"
 // permission or access to that page's site, and ignores tabs.query's url
@@ -45,6 +46,21 @@ export function showable(url) {
 async function raise(windowId) {
   const window = await chrome.windows.get(windowId);
   await chrome.windows.update(windowId, { focused: true, ...(window.state === "minimized" ? { state: "normal" } : {}) });
+}
+
+/**
+ * Brings a tab forward in its window. False when Chrome refuses, as for a tab that has just closed or is being dragged.
+ * @param {number} tabId
+ * @param {number} windowId
+ */
+async function bringForward(tabId, windowId) {
+  try {
+    await chrome.tabs.update(tabId, { active: true });
+    await raise(windowId);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function lastFocusedWindow() {
@@ -102,11 +118,7 @@ async function show(address, { skip = () => false, open = (_url, opening) => ope
     const tabs = await chrome.tabs.query({});
     const existing = tabs.find((tab) => (tab.url === address || tab.pendingUrl === address) && !skip(tab));
     const said = unreadable ? { tabsUnreadable: /** @type {const} */ (true) } : {};
-    if (existing?.id !== undefined) {
-      await chrome.tabs.update(existing.id, { active: true });
-      await raise(existing.windowId);
-      return { how: "existing-tab", ...said };
-    }
+    if (existing?.id !== undefined && (await bringForward(existing.id, existing.windowId))) return { how: "existing-tab", ...said };
     const window = await lastFocusedWindow();
     if (window?.id === undefined) {
       await open(address, async () => (await chrome.windows.create({ url: address, focused: true }))?.tabs?.[0]?.id);
