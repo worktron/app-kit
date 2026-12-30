@@ -18,6 +18,17 @@ export type EveryOptions = {
 };
 
 /**
+ * How long ago this was called, by whichever of two clocks says longer. The wall clock can be set back, which would hold
+ * the next run for as long as it moved; performance.now() only counts forward, but on some systems not while the
+ * computer sleeps, which would hold a job that came due in its sleep for up to an interval more.
+ */
+function startClock(): () => number {
+  const wall = Date.now();
+  const forward = performance.now();
+  return () => Math.max(Date.now() - wall, performance.now() - forward);
+}
+
+/**
  * Runs `job` every `intervalMs`, never two runs at once: the next run is set only once the last has settled, for one
  * interval after the last one started, or at once when the last took longer than that, so a due run is never skipped
  * and a slow one is never stacked. A run that throws is written with the job's name and the next run still happens.
@@ -37,20 +48,20 @@ export function every(
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let running: Promise<void> | undefined;
-  const schedule = (at: number) => {
-    timer = setTimeout(() => void (running = run()), Math.max(0, at - Date.now()));
+  const schedule = (delayMs: number) => {
+    timer = setTimeout(() => void (running = run()), Math.max(0, delayMs));
   };
   const run = async () => {
-    const started = Date.now();
+    const sinceStart = startClock();
     try {
       await job();
     } catch (error) {
       print(`${name} failed: ${errorForLog(error)}`);
     }
     running = undefined;
-    if (!stopped) schedule(started + intervalMs);
+    if (!stopped) schedule(intervalMs - sinceStart());
   };
-  schedule(Date.now() + (runAtStart ? 0 : intervalMs));
+  schedule(runAtStart ? 0 : intervalMs);
   return async () => {
     stopped = true;
     clearTimeout(timer);

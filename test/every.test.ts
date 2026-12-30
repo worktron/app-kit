@@ -1,6 +1,6 @@
 // A job on a clock (app-kit/server/every), on Bun's fake clock: never two runs at once, a failure written and the
 // next run still made, and a stop that waits for the run in progress.
-import { afterEach, beforeEach, expect, jest, test } from 'bun:test';
+import { afterEach, beforeEach, expect, jest, setSystemTime, test } from 'bun:test';
 import { every, LONGEST_DELAY_MS } from '../server/every';
 
 const INTERVAL = 1_000;
@@ -64,6 +64,38 @@ test('a run slower than its interval is never overlapped: the next starts once i
   expect(runs).toHaveLength(3);
   expect(printed).toEqual([]);
   runs[2]!.end();
+  await stop();
+});
+
+/** Moves the wall clock alone, as a person or a time server does: the clock that only counts forward stays where it is. */
+const moveWallClock = (ms: number) => setSystemTime(new Date(Date.now() + ms));
+
+test('the clock set back an hour during a run leaves the next one interval after that run started', async () => {
+  const { runs, job } = heldJob();
+  const stop = every('readings', INTERVAL, job);
+  await advance(INTERVAL);
+  expect(runs).toHaveLength(1);
+  await advance(INTERVAL / 4);
+  moveWallClock(-60 * 60_000);
+  runs[0]!.end();
+  await advance(INTERVAL - INTERVAL / 4 - 1);
+  expect(runs).toHaveLength(1);
+  await advance(1);
+  expect(runs).toHaveLength(2);
+  runs[1]!.end();
+  await stop();
+});
+
+test('a run the computer slept through is followed at once, though the clock that only counts forward may stop in sleep', async () => {
+  const { runs, job } = heldJob();
+  const stop = every('digest', INTERVAL, job);
+  await advance(INTERVAL);
+  expect(runs).toHaveLength(1);
+  moveWallClock(60 * 60_000);
+  runs[0]!.end();
+  await advance(1);
+  expect(runs).toHaveLength(2);
+  runs[1]!.end();
   await stop();
 });
 
