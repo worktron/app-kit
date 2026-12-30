@@ -1854,3 +1854,19 @@ Goal: the extension's own tests write only to their scratch folders when a git h
 Seen by reading, in the review of the same fault's fix in extension/harness/index.ts on 2026-12-29; not run here. How often: every time a hook runs these tests, and no hook in this repository does today. To reproduce, only ever against a scratch repository: set GIT_DIR and GIT_INDEX_FILE to its .git and index, run `bun test extension/test/listing.test.ts`, and read its log. One shared test helper that runs git without the variables `git rev-parse --local-env-vars` lists, as the harness does, would fix them all.
 
 Done when: each of those files, run with GIT_DIR and GIT_INDEX_FILE naming a scratch repository, leaves that repository's log and index as they were, held by a test.
+
+## offline-audio-webkit-slow-start · Fault: the WebKit offline audio test runs out of its 30 seconds on a busy Mac
+Goal: this is a fault. It stopped a landing on 2026-12-29 whose change does not touch the test.
+
+What fails: web/e2e/offline-audio.e2e.ts, webkit, "a page plays its whole graph through the kit and no output device opens, which it does without the kit", in the step "play without the kit until the record sees this test's browser open an output": "Test timeout of 30000ms exceeded", then "browserType.launch: Target page, context or browser has been closed". The process of the test's second WebKit had started, and Playwright was still waiting for it when the 30 seconds ended.
+
+How often: once in the one whole run of scripts/e2e.sh this thread saw on the owner's Mac, at load 148 to 198 with two Playwright workers; the other 225 tests passed. The same suite passed whole on an idle Mac earlier that evening, where this test took 9.6 seconds.
+
+What is known: the test makes a copy of WebKit of its own and starts it twice, once with the kit's audio and once without, inside one 30-second limit. The file's own comment says a copy made for one run takes seconds to make and more to start the first time, on a busy Mac most of a test's 30. The next WebKit test, which makes a copy again after the failure, took 24.3 seconds. Not known: how the 30 seconds split between the copy, the first start and the second. Ruled out: the branch that landed changed no web code and no test under web/e2e.
+
+To reproduce: run `bash scripts/e2e.sh offline-audio.e2e.ts` on the Mac's ordinary busy load, never a load made on purpose on a Mac other sessions use.
+
+Likely fix: make and first start the copy in the file's set-up, outside any test's limit, or make the run with the kit and the run without it two tests. Never a longer limit.
+
+Done when: the test's time is known step by step, the copy is made and first started outside its limit, and ten runs of the file at a load of 150 or more pass.
+Touches: web/e2e/offline-audio.e2e.ts.
