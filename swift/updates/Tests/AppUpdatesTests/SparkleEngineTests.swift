@@ -68,6 +68,16 @@ final class SparkleRun {
         #expect(engine.updater(named, willInstallUpdateOnQuit: item(version)) { self.installs += 1 })
     }
 
+    /// A quiet check found nothing newer, which Sparkle tells its delegate before it ends.
+    func findsNothing() {
+        (engine as SPUUpdaterDelegate).updaterDidNotFindUpdate?(named)
+    }
+
+    /// What the engine put off to the next turn of the run loop has run.
+    func nextTurn() async {
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+    }
+
     /// Sparkle's word that it is about to ask the app to quit, which it gives once a session.
     func asksTheAppToQuit() {
         (engine as SPUUpdaterDelegate).updaterWillRelaunchApplication?(named)
@@ -96,6 +106,91 @@ final class SparkleRun {
         #expect(run.updates.menuItem.title == "Could Not Update to 1.3.0, Try Again")
         run.updates.choose()
         #expect(run.sparkle.asked == 2)
+    }
+
+    /// A version the person's own check found, and never chosen: Sparkle has downloaded nothing when it shows one, and
+    /// opens no other check until it is answered. The quiet check that follows downloads it and says it goes in at quit.
+    @Test func anUpdateFoundByHandIsDownloadedToGoInAtQuit() async {
+        let run = SparkleRun()
+        run.personChecks()
+        run.shows("1.3.0", .notDownloaded, byPerson: true)
+        #expect(run.answers == [.dismiss])
+        #expect(run.updates.menuItem.title == "Update to 1.3.0")
+        run.engine.dismissUpdateInstallation()
+        #expect(run.sparkle.quiet == 0)
+        run.ends(.updates)
+        await run.nextTurn()
+        #expect(run.sparkle.quiet == 1)
+        #expect(run.updates.menuItem.title == "Update to 1.3.0")
+        run.downloads("1.3.0")
+        #expect(run.updates.menuItem.title == "Update to 1.3.0")
+        #expect(run.installs == 0)
+        run.updates.choose()
+        #expect(run.installs == 1)
+        #expect(run.updates.menuItem.title == "Updating to 1.3.0…")
+    }
+
+    /// Chosen before its download is done, it goes in as soon as it is.
+    @Test func anUpdateFoundByHandAndChosenGoesInOnceDownloaded() async {
+        let run = SparkleRun()
+        run.personChecks()
+        run.shows("1.3.0", .notDownloaded, byPerson: true)
+        run.updates.choose()
+        run.engine.dismissUpdateInstallation()
+        run.ends(.updates)
+        await run.nextTurn()
+        #expect(run.sparkle.quiet == 1)
+        #expect(run.updates.menuItem.title == "Updating to 1.3.0…")
+        #expect(run.installs == 0)
+        run.downloads("1.3.0")
+        #expect(run.installs == 1)
+        #expect(run.updates.menuItem.title == "Updating to 1.3.0…")
+    }
+
+    /// Where installing needs a password, Sparkle's quiet check downloads the version and then shows it, since only
+    /// choosing it may bring up the prompt.
+    @Test func anUpdateFoundByHandThatNeedsAPasswordWaitsToBeChosen() async {
+        for chosenEarly in [false, true] {
+            let run = SparkleRun()
+            run.personChecks()
+            run.shows("1.3.0", .notDownloaded, byPerson: true)
+            run.engine.dismissUpdateInstallation()
+            run.ends(.updates)
+            await run.nextTurn()
+            if chosenEarly { run.updates.choose() }
+            run.shows("1.3.0", .downloaded, byPerson: false)
+            #expect(run.answers == (chosenEarly ? [.dismiss, .install] : [.dismiss]))
+            if !chosenEarly { run.updates.choose() }
+            #expect(run.answers == [.dismiss, .install])
+            run.engine.dismissUpdateInstallation()
+            run.ends(.updatesInBackground, .installationCanceledError)
+            #expect(run.updates.menuItem.title == "Could Not Update to 1.3.0, Try Again")
+        }
+    }
+
+    /// The download failing, the version gone from the feed, or the quiet check ending with no word: what was offered
+    /// goes, or, once chosen, says it did not go in. Nothing is left waiting.
+    @Test func anUpdateFoundByHandThatCannotBeDownloadedIsNotLeftWaiting() async {
+        let ends: [(String, (SparkleRun) -> Void)] = [
+            ("the download failed", { $0.ends(.updatesInBackground, .downloadError) }),
+            ("the feed no longer has it", { $0.findsNothing(); $0.ends(.updatesInBackground, .noUpdateError) }),
+            ("the check ended", { $0.ends(.updatesInBackground) }),
+        ]
+        for (why, end) in ends {
+            for chosen in [false, true] {
+                let run = SparkleRun()
+                run.personChecks()
+                run.shows("1.3.0", .notDownloaded, byPerson: true)
+                run.engine.dismissUpdateInstallation()
+                run.ends(.updates)
+                await run.nextTurn()
+                if chosen { run.updates.choose() }
+                end(run)
+                #expect(run.updates.menuItem.title == (chosen ? "Could Not Update to 1.3.0, Try Again" : "Check for Updates…"), "\(why), chosen: \(chosen)")
+                run.updates.choose()
+                #expect(run.sparkle.asked == 2, "\(why), chosen: \(chosen)")
+            }
+        }
     }
 
     /// A quiet check's update chosen, and the quit it asks for refused, as by a person keeping unsaved work. Sparkle says

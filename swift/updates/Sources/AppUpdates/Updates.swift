@@ -44,7 +44,7 @@ public final class Updates {
     /// Makes the engine at the first check; the public init sets Sparkle's once `self` exists.
     @ObservationIgnored private var makeEngine: () -> UpdateEngine?
     @ObservationIgnored private var lastQuietCheck: Date?
-    /// Installs the update offered and restarts into it.
+    /// Installs the update offered and restarts into it; nil while it is still downloading.
     @ObservationIgnored private var install: (() -> Void)?
     /// The update offered is ready and the app was asked to quit for it, so choosing it only asks again.
     @ObservationIgnored private var askedToQuit = false
@@ -119,11 +119,16 @@ public final class Updates {
         engine.checkQuietly()
     }
 
-    /// The menu item chosen: installs the update offered, or checks and shows the answer in place.
+    /// The menu item chosen: installs the update offered, once it is downloaded if it is not yet, or checks and shows the
+    /// answer in place.
     public func choose() {
         switch item {
         case let .ready(version):
-            guard let install else { return }
+            guard let install else {
+                set(.installing(version: version))
+                log("installing \(version) and restarting once it is downloaded, as chosen")
+                return
+            }
             if askedToQuit {
                 log("asking the app to quit again to install \(version), as chosen")
                 install()
@@ -160,13 +165,20 @@ public final class Updates {
         set(.checking)
     }
 
-    /// A newer build, downloaded or found, and how to install it.
-    func found(version: String, install: @escaping () -> Void) {
-        self.install = install
-        askedToQuit = false
+    /// A newer build and how to install it, or no `install` when the person's check found it and a quiet check will
+    /// download it: it is on offer meanwhile, and one chosen before its download is done installs as soon as it is.
+    func found(version: String, install: (() -> Void)?) {
         asked = false
+        askedToQuit = false
+        if case .installing = item, let install {
+            set(.installing(version: version))
+            log("downloaded \(version), installing it and restarting, as chosen")
+            install()
+            return
+        }
+        self.install = install
         set(.ready(version: version))
-        log("found \(version), offering it")
+        log(install == nil ? "found \(version), offering it while it downloads" : "found \(version), offering it")
     }
 
     /// The update chosen is ready to go in and the app is being asked to quit for it. Nothing says whether an app refuses,
@@ -185,6 +197,14 @@ public final class Updates {
     func notFound() {
         let wasAsked = asked
         asked = false
+        switch item {
+        case .ready, .installing:
+            // The check that was to download the version offered.
+            failed("the feed has nothing newer than \(version) now")
+            return
+        default:
+            break
+        }
         if wasAsked {
             set(.upToDate(name: name, version: self.version))
             log("up to date at \(version)")
@@ -219,8 +239,8 @@ public final class Updates {
         }
     }
 
-    /// Sparkle ended its session with nothing more to show: a check with no answer, or an update chosen that will not
-    /// install, as when the person cancels the Mac's password prompt, which Sparkle reports in no other way.
+    /// Sparkle ended its session with nothing more to show: a check with no answer, an offer that can no longer install,
+    /// or an update chosen that will not, as when the person cancels the Mac's password prompt, which Sparkle reports in no other way.
     func ended() {
         asked = false
         switch item {
@@ -229,6 +249,8 @@ public final class Updates {
         case let .installing(version):
             set(.failed(version: version))
             log("did not update to \(version): it ended before it installed, as when the password prompt is canceled")
+        case .ready:
+            failed("its check ended")
         default:
             break
         }

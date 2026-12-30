@@ -1,8 +1,10 @@
 /*
  * The updates piece end to end, off the screen: `app-kit mac release` (swift/mac-release/release.ts) releases a fixture
  * app twice from a scratch checkout to a folder served over HTTP on this Mac, and a copy of the first release, started
- * as Finder starts an app, finds the second through Sparkle, takes it, restarts into it, and the new copy's Check for
- * Updates… says it is up to date.
+ * as Finder starts an app, finds the second through Sparkle, takes it, refuses the first quit it is asked for and is
+ * offered it again, takes it again, restarts into it, and the new copy's Check for Updates… says it is up to date. Then
+ * another copy of the first release finds the second by Check for Updates…, never chooses it and quits, and Sparkle puts
+ * it in place.
  *
  * Everything is real except 1Password: the run makes a self-signed code signing certificate in a keychain of its own
  * (never added to this user's search list, deleted at the end), which the keychain lookup (security) and codesign are
@@ -67,7 +69,11 @@ async function keychain(folder: string): Promise<string> {
 }
 
 /** Waits for one of `names` to appear in `folder`, or the bound, checking `check` on each look. */
-function waitFor(folder: string, names: string[], check: () => string | null): Promise<string> {
+const waitFor = (folder: string, names: string[], check: () => string | null) =>
+  waitUntil(folder, names.join(' or '), () => names.find((name) => existsSync(join(folder, name))), check);
+
+/** Waits for `find` to find something, asked each time `folder` changes and on a tick, or the bound; `what` names it. */
+function waitUntil(folder: string, what: string, find: () => string | undefined, check: () => string | null): Promise<string> {
   return new Promise((resolve, reject) => {
     const done = (fn: () => void) => {
       watcher.close();
@@ -78,13 +84,13 @@ function waitFor(folder: string, names: string[], check: () => string | null): P
     const look = () => {
       const problem = check();
       if (problem) return done(() => reject(new Error(problem)));
-      const found = names.find((name) => existsSync(join(folder, name)));
+      const found = find();
       if (found) done(() => resolve(found));
     };
     const watcher = watch(folder, look);
     // The frontmost app is sampled on a tick, since nothing announces it; the markers are also read on the watch.
     const sampler = setInterval(look, 500);
-    const bound = setTimeout(() => done(() => reject(new Error(`no ${names.join(' or ')} in ${BOUND_MS / 60_000} minutes`))), BOUND_MS);
+    const bound = setTimeout(() => done(() => reject(new Error(`no ${what} in ${BOUND_MS / 60_000} minutes`))), BOUND_MS);
     look();
   });
 }
@@ -117,6 +123,15 @@ async function updates(module: string, sparkle: string): Promise<void> {
   const published = join(place, 'published');
   const installed = join(place, 'installed');
   const app = join(installed, `${NAME}.app`);
+  const byHand = join(place, 'by-hand');
+  const byHandApp = join(byHand, `${NAME}.app`);
+  const versionOf = (bundle: string) => Bun.spawnSync(['plutil', '-extract', 'CFBundleShortVersionString', 'raw', join(bundle, 'Contents/Info.plist')]).stdout.toString().trim();
+  const startedIn = (folder: string) =>
+    existsSync(folder)
+      ? readdirSync(folder)
+          .filter((file) => file.startsWith('launched-'))
+          .map((file) => Number(readFileSync(join(folder, file), 'utf8')))
+      : [];
   const served: string[] = [];
   const server = Bun.serve({
     port: 0,
@@ -181,42 +196,52 @@ async function updates(module: string, sparkle: string): Promise<void> {
     // Through LaunchServices, by its path, in the background, as Finder starts an app: Sparkle's installer finds the
     // running copy through LaunchServices, and takes one started by its program file alone for an app that has quit.
     await must(['open', '-g', '-n', app]);
-    const ended = await waitFor(installed, ['checked', 'stopped'], () => {
+    const front = () => {
       const now = frontmost();
       return ours(now) && now !== before ? `${now} came to the front` : null;
-    });
+    };
+    const ended = await waitFor(installed, ['checked', 'stopped'], front);
     if (ended === 'stopped') throw new Error(`the fixture stopped: ${readFileSync(join(installed, 'stopped'), 'utf8')}`);
     const checked = readFileSync(join(installed, 'checked'), 'utf8');
-    const version = Bun.spawnSync(['plutil', '-extract', 'CFBundleShortVersionString', 'raw', join(app, 'Contents/Info.plist')]).stdout.toString().trim();
+    const version = versionOf(app);
+    const refused = existsSync(join(installed, 'refused')) ? readFileSync(join(installed, 'refused'), 'utf8') : null;
     const problems = [
       !existsSync(join(installed, `launched-${next}`)) && `the update never started: no launched-${next}`,
       version !== next && `the installed copy is ${version}, not ${next}`,
+      refused !== `Update to ${next}` && `when the app refused to quit, the item said "${refused}"`,
       checked !== `${NAME} ${next} Is Up to Date` && `Check for Updates… said "${checked}"`,
       !served.includes(archiveName(NAME, next)) && `the server was never asked for ${archiveName(NAME, next)}`,
     ].filter(Boolean);
     if (problems.length > 0) throw new Error(problems.join('; '));
+    say(`the installed copy refused to quit once and was offered "${refused}" again`);
     say(`the installed copy updated itself to ${next}, restarted into it, and Check for Updates… said "${checked}"`);
+
+    // The second copy, once the first has quit: both have the one bundle identifier Sparkle's installer goes by.
+    for (const pid of startedIn(installed)) await exited(pid);
+    await must(['ditto', '-x', '-k', join(published, first), byHand]);
+    writeFileSync(join(byHand, 'by-hand'), '');
+    await must(['open', '-g', '-n', byHandApp]);
+    if ((await waitFor(byHand, ['downloaded', 'stopped'], front)) === 'stopped') throw new Error(`the fixture checking by hand stopped: ${readFileSync(join(byHand, 'stopped'), 'utf8')}`);
+    const offered = readFileSync(join(byHand, 'downloaded'), 'utf8');
+    if (offered !== `Update to ${next}`) throw new Error(`with the update found by hand downloaded, the item said "${offered}"`);
+    await waitUntil(byHand, `${next} in place after the quit`, () => (versionOf(byHandApp) === next ? next : undefined), front);
+    say(`another copy found ${next} by Check for Updates…, never chose it, quit, and is ${next} now`);
   } catch (error) {
     failure = error;
-    const log = join(installed, 'fixture.log');
     say(`the server was asked for: ${served.join(', ') || 'nothing'}`);
-    say(`the fixture's log:\n${existsSync(log) ? readFileSync(log, 'utf8').trim() : '(none)'}`);
+    for (const log of [join(installed, 'fixture.log'), join(byHand, 'fixture.log')]) if (existsSync(log)) say(`the fixture's log:\n${readFileSync(log, 'utf8').trim()}`);
   }
 
   // Each copy that started wrote its pid; it quits by itself once it has answered, and one that did not was started
   // by this run, so it is stopped.
-  const started = existsSync(installed)
-    ? readdirSync(installed)
-        .filter((file) => file.startsWith('launched-'))
-        .map((file) => Number(readFileSync(join(installed, file), 'utf8')))
-    : [];
+  const started = [...startedIn(installed), ...startedIn(byHand)];
   for (const pid of started) if (running(pid)) process.kill(pid, 'SIGTERM');
   // Its preferences are deleted only once every copy has exited, or a copy still quitting writes them back.
   for (const pid of started) await exited(pid);
   server.stop(true);
   if (signing) await runCommand(['security', 'delete-keychain', signing]);
   rmSync(place, { recursive: true, force: true });
-  await runCommand([LSREGISTER, '-u', app]);
+  for (const bundle of [app, byHandApp]) await runCommand([LSREGISTER, '-u', bundle]);
   // defaults empties the domain and cfprefsd forgets it; the empty file it leaves goes with the rest.
   await runCommand(['defaults', 'delete', id]);
   for (const folder of [`Library/Caches/${id}`, `Library/HTTPStorages/${id}`, `Library/HTTPStorages/${id}.binarycookies`, `Library/Preferences/${id}.plist`]) {

@@ -20,9 +20,11 @@ extension SPUUpdater: SparkleChecks {}
 /// it in place when the app quits. That driver is only used while `SUAllowsAutomaticUpdates` is on, so the release writes
 /// it into Info.plist, with `SUEnableAutomaticChecks` off so Sparkle schedules nothing of its own and never asks
 /// permission to check. Check for Updates… runs Sparkle's user-initiated check, whose answer comes to the driver's calls
-/// below. Every reply block Sparkle hands over is answered: at once, except a newer build found by the person's check,
-/// whose block waits for them to choose "Update to <version>". While it waits Sparkle's session stays open and later
-/// quiet checks find nothing to do, which is right, since the newest build is already on offer and also goes in at quit.
+/// below. A newer build that check finds is not downloaded yet, and Sparkle opens no other check until it is answered, so it
+/// is dismissed at once and a quiet check downloads it, while "Update to <version>" is on offer; an update that needs a
+/// password is downloaded the same way and then shown by Sparkle, whose reply block waits for the person to choose it,
+/// since answering brings up the prompt. While a downloaded build is on offer Sparkle's session stays open and later quiet
+/// checks find nothing to do: that build goes in at quit, and the app it opens looks for a newer one.
 @MainActor
 final class SparkleEngine: NSObject, UpdateEngine {
     private weak var updates: Updates?
@@ -31,6 +33,8 @@ final class SparkleEngine: NSObject, UpdateEngine {
     private var personWaiting = false
     /// The session running is a check the person asked for; Sparkle ends a quiet one the same way.
     private var personSession = false
+    /// A quiet check starts when the person's check ends, to download the version it found.
+    private var downloadsNext = false
     /// Installs the version the quiet check running has ready, each time it is called.
     private var quietInstall: (() -> Void)?
 
@@ -103,13 +107,21 @@ extension SparkleEngine: SPUUpdaterDelegate {
     /// copy started by running its program file is taken for one that has quit, and Sparkle installs over it at once,
     /// with no offer, ending the check with no error.
     func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: (any Error)?) {
+        if updateCheck == .updates, downloadsNext {
+            downloadsNext = false
+            // On the next turn, as below. A quiet check that began by itself meanwhile downloads it just as well.
+            DispatchQueue.main.async { [weak self] in self?.checkQuietly() }
+        }
         guard updateCheck == .updatesInBackground else { return }
         quietInstall = nil
         if let error = error as NSError?, !(error.domain == SUSparkleErrorDomain && error.code == Int(SUError.noUpdateError.rawValue)) {
             answered()
             updates?.failed(error.localizedDescription)
         }
-        guard personWaiting else { return }
+        guard personWaiting else {
+            updates?.ended()
+            return
+        }
         personWaiting = false
         // Sparkle ends the session after telling the delegate, so the person's check starts on the next turn.
         DispatchQueue.main.async { [weak self] in
@@ -134,7 +146,13 @@ extension SparkleEngine: SPUUserDriver {
     }
 
     func showUpdateFound(with appcastItem: SUAppcastItem, state: SPUUserUpdateState, reply: @escaping (SPUUserUpdateChoice) -> Void) {
-        updates?.found(version: appcastItem.displayVersionString) { reply(.install) }
+        if state.userInitiated && state.stage == .notDownloaded {
+            downloadsNext = true
+            updates?.found(version: appcastItem.displayVersionString, install: nil)
+            reply(.dismiss)
+        } else {
+            updates?.found(version: appcastItem.displayVersionString) { reply(.install) }
+        }
     }
 
     func showUpdateReleaseNotes(with downloadData: SPUDownloadData) {}
@@ -180,6 +198,8 @@ extension SparkleEngine: SPUUserDriver {
         // must not take back a check the person is waiting on.
         guard personSession else { return }
         personSession = false
+        // The version found is still on offer, and the next check downloads it.
+        guard !downloadsNext else { return }
         updates?.ended()
     }
 }
