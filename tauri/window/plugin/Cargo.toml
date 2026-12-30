@@ -53,9 +53,10 @@ reqwest = { version = "0.13", default-features = false }
 # the single-instance plugin, whose deep-link feature hands it on to the deep-link plugin (windows.rs).
 tauri-plugin-deep-link = "2"
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
-# Reads the window's minimum size back from the window, which Tauri cannot (src/fit.rs), and whether the icon's menu is
+# Reads the window's minimum size back from the window, which Tauri cannot, and the frame a person sees of it
+# (src/fit.rs, tests/opened_window.rs), and whether the icon's menu is
 # open (src/background.rs), and asks Windows which proxy an address goes through (src/windows_proxy.rs).
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinHttp", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Networking_WinHttp", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]
 tauri-plugin = { version = "2", features = ["build"] }

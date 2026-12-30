@@ -7,7 +7,10 @@
 //! bar and the Dock, and moved inside it, never below the app's own minimum size. A window that already fits is left
 //! exactly where it is, and a maximized or full-screen one, which the system already fits, is left alone.
 //!
-//! Every size and place is the whole window's, frame included, in the screen's pixels, as Tauri reports them.
+//! Every size and place is the whole window's, frame included, in the screen's pixels, as Tauri reports them. On Windows
+//! that frame has borders at its sides and bottom which Windows draws nothing in and takes the pointer's resizing in, 7
+//! pixels each at 100% scale, and a window snapped to a side of the screen hangs past the edge by them. So the window may
+//! too: what a person sees of it is what lies inside the work area.
 
 // Off the Mac and Windows this is built only for its tests.
 #![cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
@@ -35,6 +38,27 @@ pub(crate) fn fitted(window: Rect, work_area: Rect, minimum: (u32, u32)) -> Opti
         height,
     };
     (fitted != window).then_some(fitted)
+}
+
+/// How far a window's rectangle reaches past what a person sees of it, on each side, in pixels: nothing on the Mac.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(crate) struct Borders {
+    pub left: u32,
+    pub top: u32,
+    pub right: u32,
+    pub bottom: u32,
+}
+
+impl Rect {
+    /// The rectangle a window may take for what is seen of it to lie inside this one.
+    fn with_borders(self, borders: Borders) -> Rect {
+        Rect {
+            x: self.x - borders.left as i32,
+            y: self.y - borders.top as i32,
+            width: self.width + borders.left + borders.right,
+            height: self.height + borders.top + borders.bottom,
+        }
+    }
 }
 
 fn fit_side(length: u32, room: u32, minimum: u32) -> u32 {
@@ -69,7 +93,7 @@ pub(crate) fn fit_to_screen<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>)
     let area = monitor.work_area();
     let shown = Rect { x: position.x, y: position.y, width: outer.width, height: outer.height };
     let work_area = Rect { x: area.position.x, y: area.position.y, width: area.size.width, height: area.size.height };
-    let Some(fitted) = fitted(shown, work_area, minimum(window)) else { return };
+    let Some(fitted) = fitted(shown, work_area.with_borders(borders(window, shown)), minimum(window)) else { return };
     // Tauri sets the size inside the frame and the place of the whole window.
     let frame = (outer.width.saturating_sub(inner.width), outer.height.saturating_sub(inner.height));
     let _ = window.set_size(PhysicalSize::new(fitted.width.saturating_sub(frame.0), fitted.height.saturating_sub(frame.1)));
@@ -126,6 +150,37 @@ fn minimum<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) -> (u32, u32) {
     (info.ptMinTrackSize.x.max(0) as u32, info.ptMinTrackSize.y.max(0) as u32)
 }
 
+#[cfg(target_os = "macos")]
+fn borders<R: tauri::Runtime>(_: &tauri::WebviewWindow<R>, _: Rect) -> Borders {
+    Borders::default()
+}
+
+/// The borders Windows draws nothing in: `shown`, the window's own rectangle, less the frame Windows' compositor says it
+/// draws, which it says of a window not shown yet too. None of them when it will not say.
+#[cfg(target_os = "windows")]
+fn borders<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>, shown: Rect) -> Borders {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+    let Ok(hwnd) = window.hwnd() else { return Borders::default() };
+    let mut seen = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    let size = std::mem::size_of::<RECT>() as u32;
+    if unsafe { DwmGetWindowAttribute(hwnd.0, DWMWA_EXTENDED_FRAME_BOUNDS as u32, (&mut seen as *mut RECT).cast(), size) } != 0 {
+        return Borders::default();
+    }
+    between(shown, seen.left, seen.top, seen.right, seen.bottom)
+}
+
+/// What lies between a window's own rectangle and the frame seen inside it, never below nothing on any side.
+#[cfg(any(target_os = "windows", test))]
+fn between(shown: Rect, left: i32, top: i32, right: i32, bottom: i32) -> Borders {
+    Borders {
+        left: (left - shown.x).max(0) as u32,
+        top: (top - shown.y).max(0) as u32,
+        right: (shown.x + shown.width as i32 - right).max(0) as u32,
+        bottom: (shown.y + shown.height as i32 - bottom).max(0) as u32,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,6 +214,22 @@ mod tests {
     fn a_restored_size_larger_than_the_screen_is_cut_on_the_side_that_does_not_fit() {
         let laptop = rect(0, 0, 1366, 728);
         assert_eq!(fitted(rect(100, 80, 1200, 1300), laptop, MINIMUM), Some(rect(100, 0, 1200, 728)));
+    }
+
+    // What GitHub's Windows machine reports of a window put where Windows leaves one snapped to the screen's left half
+    // (tests/opened_window.rs): its own rectangle, and the frame seen of it, flush with the screen's edges.
+    #[test]
+    fn a_window_snapped_to_a_side_of_a_windows_screen_is_left_where_it_is() {
+        let work_area = rect(0, 0, 1024, 720);
+        let snapped = rect(-7, 0, 526, 727);
+        let borders = between(snapped, 0, 0, 512, 720);
+        assert_eq!(borders, Borders { left: 7, top: 0, right: 7, bottom: 7 });
+        assert_eq!(fitted(snapped, work_area.with_borders(borders), MINIMUM), None);
+        // Snapped to the right half, and to the bottom left quarter.
+        assert_eq!(fitted(rect(505, 0, 526, 727), work_area.with_borders(borders), MINIMUM), None);
+        assert_eq!(fitted(rect(-7, 360, 526, 367), work_area.with_borders(borders), (436, 300)), None);
+        // One larger than the screen is cut so that what is seen of it fills the work area.
+        assert_eq!(fitted(rect(-46, -64, 1116, 899), work_area.with_borders(borders), MINIMUM), Some(rect(-7, 0, 1038, 727)));
     }
 
     #[test]

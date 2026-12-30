@@ -360,17 +360,16 @@ mod real {
             };
             #[cfg(target_os = "windows")]
             let inside = {
-                let area = *large.current_monitor().unwrap().expect("the popup is on a screen").work_area();
-                let (place, size) = (large.outer_position().unwrap(), large.outer_size().unwrap());
-                place.x >= area.position.x
-                    && place.y >= area.position.y
-                    && place.x + size.width as i32 <= area.position.x + area.size.width as i32
-                    && place.y + size.height as i32 <= area.position.y + area.size.height as i32
+                // What is seen of it, less the borders Windows draws nothing in, which a snapped window hangs out by too.
+                let (seen, area) = (windows::seen(&large), windows::work_area(&large));
+                seen[0] >= area[0] && seen[1] >= area[1] && seen[2] <= area[2] && seen[3] <= area[3]
             };
             if !inside {
                 finish(1, &format!("failed: {}, asked for larger than the screen and off it, was not made to fit before it showed", large.label()));
             }
             println!("ok: a popup asked for larger than the screen and off it is made to fit inside it before it shows");
+            #[cfg(target_os = "windows")]
+            windows::a_snapped_window_shows_where_it_was_left(&main);
             #[cfg(target_os = "macos")]
             finish(0, "ok: the Mac's main window hides when closed, so the popup stays");
             #[cfg(target_os = "windows")]
@@ -390,6 +389,77 @@ mod real {
             }
         });
         finish(1, "failed: the app ended before the test did");
+    }
+
+    #[cfg(target_os = "windows")]
+    mod windows {
+        use super::{finish, wait_until, LINES};
+        use tauri::{PhysicalPosition, PhysicalSize, WebviewWindow};
+        use windows_sys::Win32::Foundation::RECT;
+        use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+
+        /// The frame a person sees of the window, less the borders Windows adds and draws nothing in: its left, top,
+        /// right and bottom.
+        pub fn seen(window: &WebviewWindow) -> [i32; 4] {
+            let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            let (hwnd, size) = (window.hwnd().unwrap(), std::mem::size_of::<RECT>() as u32);
+            // SAFETY: the window is alive, and `rect` is as large as it is said to be.
+            let result = unsafe { DwmGetWindowAttribute(hwnd.0, DWMWA_EXTENDED_FRAME_BOUNDS as u32, (&mut rect as *mut RECT).cast(), size) };
+            assert_eq!(result, 0, "Windows would not say what is seen of the window");
+            [rect.left, rect.top, rect.right, rect.bottom]
+        }
+
+        /// The window's own rectangle, those borders included.
+        pub fn outer(window: &WebviewWindow) -> [i32; 4] {
+            let (place, size) = (window.outer_position().unwrap(), window.outer_size().unwrap());
+            [place.x, place.y, place.x + size.width as i32, place.y + size.height as i32]
+        }
+
+        /// The screen the window is on, less the taskbar.
+        pub fn work_area(window: &WebviewWindow) -> [i32; 4] {
+            let area = *window.current_monitor().unwrap().expect("the window is on a screen").work_area();
+            [area.position.x, area.position.y, area.position.x + area.size.width as i32, area.position.y + area.size.height as i32]
+        }
+
+        /// The window as Windows leaves one snapped to the screen's left half, what is seen of it flush with the edges, is
+        /// hidden and shown again as at the app's next launch, and must be where it was.
+        pub fn a_snapped_window_shows_where_it_was_left(window: &WebviewWindow) {
+            println!("hidden: seen {:?} of {:?}", seen(window), outer(window));
+            window.show().unwrap();
+            wait_until("the main window never showed", || window.is_visible().unwrap());
+            let (sees, has, area) = (seen(window), outer(window), work_area(window));
+            println!("shown: seen {sees:?} of {has:?}, client {:?}, on {area:?}, scale {}", window.inner_size().unwrap(), window.scale_factor().unwrap());
+            let snapped = [
+                area[0] - (sees[0] - has[0]),
+                area[1] - (sees[1] - has[1]),
+                (area[0] + area[2]) / 2 + (has[2] - sees[2]),
+                area[3] + (has[3] - sees[3]),
+            ];
+            let inner = window.inner_size().unwrap();
+            let frame = (has[2] - has[0] - inner.width as i32, has[3] - has[1] - inner.height as i32);
+            window.set_position(PhysicalPosition::new(snapped[0], snapped[1])).unwrap();
+            window.set_size(PhysicalSize::new((snapped[2] - snapped[0] - frame.0) as u32, (snapped[3] - snapped[1] - frame.1) as u32)).unwrap();
+            wait_until("the window was never put where a snapped one is", || outer(window) == snapped);
+            window.hide().unwrap();
+            wait_until("the main window never hid", || !window.is_visible().unwrap());
+            println!("hidden again: seen {:?} of {:?}", seen(window), outer(window));
+            let moved = || LINES.lock().unwrap().iter().filter(|line| line.contains("did not fit inside its screen's work area")).count();
+            let before = moved();
+            let (shows, shown) = std::sync::mpsc::channel();
+            let showing = window.clone();
+            window
+                .run_on_main_thread(move || {
+                    tauri_plugin_app_kit_window::show_once_placed(&showing);
+                    let _ = shows.send(());
+                })
+                .unwrap();
+            shown.recv().unwrap();
+            wait_until("the snapped window never showed again", || window.is_visible().unwrap());
+            if moved() != before || outer(window) != snapped {
+                finish(1, &format!("failed: a window left snapped at {snapped:?} came back at {:?}: {:?}", outer(window), LINES.lock().unwrap().last()));
+            }
+            println!("ok: a window left snapped to the side of the screen comes back exactly where it was");
+        }
     }
 
     #[cfg(target_os = "macos")]
