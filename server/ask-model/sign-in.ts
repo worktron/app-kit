@@ -155,32 +155,33 @@ type Envelope = {
 
 const firstLine = (text: string) => text.split('\n').map((line) => line.trim()).find(Boolean) ?? '';
 
-/** The answer in a run's output, or Claude Code's own reason there is none. */
-export function signInAnswerOf(run: RunResult, request: SignInRequest, timeoutMs: number): SignInAnswer | { why: string } {
-  if (run.timedOut) return { why: stoppedAfter(timeoutMs) };
+/** The answer in a run's output, or Claude Code's own reason there is none, each with what it says the run cost, null when it does not say. */
+export function signInAnswerOf(run: RunResult, request: SignInRequest, timeoutMs: number): SignInAnswer | { why: string; dollars: number | null } {
+  if (run.timedOut) return { why: stoppedAfter(timeoutMs), dollars: null };
   const exit = run.code === 0 ? '' : `, exit ${run.code}`;
   let envelope: Envelope;
   try {
     envelope = JSON.parse(run.out) as Envelope;
   } catch {
-    return { why: `${firstLine(run.err) || firstLine(run.out) || 'no output'}${exit}` };
+    return { why: `${firstLine(run.err) || firstLine(run.out) || 'no output'}${exit}`, dollars: null };
   }
-  if (!envelope || typeof envelope !== 'object') return { why: `its answer was not JSON${exit}` };
+  if (!envelope || typeof envelope !== 'object') return { why: `its answer was not JSON${exit}`, dollars: null };
+  const dollars = typeof envelope.total_cost_usd === 'number' ? envelope.total_cost_usd : null;
   if (envelope.is_error === true || envelope.subtype !== 'success' || run.code !== 0) {
     const errors = Array.isArray(envelope.errors) ? envelope.errors.filter((each) => typeof each === 'string').join('; ') : '';
     const said = (typeof envelope.result === 'string' && envelope.result.trim()) || errors || firstLine(run.err) || 'no reason given';
-    return { why: `${said} (${String(envelope.subtype ?? 'no subtype')}${exit})` };
+    return { why: `${said} (${String(envelope.subtype ?? 'no subtype')}${exit})`, dollars };
   }
   const text = request.schema
     ? envelope.structured_output && typeof envelope.structured_output === 'object' ? JSON.stringify(envelope.structured_output) : ''
     : typeof envelope.result === 'string' ? envelope.result.trim() : '';
-  if (!text) return { why: request.schema ? 'no answer in the asked shape' : 'its answer was empty' };
+  if (!text) return { why: request.schema ? 'no answer in the asked shape' : 'its answer was empty', dollars };
   const usage = envelope.usage ?? {};
   return {
     text,
     model: Object.keys(envelope.modelUsage ?? {})[0] ?? request.model,
     tokensIn: (usage.input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0),
     tokensOut: usage.output_tokens ?? 0,
-    dollars: typeof envelope.total_cost_usd === 'number' ? envelope.total_cost_usd : null,
+    dollars,
   };
 }

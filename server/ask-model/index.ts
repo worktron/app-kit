@@ -235,7 +235,7 @@ export async function askModel(question: Question, options: AskOptions = {}): Pr
     return refuse('over-limit', `Claude has used today's ${money(limit)} for this app and comes back ${untilTomorrow(now())}.`);
   }
   // The most it could cost is held until the call ends, so calls at once cannot pass the limit together; a call that
-  // fails keeps it, since Anthropic may bill a call that never answered.
+  // fails keeps it unless its cost is known, since Anthropic may bill a call that never answered.
   spend.dollars += most;
   const settle = (dollars: number) => {
     if (spend.day === day) spend.dollars += dollars - most;
@@ -263,7 +263,10 @@ export async function askModel(question: Question, options: AskOptions = {}): Pr
       return refuse('failed', `Claude gave no answer through the sign-in: Claude Code stopped: ${why}.`);
     }
     const got = signInAnswerOf(run, request, timeoutMs);
-    if ('why' in got) return refuse('failed', `Claude gave no answer through the sign-in: ${got.why}.`);
+    if ('why' in got) {
+      if (got.dollars !== null) settle(got.dollars);
+      return refuse('failed', `Claude gave no answer through the sign-in: ${got.why}.`);
+    }
     const dollars = got.dollars ?? dollarsFor(got.model, got.tokensIn, got.tokensOut);
     settle(dollars);
     text = got.text;
@@ -289,6 +292,8 @@ export async function askModel(question: Question, options: AskOptions = {}): Pr
     try {
       message = await Promise.race([client.messages.stream(body, { signal: stop.signal }).finalMessage(), limitPassed.promise]);
     } catch (error) {
+      // A key the API refused (401) was billed nothing.
+      if (!stop.signal.aborted && error instanceof Error && 'status' in error && error.status === 401) settle(0);
       const why = stop.signal.aborted ? stoppedAfter(timeoutMs) : error instanceof Error ? error.message : String(error);
       return refuse('failed', `Claude gave no answer through the key: ${why}.`);
     } finally {

@@ -175,8 +175,34 @@ describe('the sign-in way', () => {
     expect(error.reason).toBe('failed');
     expect(error.message).toBe('Claude gave no answer through the sign-in: Claude usage limit reached (error_during_execution, exit 1).');
     expect(bodies).toEqual([]);
-    // A call with no answer keeps the most it could have cost against the day.
-    expect(spend.dollars).toBeGreaterThan(0);
+    // Claude Code said what the run cost, so that is what counts against the day.
+    expect(spend.dollars).toBeCloseTo(0.021, 10);
+  });
+
+  test('a signed-out Claude Code, whose answer says it cost nothing, never uses up the day', async () => {
+    const { runner, calls } = recordingRunner({ code: 1, out: envelope({ is_error: true, result: 'Not logged in · Please run /login', total_cost_usd: 0, modelUsage: {} }), err: '' });
+    const { options, spend } = setup({ env: MAC_DEV, runner, dailyDollars: 1 });
+    // Each could cost more than half the day's dollar.
+    const long = { ...question, maxTokens: 25_000 };
+    for (let asked = 1; asked <= 3; asked++) {
+      const error = await noAnswer(askModel(long, options));
+      expect(error.message).toBe('Claude gave no answer through the sign-in: Not logged in · Please run /login (success, exit 1).');
+      expect(spend.dollars).toBe(0);
+      expect(calls).toHaveLength(asked);
+    }
+  });
+
+  test('an empty answer counts what it cost, and a run that says no cost keeps the most it could', async () => {
+    const counted = async (result: RunResult) => {
+      const { options, spend } = setup({ env: MAC_DEV, runner: recordingRunner(result).runner });
+      await noAnswer(askModel(question, options));
+      return spend.dollars;
+    };
+    expect(await counted({ code: 0, out: envelope({ result: '' }), err: '' })).toBeCloseTo(0.021, 10);
+    const most = await counted({ code: 1, out: 'Segmentation fault', err: '' });
+    expect(most).toBeGreaterThan(0.021);
+    expect(await counted({ code: 1, out: envelope({ is_error: true, total_cost_usd: undefined }), err: '' })).toBe(most);
+    expect(await counted({ code: -1, out: envelope({ total_cost_usd: 0 }), err: '', timedOut: true })).toBe(most);
   });
 
   test('Claude Code that does not start is a NoAnswer with its line, and holds nothing against the day', async () => {
@@ -396,6 +422,18 @@ describe('the key way', () => {
       expect(spend.dollars).toBeGreaterThan(0);
     }
   });
+});
+
+test('a refused key costs nothing, and any other failure of the API keeps the most it could cost', async () => {
+  const counted = async (status: number | undefined) => {
+    const { client } = recordingClient(Object.assign(new Error(`${status} from the API`), { status }));
+    const { options, spend } = setup({ env: HOSTED, client });
+    const error = await noAnswer(askModel(question, options));
+    expect(error.message).toBe(`Claude gave no answer through the key: ${status} from the API.`);
+    return spend.dollars;
+  };
+  expect(await counted(401)).toBe(0);
+  for (const status of [undefined, 403, 429, 500, 529]) expect(await counted(status)).toBeGreaterThan(0);
 });
 
 describe('the time limit on the key way', () => {
