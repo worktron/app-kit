@@ -195,10 +195,19 @@ public final class Updates {
         }
     }
 
-    /// Sparkle ended its session with nothing more to show.
+    /// Sparkle ended its session with nothing more to show: a check with no answer, or an update chosen that will not
+    /// install, as when the person cancels the Mac's password prompt, which Sparkle reports in no other way.
     func ended() {
-        if item == .checking { set(.check) }
         asked = false
+        switch item {
+        case .checking:
+            set(.check)
+        case let .installing(version):
+            set(.failed(version: version))
+            log("did not update to \(version): it ended before it installed, as when the password prompt is canceled")
+        default:
+            break
+        }
     }
 
     private func set(_ next: UpdateItem) {

@@ -19,6 +19,6 @@ let package = Package(
     ],
     targets: [
         .target(name: "AppUpdates", dependencies: [.product(name: "Sparkle", package: "Sparkle")]),
-        .testTarget(name: "AppUpdatesTests", dependencies: ["AppUpdates"]),
+        .testTarget(name: "AppUpdatesTests", dependencies: ["AppUpdates", .product(name: "Sparkle", package: "Sparkle")]),
     ]
 )

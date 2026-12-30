@@ -1,6 +1,17 @@
 import Foundation
 @preconcurrency import Sparkle
 
+/// What the engine asks of Sparkle's updater: SPUUpdater in an app, a stand-in in the tests, which call the driver's and
+/// the delegate's methods below in the order Sparkle 2.10.1 does.
+@MainActor
+protocol SparkleChecks: AnyObject {
+    var canCheckForUpdates: Bool { get }
+    func checkForUpdates()
+    func checkForUpdatesInBackground()
+}
+
+extension SPUUpdater: SparkleChecks {}
+
 /// Sparkle asking the feed for `Updates`, with no window of its own: it is the user driver too, and every one of a
 /// driver's calls is turned into where the update stands, which the menu item says.
 ///
@@ -15,16 +26,20 @@ import Foundation
 @MainActor
 final class SparkleEngine: NSObject, UpdateEngine {
     private weak var updates: Updates?
-    private var updater: SPUUpdater?
+    private var updater: (any SparkleChecks)?
     /// The person chose Check for Updates… while a quiet check ran.
     private var personWaiting = false
     /// The session running is a check the person asked for; Sparkle ends a quiet one the same way.
     private var personSession = false
 
+    init(updates: Updates, updater: (any SparkleChecks)? = nil) {
+        self.updates = updates
+        self.updater = updater
+    }
+
     /// Sparkle started for the app in `bundle`, or nil with the reason logged.
     static func started(bundle: Bundle, updates: Updates) -> SparkleEngine? {
-        let engine = SparkleEngine()
-        engine.updates = updates
+        let engine = SparkleEngine(updates: updates)
         let updater = SPUUpdater(hostBundle: bundle, applicationBundle: bundle, userDriver: engine, delegate: engine)
         do {
             try updater.start()
