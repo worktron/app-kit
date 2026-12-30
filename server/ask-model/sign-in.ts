@@ -11,11 +11,13 @@ import { STOP_SIGNALS } from '../../command-line/run';
 /**
  * The variables that send Claude Code anywhere but the account's own sign-in: an API key or token that bills in its
  * place, another base URL, or a cloud provider. In print mode an ANTHROPIC_API_KEY silently wins over the sign-in
- * (https://code.claude.com/docs/en/authentication), so the child starts without every one of them.
+ * (https://code.claude.com/docs/en/authentication), so the child starts without every one of them. Every CLAUDE_CODE_USE_
+ * name here is in https://code.claude.com/docs/en/env-vars, and `claude auth status` names that provider when it is set.
  */
 export const SIGN_IN_ENV = [
   'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_OAUTH_TOKEN',
   'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY',
+  'CLAUDE_CODE_USE_ANTHROPIC_AWS', 'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD', 'CLAUDE_CODE_USE_MANTLE',
 ] as const;
 
 export type RunResult = { code: number; out: string; err: string; timedOut?: boolean };

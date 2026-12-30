@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import type Anthropic from '@anthropic-ai/sdk';
 import { spawnRunner } from '../server/ask-model/sign-in.ts';
 import {
-  DAILY_DOLLARS, MODELS, NoAnswer, NotStarted, SIGN_IN_ENV, askModel, dollarsFor, modelWay, money,
+  DAILY_DOLLARS, MODELS, NoAnswer, NotStarted, SIGN_IN_ENV, askModel, dollarsFor, modelWay, money, signInEnv,
   type ApiClient, type ApiMessage, type ApiRequest, type AskOptions, type Question, type RunResult, type Runner, type Slots, type Spend,
 } from '../server/ask-model/index.ts';
 
@@ -146,6 +146,15 @@ describe('the sign-in way', () => {
     expect(calls[0].env.CLAUDE_CODE_MAX_OUTPUT_TOKENS).toBe('1000');
     expect(lines).toHaveLength(1);
     expect(lines[0]).toMatch(/^\[ask-model\] rank the projects: sign-in \(~\/\.claude\), claude-opus-5-5 \(the owner's Mac, not hosted\), 1203 in, 40 out, \d+\.\ds, would have cost \$0\.02, \$0\.02 of \$5\.00 today$/);
+  });
+
+  test("Claude Code starts without a setting of the owner's shell that sends it to a cloud provider", () => {
+    const providers = [
+      'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY',
+      'CLAUDE_CODE_USE_ANTHROPIC_AWS', 'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD', 'CLAUDE_CODE_USE_MANTLE',
+    ];
+    const env = signInEnv({ ...Object.fromEntries(providers.map((name) => [name, '1'])), HOME_THING: 'kept' }, 1000);
+    expect(env).toEqual({ HOME_THING: 'kept', CLAUDE_CODE_MAX_OUTPUT_TOKENS: '1000' });
   });
 
   test('a schema goes to Claude Code and the structured answer comes back as json', async () => {
