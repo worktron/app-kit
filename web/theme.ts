@@ -95,6 +95,9 @@ function plainOptions(choices: PlainChoices): Options {
   const { light, dark } = plainColors(choices);
   const size = PLAIN_SIZES;
   const line = `${size.line}px solid var(--mui-palette-divider)`;
+  // What the keyboard is on, outlined as the look draws it in an extension (extension/look.css). With the ripple off MUI
+  // draws nothing there, and the theme's own `focusVisible` would change rows, menus and the switch's drawing too.
+  const keyboardFocus = { outline: '2px solid var(--mui-palette-primary-main)', outlineOffset: 2 };
   return {
     // Dark is chosen by the mark on the page's root that MUI sets from the stored mode and the first frame sets before it,
     // rather than by the device's setting alone, so a choice of Light or Dark wins (AppearanceSetting).
@@ -143,6 +146,7 @@ function plainOptions(choices: PlainChoices): Options {
             flexShrink: 0,
             overflowWrap: 'anywhere',
             textAlign: 'start',
+            '&.Mui-focusVisible': keyboardFocus,
           },
           text: {
             minWidth: 0,
@@ -189,6 +193,8 @@ function plainOptions(choices: PlainChoices): Options {
               color: 'var(--mui-palette-background-default)',
               '& + .MuiSwitch-track': { backgroundColor: 'var(--mui-palette-primary-main)', borderColor: 'var(--mui-palette-primary-main)', opacity: 1 },
             },
+            // Around the whole switch, where the keyboard's own element is the knob's.
+            '&.Mui-focusVisible + .MuiSwitch-track': keyboardFocus,
           },
           thumb: { width: size.switchKnob, height: size.switchKnob, boxShadow: 'none' },
           track: {

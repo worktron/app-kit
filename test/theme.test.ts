@@ -85,6 +85,15 @@ test("the app's own options merge into the kit's before MUI computes the theme",
   expect(theme.colorSchemes.light!.palette.primary.main).toBe(DEFAULT_ACCENT.light);
 });
 
+test('in the plain theme a Button and a Switch the keyboard is on have an outline in the accent, 2 wide and 2 off', () => {
+  const components = lookTheme().components;
+  const ring = { outline: '2px solid var(--mui-palette-primary-main)', outlineOffset: 2 };
+  expect(components?.MuiButton?.styleOverrides?.root).toMatchObject({ '&.Mui-focusVisible': ring });
+  expect(components?.MuiSwitch?.styleOverrides?.switchBase).toMatchObject({ '&.Mui-focusVisible + .MuiSwitch-track': ring });
+  // The theme's own setting stays off: it would draw rows, menus and the switch differently too.
+  expect(lookTheme()).not.toHaveProperty('focusVisible');
+});
+
 test("the console theme takes the console look's colors in light and in dark, in JetBrains Mono", () => {
   const theme = lookTheme({ name: 'console' });
   for (const scheme of ['light', 'dark'] as const) {

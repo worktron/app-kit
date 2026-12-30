@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { expectFits, largestTextSize } from '../playwright';
 import { CONSOLE, DEFAULT_ACCENT, plainColors } from '../../look';
 import { colorVariables } from '../theme';
@@ -51,6 +51,37 @@ for (const scheme of ['light', 'dark'] as const) {
     expect(action.height).toBeLessThan(24);
     expect(await color(page, 'html', 'background-color')).toBe(colors.bg);
     await page.screenshot({ path: testInfo.outputPath(`web-plain-${scheme}.png`), fullPage: true, animations: 'disabled' });
+  });
+}
+
+for (const scheme of ['light', 'dark'] as const) {
+  test(`in the plain theme's ${scheme} colors the word, the filled button or the switch the keyboard is on has an outline in the accent, and one clicked has none`, async ({ page }, testInfo) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.setViewportSize({ width: 460, height: 1400 });
+    await page.goto('/look.html');
+    const outline = (target: Locator) =>
+      target.evaluate((element) => {
+        const { outlineStyle, outlineWidth, outlineOffset, outlineColor } = getComputedStyle(element);
+        return outlineStyle === 'none' ? 'none' : { outlineStyle, outlineWidth, outlineOffset, outlineColor };
+      });
+    const channels = [1, 3, 5].map((at) => parseInt(DEFAULT_ACCENT[scheme].slice(at, at + 2), 16));
+    const ring = { outlineStyle: 'solid', outlineWidth: '2px', outlineOffset: '2px', outlineColor: `rgb(${channels.join(', ')})` };
+    const word = page.getByRole('button', { name: 'Test', exact: true });
+    const filled = page.getByRole('button', { name: /^Continue as / });
+    const control = page.getByRole('switch', { name: 'Make Beeline the default browser' });
+    // The switch's own box is its track: the element the keyboard is on is an unseen checkbox over the knob.
+    const track = control.locator('xpath=../../*[contains(@class, "MuiSwitch-track")]');
+    for (const [name, target, drawn] of [['word', word, word], ['filled', filled, filled], ['switch', control, track]] as const) {
+      await target.click();
+      expect(await outline(drawn), `${name}, clicked`).toBe('none');
+      // Away and back by the keyboard.
+      await page.keyboard.press('Tab');
+      await expect(target).not.toBeFocused();
+      await page.keyboard.press('Shift+Tab');
+      await expect(target).toBeFocused();
+      expect(await outline(drawn), `${name}, reached by the keyboard`).toEqual(ring);
+      await page.screenshot({ path: testInfo.outputPath(`keyboard-on-${name}-${scheme}.png`), animations: 'disabled' });
+    }
   });
 }
 
