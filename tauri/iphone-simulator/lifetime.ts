@@ -26,18 +26,26 @@
  * as `keep` does. The kit's own runs' Simulators are left to their watchers. Every decision is one line, with its
  * reason, in simulators.log.
  *
- * A Simulator the run made for a linked worktree holds an iOS data folder of a few GB, and Apple's tools never delete
- * one, so they piled up as worktrees came and went. The run records each one it makes, and once that checkout is gone
- * the kit deletes it: its watcher, right after shutting it down, and every later run, under the lock, for any recorded
- * one that is shut down with no watcher of its own. Only a recorded Simulator is ever deleted: one made by hand, a main
- * checkout's, which every worktree of it shares, or one made before the kit kept records, never is. A recorded one used
- * from another checkout (by a worktree with the same folder name, or by its udid) is no longer the kit's to delete,
- * and its record goes.
+ * Each checkout has a Simulator of its own, made at its first run once a place is free and recorded with the checkout, so
+ * no check meets another's app, data or sign-in. A run finds its own by that record, since two checkouts can share a
+ * name, and is refused one recorded for another checkout that still exists, passed by its udid. The one it finds by name
+ * alone is one no record holds, made before the kit recorded a main checkout's: two full clones of one app share that
+ * one, as before, until it is deleted by hand. An app's own script gets its checkout's the same way (`ownSimulator`, `app-kit iphone-simulator for-checkout`), an iPad's too.
+ *
+ * A Simulator holds an iOS data folder of its own, and Apple's tools never delete one, so they piled up as worktrees came
+ * and went. The Mac keeps at most four of those the kit made, the two that may run and the two used last: every run,
+ * and every look of the idle check, deletes the one unused longest while there are more. Only one that is shut down,
+ * that no run holds or is still building for, that no running program names and that was last asked for over 10 minutes
+ * ago is deleted, so a script that was just given its udid still finds it. While none may be deleted the Mac holds a fifth
+ * rather than failing a check, and the next run or look deletes it. One whose checkout is gone is deleted whatever the count: by its watcher,
+ * right after shutting it down, and by every later run. Only a recorded Simulator is ever deleted: one made by hand
+ * never is, and one recorded before the kit kept a time of last use goes only with its checkout.
  *
  * Files, under $XDG_STATE_HOME/app-kit/simulators (~/.local/state/app-kit/simulators by default):
  *   <udid>.json      the Simulator's name, checkout, shut-down time, the run's and the watcher's process ids, and whether
  *                    the run has seen it booted; written under another name and renamed into place
- *   made/<udid>.json a Simulator the run made for a linked worktree: its name and checkout, kept until it is deleted
+ *   made/<udid>.json a Simulator the kit made: its name, checkout, kind of device, time of last use and the run that asked,
+ *                    kept until it is deleted
  *   idle/<udid>.json a Simulator booted some other way that the idle check times: its name, shut-down time and what
  *                    last used it; a folder of its own, since older kits that share this folder never read it
  *   simulators.lock  held while places are counted and taken
@@ -51,6 +59,10 @@ import { alive, appendLog, lock } from '../state.ts';
 
 /** How many Simulators run on the Mac at once. */
 export const AT_ONCE = 2;
+/** How many Simulators the kit made the Mac keeps, running or not. */
+export const KEPT = 4;
+/** The iPhone a new Simulator is unless a script asks for another: the one the apps' scripts made. */
+export const DEVICE_TYPE = 'com.apple.CoreSimulator.SimDeviceType.iPhone-17';
 /** How long a Simulator stays up after its app starts, and how long `keep` gives it, in minutes. */
 export const MINUTES = 10;
 /** How long a run has from taking its place to its app's start, when the 10 minutes begin: a first boot and install can be slow. */
@@ -67,6 +79,8 @@ const WAIT_PAST_MS = 2 * WATCH_EVERY_MS;
 const LOCK_WAIT_MS = 60_000;
 /** How long a delete may take, held under the lock: past it, the record is kept for the next run. */
 export const DELETE_LIMIT_MS = 30_000;
+/** How long making a Simulator may take, held under the lock. */
+export const CREATE_LIMIT_MS = 30_000;
 /** How long the idle check's shut-down may take, held under the lock: past it, the look stops and tries at the next. */
 export const SHUTDOWN_LIMIT_MS = 30_000;
 /** How often the background job runs the idle check, in milliseconds: a time it holds is met by the next look. */
@@ -104,8 +118,24 @@ export type Idle = {
   usedBy: string | null;
 };
 
-/** A Simulator the run made for a linked worktree, which the kit deletes once its checkout is gone. */
-export type Made = { udid: string; name: string; checkout: string };
+/** A Simulator the kit made, which it deletes once its checkout is gone, or to keep to `KEPT` of them. */
+export type Made = {
+  udid: string;
+  name: string;
+  checkout: string;
+  /** The kind of device simctl was asked for; an iPhone 17 when left out, as every record before this field was. */
+  deviceType?: string;
+  /**
+   * When a run or a script last asked for it, in milliseconds since 1970. A record written before the kit kept this, or
+   * by an older kit in another app, has none: it does not count toward `KEPT` and only goes with its checkout.
+   */
+  lastUsed?: number;
+  /** The process of the run that last asked for it: while it lives, its build may still be on the way to this Simulator. */
+  runPid?: number;
+};
+
+/** The Simulator a run asks for: its checkout's own, or the one `udid` names. */
+export type Wanted = { udid?: string; name: string; checkout: string };
 
 export type Lifetime = {
   /** The state folder. */
@@ -123,7 +153,7 @@ export type Lifetime = {
   print?: (line: string) => void;
 };
 
-type SimDevice = { name: string; udid: string; state: string };
+type SimDevice = { name: string; udid: string; state: string; isAvailable?: boolean };
 
 const sleepFor = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -175,6 +205,7 @@ export function readMade(folder: string, udid: string): Made | null {
 }
 
 const forgetMade = (folder: string, udid: string) => rmSync(madeFile(folder, udid), { force: true });
+const allMade = (folder: string): Made[] => udidsIn(join(folder, 'made')).flatMap((udid) => readMade(folder, udid) ?? []);
 
 const idleFile = (folder: string, udid: string) => join(folder, 'idle', `${udid}.json`);
 
@@ -226,59 +257,145 @@ async function shutDown(run: Run, udid: string, timeoutMs?: number): Promise<tru
 /** Whether simctl's list has the Simulator shut down, or no longer has it at all. */
 const isDown = (listed: SimDevice[], udid: string) => (listed.find((d) => d.udid === udid)?.state ?? 'Shutdown') === 'Shutdown';
 
-/** Records a Simulator the run just made for a linked worktree, for deleting once its checkout is gone. */
+/** Records a Simulator the kit just made for a checkout, for finding it again and for deleting it. */
 export function recordMade(lifetime: Lifetime, made: Made): void {
   writeJson(madeFile(lifetime.folder, made.udid), made);
-  log(lifetime, `${label(made)}: made for ${made.checkout}; deleted once that checkout is gone`);
+  log(lifetime, `${label(made)}: made for ${made.checkout}; deleted once that checkout is gone, or once ${KEPT} others were used later`);
+}
+
+/** The git checkout a folder is in, by the nearest `.git` above it; the folder itself when it is in none or is gone. */
+function checkoutOf(folder: string): string {
+  if (!existsSync(folder)) return folder;
+  for (let at = folder; ; at = dirname(at)) {
+    if (existsSync(join(at, '.git'))) return at;
+    if (at === dirname(at)) return folder;
+  }
+}
+
+/** Whether two folders are in one checkout: an app's shell and its script can start in different folders of it. */
+const sameCheckout = (a: string, b: string) => a === b || checkoutOf(a) === checkoutOf(b);
+
+/** Why `checkout` may not use the Simulator `udid`: the kit made it for another checkout that still exists. Null when it may. */
+function madeForAnother(folder: string, udid: string, checkout: string): string | null {
+  const made = readMade(folder, udid);
+  if (!made || sameCheckout(made.checkout, checkout) || !existsSync(made.checkout)) return null;
+  return `the Simulator ${label(made)} was made for ${made.checkout}, which may be using it: leave the udid out to use this checkout's own`;
 }
 
 /**
- * A run is about to use the Simulator from `checkout`. When the kit made it for another checkout, it is shared from now
- * on and its record goes, so it is never deleted under the one still using it.
+ * Marks a Simulator the kit made as used now, by the run `runPid` when a run asks. A record with no time of last use stays
+ * without one, as `Made` says.
  */
-export function claimMade(lifetime: Lifetime, udid: string, checkout: string): void {
+function markUsed(lifetime: Lifetime, udid: string, runPid?: number): void {
   const made = readMade(lifetime.folder, udid);
-  if (!made || made.checkout === checkout) return;
-  forgetMade(lifetime.folder, udid);
-  log(lifetime, `${label(made)}: made for ${made.checkout}, now used from ${checkout} too, so kept from now on and never deleted by app-kit`);
+  if (made?.lastUsed !== undefined) writeJson(madeFile(lifetime.folder, udid), { ...made, lastUsed: (lifetime.now ?? Date.now)(), runPid });
+}
+
+/** The run's process id, kept with what it holds. */
+const runPidOf = (lifetime: Lifetime) => lifetime.pid ?? process.pid;
+
+/** How many of the kit's others the Mac keeps beside this one: one it did not make, or with no time of last use, takes no room. */
+const besides = (folder: string, udid: string) => (readMade(folder, udid)?.lastUsed === undefined ? KEPT : KEPT - 1);
+
+/** The checkout's own Simulator of that name and kind in simctl's list, by the kit's record of it. */
+function ownRecorded(folder: string, listed: SimDevice[], name: string, checkout: string, deviceType: string): SimDevice | undefined {
+  const mine = allMade(folder).filter((made) => made.name === name && (made.deviceType ?? DEVICE_TYPE) === deviceType && sameCheckout(made.checkout, checkout));
+  return listed.find((d) => d.isAvailable !== false && mine.some((made) => made.udid === d.udid));
+}
+
+/** Makes a Simulator for the checkout and records it, giving its udid, or why simctl would not. Called holding the lock. */
+async function make(lifetime: Lifetime, run: Run, name: string, checkout: string, deviceType: string): Promise<{ udid: string } | { refused: string }> {
+  // No runtime named, so simctl takes the newest one that runs the device: the newest of all can be one made for a
+  // single new model, and naming it failed with "Incompatible device".
+  const done = await run(['xcrun', 'simctl', 'create', name, deviceType], { timeoutMs: CREATE_LIMIT_MS });
+  // simctl can print a notice beside the udid, so the line that is one is taken.
+  const udid = done.stdout.split('\n').map((line) => line.trim()).find((line) => /^[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}$/i.test(line));
+  if (done.code !== 0 || !udid) {
+    const why = done.timedOut ? `it took over ${CREATE_LIMIT_MS / 1000} seconds` : (done.out.trim().split('\n').at(-1) ?? `exit ${done.code}`);
+    const line = `could not make the Simulator "${name}": ${why}. It needs an iOS Simulator runtime that runs ${deviceType === DEVICE_TYPE ? 'the iPhone 17' : deviceType}: Xcode, Settings, Components`;
+    log(lifetime, line);
+    return { refused: line };
+  }
+  recordMade(lifetime, { udid, name, checkout, deviceType, lastUsed: (lifetime.now ?? Date.now)() });
+  return { udid };
 }
 
 /**
- * Deletes a recorded Simulator whose checkout is gone, and forgets it once simctl's list no longer has it. A refusal,
+ * Deletes a recorded Simulator, for the reason `because`, and forgets it once simctl's list no longer has it. A refusal,
  * a delete past its time limit, or a list simctl cannot give keeps the record for the next run. Gives false only for a
  * delete past its time limit.
  */
-async function deleteMade(lifetime: Lifetime, run: Run, made: Made): Promise<boolean> {
+async function deleteMade(lifetime: Lifetime, run: Run, made: Made, because = `its checkout ${made.checkout} is gone`): Promise<boolean> {
   const done = await run(['xcrun', 'simctl', 'delete', made.udid], { timeoutMs: DELETE_LIMIT_MS });
   if (done.code !== 0) {
     const why = done.timedOut ? `it took over ${DELETE_LIMIT_MS / 1000} seconds` : (done.out.trim().split('\n').at(-1) ?? `exit ${done.code}`);
     const listed = await devices(run);
     if (typeof listed === 'string' || listed.some((d) => d.udid === made.udid)) {
-      log(lifetime, `${label(made)}: its checkout ${made.checkout} is gone, and simctl would not delete it (${why}${typeof listed === 'string' ? `; ${listed}` : ''}); trying again at the next run`);
+      log(lifetime, `${label(made)}: ${because}, and simctl would not delete it (${why}${typeof listed === 'string' ? `; ${listed}` : ''}); trying again at the next run`);
       return !done.timedOut;
     }
   }
   forgetMade(lifetime.folder, made.udid);
-  log(lifetime, `${label(made)}: deleted, its checkout ${made.checkout} is gone`);
+  log(lifetime, `${label(made)}: deleted, ${because}`);
   return true;
 }
 
 /**
  * Deletes every recorded Simulator whose checkout is gone and that simctl lists as shut down, other than `udid`, the
- * one this run is taking a place for; one the kit holds a time for is its watcher's. Called holding the lock, so it
- * stops at the first delete past its time limit: a few more would hold the lock past other runs' minute of waiting.
+ * one this run is about to use; one the kit holds a time for is its watcher's. Called holding the lock, so it
+ * stops at the first delete past its time limit, giving false, and its caller deletes no more: a few more would hold the
+ * lock past other runs' minute of waiting.
  */
-async function deleteGone(lifetime: Lifetime, run: Run, listed: SimDevice[], udid: string): Promise<void> {
-  for (const made of udidsIn(join(lifetime.folder, 'made')).flatMap((each) => readMade(lifetime.folder, each) ?? [])) {
+async function deleteGone(lifetime: Lifetime, run: Run, listed: SimDevice[], udid?: string): Promise<boolean> {
+  for (const made of allMade(lifetime.folder)) {
     if (made.udid === udid || existsSync(made.checkout) || readHeld(lifetime.folder, made.udid)) continue;
     const device = listed.find((d) => d.udid === made.udid);
     if (!device) {
       forgetMade(lifetime.folder, made.udid);
       log(lifetime, `${label(made)}: its checkout ${made.checkout} is gone, and so is the Simulator; forgotten`);
     } else if (device.state === 'Shutdown') {
-      if (!(await deleteMade(lifetime, run, made))) return;
+      if (!(await deleteMade(lifetime, run, made))) return false;
     }
   }
+  return true;
+}
+
+/**
+ * Deletes the Simulators the kit made that were used longest ago, until `most` are left beside `mine`, the one being
+ * used now, as the module's comment says. Records whose Simulator is gone go first, so they never count. Called holding
+ * the lock, so it too stops at the first delete past its time limit, giving false; what is left over goes at the next run
+ * or look.
+ */
+async function deleteOldest(lifetime: Lifetime, run: Run, listed: SimDevice[], most: number, mine?: string): Promise<boolean> {
+  const now = (lifetime.now ?? Date.now)();
+  const counted: (Made & { lastUsed: number })[] = [];
+  for (const made of allMade(lifetime.folder)) {
+    if (made.lastUsed === undefined || made.udid === mine) continue;
+    if (listed.some((d) => d.udid === made.udid)) counted.push({ ...made, lastUsed: made.lastUsed });
+    else {
+      forgetMade(lifetime.folder, made.udid);
+      log(lifetime, `${label(made)}: deleted by someone else; forgotten`);
+    }
+  }
+  let over = counted.length - most;
+  if (over <= 0) return true;
+  const idle = counted
+    .filter((made) => now - made.lastUsed > MINUTES * 60_000 && !(made.runPid && alive(made.runPid)) && !readHeld(lifetime.folder, made.udid) && isDown(listed, made.udid))
+    .sort((a, b) => a.lastUsed - b.lastUsed);
+  if (!idle.length) return true;
+  const processes = await macProcesses(run);
+  if (typeof processes === 'string') {
+    log(lifetime, `${processes}; no Simulator deleted to keep to ${KEPT}`);
+    return true;
+  }
+  for (const made of idle) {
+    // A script's xcodebuild boots the Simulator only once its build is done.
+    if (over <= 0) return true;
+    if (namedBy(processes, made)) continue;
+    if (!(await deleteMade(lifetime, run, made, `the Mac keeps ${KEPT}, and it was unused since ${clock(made.lastUsed)}`))) return false;
+    if (!readMade(lifetime.folder, made.udid)) over--;
+  }
+  return true;
 }
 
 /** In-process turns at the lock, which the file lock alone cannot give: its holder is this same process. */
@@ -305,14 +422,18 @@ async function locked<T>(lifetime: Lifetime, step: () => Promise<T>): Promise<T>
   return mine;
 }
 
-/** What `takePlace` gives: the Simulator is the kit's to shut down (`held`), or was running already (`borrowed`), or why no place. */
-export type Place = { held: Held } | { borrowed: true } | { refused: string };
+/**
+ * What `takePlace` gives: the Simulator is the kit's to shut down (`held`, with `made` when it is new), or was running
+ * already (`borrowed`, its udid), or why no place.
+ */
+export type Place = { held: Held; made?: true } | { borrowed: string } | { refused: string };
 
 /**
- * Takes one of the places for the Simulator `udid`, waiting as the module's comment says, and starts its watcher. A
- * Simulator past its time is shut down first, whichever checkout it belongs to.
+ * Takes one of the places for the Simulator `wanted` names, or for the checkout's own, made when it has none, waiting as
+ * the module's comment says, and starts its watcher. A Simulator past its time is shut down first, whichever checkout it
+ * belongs to.
  */
-export async function takePlace(lifetime: Lifetime, device: { udid: string; name: string; checkout: string }): Promise<Place> {
+export async function takePlace(lifetime: Lifetime, wanted: Wanted): Promise<Place> {
   const run = lifetime.run ?? runCommand;
   const now = lifetime.now ?? Date.now;
   const sleep = lifetime.sleep ?? sleepFor;
@@ -320,18 +441,23 @@ export async function takePlace(lifetime: Lifetime, device: { udid: string; name
   let waitUntil: number | null = null;
   for (;;) {
     const answer = await locked(lifetime, async (): Promise<Place | { full: string; soonest: number | null }> => {
-      await shutDownPast(lifetime, run);
+      let onTime = await shutDownPast(lifetime, run);
       const listed = await devices(run);
       if (typeof listed === 'string') return { refused: listed };
-      await deleteGone(lifetime, run, listed, device.udid);
+      // Looked up first: a gone checkout's of the same name still has its record, so it is never taken for this one's.
+      const found = lookUp(lifetime, listed, wanted);
+      if (found && 'refused' in found) return found;
+      if (onTime) onTime = await deleteGone(lifetime, run, listed, found?.udid);
       const up = (udid: string) => listed.some((d) => d.udid === udid && d.state !== 'Shutdown');
+      const device = { udid: found?.udid ?? '', name: wanted.name, checkout: wanted.checkout };
       const mine = readHeld(lifetime.folder, device.udid);
       if (up(device.udid) && !mine) {
+        markUsed(lifetime, device.udid, runPidOf(lifetime));
         // Its 10 minutes start again now, so the idle check never shuts it down between here and the app's start.
         const idle = readIdle(lifetime.folder, device.udid);
         if (idle) writeIdle(lifetime.folder, { ...idle, until: Math.max(idle.until, now() + MINUTES * 60_000) });
         log(lifetime, `${label(device)}: was running already, booted some other way; used and left to app-kit's idle check`);
-        return { borrowed: true };
+        return { borrowed: device.udid };
       }
       const holders = [
         ...listed.filter((d) => d.state !== 'Shutdown' && d.udid !== device.udid).map((d) => ({ udid: d.udid, name: d.name })),
@@ -349,10 +475,18 @@ export async function takePlace(lifetime: Lifetime, device: { udid: string; name
         const known = times.filter((t): t is number => t !== null);
         return { full: `${holders.length} Simulators are running, the most at once: ${named.join(', ')}`, soonest: known.length ? Math.min(...known) : null };
       }
+      // Room for it first, so the Mac holds one more than it keeps only while none may be deleted.
+      if (onTime) await deleteOldest(lifetime, run, listed, found ? besides(lifetime.folder, found.udid) : KEPT - 1, device.udid);
+      if (found) markUsed(lifetime, device.udid, runPidOf(lifetime));
+      else {
+        const made = await make(lifetime, run, wanted.name, wanted.checkout, DEVICE_TYPE);
+        if ('refused' in made) return made;
+        device.udid = made.udid;
+      }
       const held: Held = {
         ...device,
         until: now() + STARTING_MINUTES * 60_000,
-        runPid: lifetime.pid ?? process.pid,
+        runPid: runPidOf(lifetime),
         watcherPid: null,
         booted: false,
       };
@@ -360,25 +494,96 @@ export async function takePlace(lifetime: Lifetime, device: { udid: string; name
       held.watcherPid = (lifetime.startWatcher ?? startWatcher(lifetime.folder))(device.udid);
       writeHeld(lifetime.folder, held);
       log(lifetime, `${label(device)}: place taken, shuts down by ${clock(held.until)} unless its run moves the time; watcher ${held.watcherPid}`);
-      return { held };
+      return found ? { held } : { held, made: true };
     });
     if (!('full' in answer)) return answer;
+    const who = wanted.udid ? label({ udid: wanted.udid, name: wanted.name }) : `"${wanted.name}" for ${wanted.checkout}`;
     if (answer.soonest === null) {
       const line = `${answer.full}. app-kit has no shut-down time for any of them, so waiting would not free a place: shut one down with xcrun simctl shutdown <udid> if it is yours, or run again once another thread has finished with its own`;
-      log(lifetime, `${label(device)}: refused, ${line}`);
+      log(lifetime, `${who}: refused, ${line}`);
       return { refused: line };
     }
     if (waitUntil === null) {
       waitUntil = answer.soonest + WAIT_PAST_MS;
       print(`${answer.full}; waiting until ${clock(answer.soonest)} for one to shut down`);
-      log(lifetime, `${label(device)}: waiting, ${answer.full}`);
+      log(lifetime, `${who}: waiting, ${answer.full}`);
     } else if (now() > waitUntil) {
       const line = `${answer.full}; waited until ${clock(waitUntil)} and none shut down`;
-      log(lifetime, `${label(device)}: refused, ${line}`);
+      log(lifetime, `${who}: refused, ${line}`);
       return { refused: line };
     }
     await sleep(lifetime.waitEveryMs ?? WAIT_EVERY_MS);
   }
+}
+
+/**
+ * Before the build: the Simulator `takePlace` will use is kept from the limit for as long as this run lives, however
+ * long its build takes. Gives why the run cannot have the one it asks for, so it says so before building, or null.
+ */
+export async function reserve(lifetime: Lifetime, wanted: Wanted): Promise<string | null> {
+  return locked(lifetime, async () => {
+    const listed = await devices(lifetime.run ?? runCommand);
+    if (typeof listed === 'string') return listed;
+    const found = lookUp(lifetime, listed, wanted);
+    if (found && 'refused' in found) return found.refused;
+    if (found) markUsed(lifetime, found.udid, runPidOf(lifetime));
+    return null;
+  });
+}
+
+/** The Simulator the run asks for in simctl's list, why it may not have it, or undefined when the checkout has none yet. */
+const lookUp = (lifetime: Lifetime, listed: SimDevice[], wanted: Wanted) =>
+  wanted.udid ? given(lifetime, listed, wanted.udid, wanted.checkout) : ownNamed(lifetime.folder, listed, wanted);
+
+/**
+ * The Simulator a person or a script passed by its udid, or why this checkout may not use it. One the kit made for a
+ * checkout that is gone is this one's from now on and loses its record, so it is never deleted under it.
+ */
+function given(lifetime: Lifetime, listed: SimDevice[], udid: string, checkout: string): { udid: string } | { refused: string } {
+  if (!listed.some((d) => d.udid === udid)) return { refused: `simctl lists no Simulator ${udid}: it was deleted, or the udid is wrong; leave the udid out to use this checkout's own` };
+  const refused = madeForAnother(lifetime.folder, udid, checkout);
+  if (refused) {
+    log(lifetime, `refused ${checkout}: ${refused}`);
+    return { refused };
+  }
+  const made = readMade(lifetime.folder, udid);
+  if (made && !sameCheckout(made.checkout, checkout)) {
+    forgetMade(lifetime.folder, udid);
+    log(lifetime, `${label(made)}: made for ${made.checkout}, which is gone, and now used from ${checkout}, so never deleted by app-kit`);
+  }
+  return { udid };
+}
+
+/**
+ * The checkout's own iPhone in simctl's list: by the kit's record, or by its name when no record holds that one, as for
+ * those made before the kit recorded a main checkout's.
+ */
+function ownNamed(folder: string, listed: SimDevice[], { name, checkout }: Wanted): SimDevice | undefined {
+  return (
+    ownRecorded(folder, listed, name, checkout, DEVICE_TYPE) ??
+    listed.find((d) => d.name === name && d.isAvailable !== false && !readMade(folder, d.udid))
+  );
+}
+
+/**
+ * `app-kit iphone-simulator for-checkout`: the checkout's own Simulator of that name and kind, made when it has none,
+ * for an app's own script to boot. It counts toward `KEPT` as a run's does; the script boots it, so it takes no place
+ * and the idle check shuts it down.
+ */
+export async function ownSimulator(lifetime: Lifetime, wanted: { name: string; checkout: string; deviceType?: string }): Promise<{ udid: string; made: boolean } | { refused: string }> {
+  const run = lifetime.run ?? runCommand;
+  return locked(lifetime, async () => {
+    const listed = await devices(run);
+    if (typeof listed === 'string') return { refused: listed };
+    const onTime = await deleteGone(lifetime, run, listed);
+    const deviceType = wanted.deviceType ?? DEVICE_TYPE;
+    const found = ownRecorded(lifetime.folder, listed, wanted.name, wanted.checkout, deviceType);
+    if (found) markUsed(lifetime, found.udid);
+    if (onTime) await deleteOldest(lifetime, run, listed, found ? besides(lifetime.folder, found.udid) : KEPT - 1, found?.udid);
+    if (found) return { udid: found.udid, made: false };
+    const made = await make(lifetime, run, wanted.name, wanted.checkout, deviceType);
+    return 'refused' in made ? made : { udid: made.udid, made: true };
+  });
 }
 
 /**
@@ -475,11 +680,28 @@ export function parseProcesses(programs: string, commands: string): Process[] {
   });
 }
 
+/** The Mac's processes, or why ps could not list them. */
+async function macProcesses(run: Run): Promise<Process[] | string> {
+  // Programs and command lines are two columns of their own, since either can hold spaces.
+  const programs = await run(['ps', '-axww', '-o', 'pid=,comm=']);
+  const commands = programs.code === 0 ? await run(['ps', '-axww', '-o', 'pid=,command=']) : programs;
+  if (commands.code !== 0) return `could not list the Mac's processes (${commands.out.trim().split('\n').at(-1) ?? `exit ${commands.code}`})`;
+  return parseProcesses(programs.out, commands.out);
+}
+
 /** What is using the Simulator, as the module's comment says, named with its process id; null when nothing is. */
 export function usedBy(processes: Process[], device: Pick<SimDevice, 'udid' | 'name'>): string | null {
   // Device Hub by its own program's path, so a command line that only mentions it is not the app.
   const hub = processes.find((p) => DEVICE_HUB.some((path) => p.path.includes(path)));
   if (hub) return `Device Hub (${hub.pid})`;
+  const named = namedBy(processes, device);
+  if (named) return named;
+  const user = processes.find((p) => BOOTED_SHORTHAND.has(p.program) && /(^|\s)booted(\s|$)/.test(p.command));
+  return user ? `${user.program} (${user.pid})` : null;
+}
+
+/** The program whose arguments name this Simulator, by its udid or its name; null when none does. */
+function namedBy(processes: Process[], device: Pick<SimDevice, 'udid' | 'name'>): string | null {
   // A destination names a Simulator as `name=<name>` up to a comma, the next flag or the end, so `name=iPhone 17 Pro`
   // is not a use of a Simulator named iPhone 17.
   const escaped = device.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -490,8 +712,7 @@ export function usedBy(processes: Process[], device: Pick<SimDevice, 'udid' | 'n
     (p) =>
       USERS.has(p.program) &&
       (p.command.includes(device.udid) ||
-        (device.name !== '' && (named.test(p.command) || (BOOTED_SHORTHAND.has(p.program) && bare.test(p.command)))) ||
-        (BOOTED_SHORTHAND.has(p.program) && /(^|\s)booted(\s|$)/.test(p.command))),
+        (device.name !== '' && (named.test(p.command) || (BOOTED_SHORTHAND.has(p.program) && bare.test(p.command))))),
   );
   return user ? `${user.program} (${user.pid})` : null;
 }
@@ -500,68 +721,75 @@ export function usedBy(processes: Process[], device: Pick<SimDevice, 'udid' | 'n
 /**
  * The idle check, `app-kit iphone-simulator shut-down-idle [<udid>]`, one look as the module's comment says: under the
  * lock, it shuts down a run's Simulator past its time with no watcher left, times every booted Simulator no run of the
- * kit holds, and shuts down each one whose time has come with nothing using it. With `only`, it looks at that
- * Simulator alone.
+ * kit holds, and shuts down each one whose time has come with nothing using it, then deletes the kit's own past `KEPT`:
+ * last, so a delete that hangs never keeps a Simulator up. With `only`, it looks at that Simulator alone and deletes none.
  */
 export async function shutDownIdle(lifetime: Lifetime, only?: string): Promise<void> {
   const run = lifetime.run ?? runCommand;
-  const now = lifetime.now ?? Date.now;
   await locked(lifetime, async () => {
-    if (!(await shutDownPast(lifetime, run, only))) return;
+    if (!(await shutDownUnused(lifetime, run, only)) || only) return;
+    if (allMade(lifetime.folder).filter((made) => made.lastUsed !== undefined).length <= KEPT) return;
+    // Listed again: a shut-down can take half a minute, in which someone may have booted one.
     const listed = await devices(run);
-    if (typeof listed === 'string') {
-      log(lifetime, `idle check: ${listed}; nothing shut down`);
-      return;
-    }
-    for (const idle of allIdle(lifetime.folder)) {
-      if ((only && idle.udid !== only) || !isDown(listed, idle.udid)) continue;
-      forgetIdle(lifetime.folder, idle.udid);
-      log(lifetime, `${label(idle)}: shut down or deleted by someone else; the idle check forgets it`);
-    }
-    // A run's Simulator is its watcher's; the rest are this check's.
-    const timed = listed.filter((d) => d.state === 'Booted' && (!only || d.udid === only) && !readHeld(lifetime.folder, d.udid));
-    if (!timed.length) return;
-    // Programs and command lines are two columns of their own, since either can hold spaces.
-    const programs = await run(['ps', '-axww', '-o', 'pid=,comm=']);
-    const commands = programs.code === 0 ? await run(['ps', '-axww', '-o', 'pid=,command=']) : programs;
-    if (commands.code !== 0) {
-      log(lifetime, `idle check: could not list the Mac's processes (${commands.out.trim().split('\n').at(-1) ?? `exit ${commands.code}`}); nothing shut down`);
-      return;
-    }
-    const processes = parseProcesses(programs.out, commands.out);
-    for (const device of timed) {
-      const held = readIdle(lifetime.folder, device.udid);
-      const user = usedBy(processes, device);
-      if (!held) {
-        const next: Idle = { udid: device.udid, name: device.name, until: now() + MINUTES * 60_000, usedBy: user };
-        writeIdle(lifetime.folder, next);
-        log(lifetime, `${label(device)}: booted without app-kit's run${user ? `, in use by ${user}` : ''}; shuts down at ${clock(next.until)} unless something uses it`);
-        continue;
-      }
-      if (user) {
-        const until = Math.max(held.until, now() + MINUTES * 60_000);
-        writeIdle(lifetime.folder, { ...held, until, usedBy: user });
-        if (user !== held.usedBy) log(lifetime, `${label(held)}: in use by ${user}; shuts down no sooner than ${clock(until)}`);
-        continue;
-      }
-      if (held.until > now()) {
-        if (held.usedBy) {
-          writeIdle(lifetime.folder, { ...held, usedBy: null });
-          log(lifetime, `${label(held)}: no longer in use by ${held.usedBy}; shuts down at ${clock(held.until)} unless something uses it`);
-        }
-        continue;
-      }
-      const down = await shutDown(run, device.udid, SHUTDOWN_LIMIT_MS);
-      if (down === true) {
-        forgetIdle(lifetime.folder, device.udid);
-        log(lifetime, `${label(held)}: shut down by the idle check, its time of ${clock(held.until)} came with nothing using it`);
-        continue;
-      }
-      log(lifetime, `${label(held)}: its time of ${clock(held.until)} came with nothing using it, and simctl would not shut it down (${down.why}); trying again at the next look`);
-      // Past its time limit, more shut-downs would hold the lock past a run's minute of waiting.
-      if (down.timedOut) return;
-    }
+    if (typeof listed !== 'string') await deleteOldest(lifetime, run, listed, KEPT);
   });
+}
+
+/** The idle check's shut-downs, under its lock. Gives false when it could not look, or a shut-down ran past its time limit. */
+async function shutDownUnused(lifetime: Lifetime, run: Run, only?: string): Promise<boolean> {
+  const now = lifetime.now ?? Date.now;
+  if (!(await shutDownPast(lifetime, run, only))) return false;
+  const listed = await devices(run);
+  if (typeof listed === 'string') {
+    log(lifetime, `idle check: ${listed}; nothing shut down`);
+    return false;
+  }
+  for (const idle of allIdle(lifetime.folder)) {
+    if ((only && idle.udid !== only) || !isDown(listed, idle.udid)) continue;
+    forgetIdle(lifetime.folder, idle.udid);
+    log(lifetime, `${label(idle)}: shut down or deleted by someone else; the idle check forgets it`);
+  }
+  // A run's Simulator is its watcher's; the rest are this check's.
+  const timed = listed.filter((d) => d.state === 'Booted' && (!only || d.udid === only) && !readHeld(lifetime.folder, d.udid));
+  if (!timed.length) return true;
+  const processes = await macProcesses(run);
+  if (typeof processes === 'string') {
+    log(lifetime, `idle check: ${processes}; nothing shut down`);
+    return false;
+  }
+  for (const device of timed) {
+    const held = readIdle(lifetime.folder, device.udid);
+    const user = usedBy(processes, device);
+    if (!held) {
+      const next: Idle = { udid: device.udid, name: device.name, until: now() + MINUTES * 60_000, usedBy: user };
+      writeIdle(lifetime.folder, next);
+      log(lifetime, `${label(device)}: booted without app-kit's run${user ? `, in use by ${user}` : ''}; shuts down at ${clock(next.until)} unless something uses it`);
+      continue;
+    }
+    if (user) {
+      const until = Math.max(held.until, now() + MINUTES * 60_000);
+      writeIdle(lifetime.folder, { ...held, until, usedBy: user });
+      if (user !== held.usedBy) log(lifetime, `${label(held)}: in use by ${user}; shuts down no sooner than ${clock(until)}`);
+      continue;
+    }
+    if (held.until > now()) {
+      if (held.usedBy) {
+        writeIdle(lifetime.folder, { ...held, usedBy: null });
+        log(lifetime, `${label(held)}: no longer in use by ${held.usedBy}; shuts down at ${clock(held.until)} unless something uses it`);
+      }
+      continue;
+    }
+    const down = await shutDown(run, device.udid, SHUTDOWN_LIMIT_MS);
+    if (down === true) {
+      forgetIdle(lifetime.folder, device.udid);
+      log(lifetime, `${label(held)}: shut down by the idle check, its time of ${clock(held.until)} came with nothing using it`);
+      continue;
+    }
+    log(lifetime, `${label(held)}: its time of ${clock(held.until)} came with nothing using it, and simctl would not shut it down (${down.why}); trying again at the next look`);
+    // Past its time limit, more shut-downs would hold the lock past a run's minute of waiting.
+    if (down.timedOut) return false;
+  }
+  return true;
 }
 
 /**

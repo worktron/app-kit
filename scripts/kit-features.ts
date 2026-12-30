@@ -812,6 +812,20 @@ const SILENT_WHEN_SCRIPTED: Feature = {
   present: async (app) => ({ lacks: where(ownContexts(app)) }),
 }
 
+// A script that makes an iPhone or iPad Simulator of its own and leaves it, as timescale's and neighbors' ios-ship.sh do:
+// it is outside the four the Mac keeps and nothing ever deletes it. One that deletes what it made is no such script.
+const makesSimulator = (app: Landed) => app.grep('simctl.*create[[:space:]"\',]', SCRIPTS).filter((path) => !/\.(test|spec)\.ts$/.test(path) && !/simctl.*delete/.test(app.show(path)))
+const OWN_SIMULATOR: Feature = {
+  feature: "its own script's Simulator counted among the four the Mac keeps",
+  readme: 'A silent iPhone Simulator',
+  names: ['iphone-simulator for-checkout'],
+  appliesTo: (app) => makesSimulator(app).length > 0 || app.grep('iphone-simulator for-checkout', SCRIPTS).length > 0,
+  present: async (app) => {
+    const own = makesSimulator(app)
+    return own.length ? { lacks: where(own) } : 'has'
+  },
+}
+
 export const FEATURES: Feature[] = [
   ONE_TAP,
   HOSTED_SIGN_IN,
@@ -849,6 +863,7 @@ export const FEATURES: Feature[] = [
   FLOW_SCROLLING,
   SILENT_WHEN_SCRIPTED,
   APPLE_TV,
+  OWN_SIMULATOR,
 ]
 
 /**

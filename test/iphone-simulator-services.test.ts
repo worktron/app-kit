@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { dirname, join } from 'path';
 import type { Run } from '../tauri/iphone-simulator/index.ts';
-import { NEVER_SWITCHED_OFF, SWITCHED_OFF, servicesFile, servicesOff, switchOff, switchOffServices } from '../tauri/iphone-simulator/services.ts';
+import { DOWNLOADS, NEVER_SWITCHED_OFF, SWITCHED_OFF, servicesFile, servicesLine, servicesOff, switchOff, switchOffServices } from '../tauri/iphone-simulator/services.ts';
 
 const UDID = '00000000-0000-0000-0000-000000000002';
 let root: string;
@@ -50,13 +50,14 @@ describe('the list', () => {
       'com.apple.PosterBoard': true,
       'com.apple.liveactivitiesd': true,
       'com.apple.navd': true,
+      'com.apple.mobileassetd': true,
     });
   });
 });
 
 describe('switchOffServices', () => {
   test('a Simulator never booted gets the folder and the file, written whole', () => {
-    expect(switchOffServices(UDID, plutil, root)).toBe('wallpaper and widgets switched off for its boot');
+    expect(switchOffServices(UDID, plutil, root)).toBe('wallpaper, widgets and downloads switched off for its boot');
     expect(read()).toEqual(Object.fromEntries(SWITCHED_OFF.map((label) => [label, true])));
     expect(existsSync(`${servicesFile(UDID, root)}.app-kit`)).toBe(false);
   });
@@ -68,23 +69,35 @@ describe('switchOffServices', () => {
     expect(read()).toMatchObject({ 'com.apple.pairedsyncd': false, 'com.apple.nanonewscd': false, 'com.apple.PosterBoard': true });
   });
 
+  test('--downloads switches the downloads back on in one that had them off, and leaves one that never had alone', () => {
+    switchOffServices(UDID, plutil, root);
+    expect(read()[DOWNLOADS]).toBe(true);
+    expect(switchOffServices(UDID, plutil, root, { downloads: true })).toBe('wallpaper and widgets switched off for its boot, downloads on');
+    expect(read()).toMatchObject({ [DOWNLOADS]: false, 'com.apple.PosterBoard': true });
+    expect(switchOffServices(UDID, plutil, root, { downloads: true })).toBe('wallpaper and widgets stay switched off for its boot, downloads on');
+    // The next run that asks for none has them off again.
+    switchOffServices(UDID, plutil, root);
+    expect(read()[DOWNLOADS]).toBe(true);
+    expect(switchOff({}, { downloads: true })).not.toHaveProperty([DOWNLOADS]);
+  });
+
   test('one already switched off is not written again', () => {
     switchOffServices(UDID, plutil, root);
     commands = [];
-    expect(switchOffServices(UDID, plutil, root)).toBe('wallpaper and widgets stay switched off for its boot');
+    expect(switchOffServices(UDID, plutil, root)).toBe('wallpaper, widgets and downloads stay switched off for its boot');
     expect(commands.filter((c) => c.includes('xml1'))).toEqual([]);
   });
 
   test('a file plutil cannot read is left as it was, and the boot goes ahead with them on', () => {
     mkdirSync(dirname(servicesFile(UDID, root)), { recursive: true });
     writeFileSync(servicesFile(UDID, root), 'not a plist');
-    expect(switchOffServices(UDID, plutil, root)).toBe(`could not read ${servicesFile(UDID, root)}, so wallpaper and widgets run at its boot as usual`);
+    expect(switchOffServices(UDID, plutil, root)).toBe(`could not read ${servicesFile(UDID, root)}, so wallpaper, widgets and downloads run at its boot as usual`);
     expect(readFileSync(servicesFile(UDID, root), 'utf8')).toBe('not a plist');
   });
 
   test('a failed conversion leaves no half-written file behind', () => {
     const refuse: Run = (command) => (command.includes('xml1') ? { ok: false, out: 'Permission denied' } : plutil(command));
-    expect(switchOffServices(UDID, refuse, root)).toBe(`could not write ${servicesFile(UDID, root)}, so wallpaper and widgets run at its boot as usual`);
+    expect(switchOffServices(UDID, refuse, root)).toBe(`could not write ${servicesFile(UDID, root)}, so wallpaper, widgets and downloads run at its boot as usual`);
     expect(existsSync(servicesFile(UDID, root))).toBe(false);
     expect(existsSync(`${servicesFile(UDID, root)}.app-kit`)).toBe(false);
   });
@@ -95,5 +108,13 @@ describe('servicesOff', () => {
     const listing = readFileSync(join(import.meta.dir, 'fixtures/iphone-simulator/print-disabled.txt'), 'utf8');
     expect(servicesOff(listing)).toEqual(SWITCHED_OFF);
     expect(servicesOff('disabled services = {\n}\n')).toEqual([]);
+  });
+
+  test('the line after a boot names what is still on, and whether the downloads a check asked for came on', () => {
+    const [wallpaper, ...rest] = SWITCHED_OFF;
+    expect(servicesLine(SWITCHED_OFF)).toBe('[iphone-simulator] wallpaper, widgets and downloads are switched off in this Simulator, so its boot costs the Mac less');
+    expect(servicesLine(rest)).toBe(`[iphone-simulator] 4 of 5 wallpaper, widgets and downloads services are switched off in this Simulator; still on: ${wallpaper}`);
+    expect(servicesLine(SWITCHED_OFF.filter((label) => label !== DOWNLOADS), { downloads: true })).toEndWith('so its boot costs the Mac less; its downloads are on');
+    expect(servicesLine(SWITCHED_OFF, { downloads: true })).toEndWith('; its downloads are still off, since they are switched on only at a boot from shut down');
   });
 });

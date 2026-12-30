@@ -6,9 +6,9 @@
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { colorWrittenIn, DEVICE_TYPE, pairedPhones, readApp, runIphone, TESTING_SECTION, type IphoneRunOptions } from '../tauri/iphone-run/index.ts';
+import { colorWrittenIn, pairedPhones, readApp, runIphone, TESTING_SECTION, type IphoneRunOptions } from '../tauri/iphone-run/index.ts';
 import { runCommand } from '../command-line/run.ts';
-import { clock, readHeld, readIdle, readMade, recordMade } from '../tauri/iphone-simulator/lifetime.ts';
+import { clock, DEVICE_TYPE, readHeld, readIdle, readMade, recordMade } from '../tauri/iphone-simulator/lifetime.ts';
 import { alive, stateFolder } from '../tauri/state.ts';
 import { exit, git, ok, repository, scratch, standInRunner, type Answer } from './testflight-stand-in.ts';
 import { LSREGISTER } from '../tauri/built-apps.ts';
@@ -92,6 +92,8 @@ type Stand = {
   booted?: string[];
   /** Simulators in no fixture, by udid and name, booted by someone else. */
   others?: Record<string, string>;
+  /** Simulators in no fixture, by udid and name, shut down. */
+  shutDown?: Record<string, string>;
   /** What simctl's listing prints after the build, in place of the devices. */
   listingAfterBuild?: string;
   /** simctl refuses to shut a Simulator down. */
@@ -105,7 +107,7 @@ function apple(stand: Stand = {}) {
   const booted = new Set([...(stand.booted ?? []), ...Object.keys(stand.others ?? {})]);
   const listing = () => {
     const parsed = JSON.parse(fixture('simctl-devices.json')) as { devices: Record<string, { udid: string; name: string; state: string }[]> };
-    parsed.devices.others = Object.entries(stand.others ?? {}).map(([udid, name]) => ({ udid, name, state: 'Booted' }));
+    parsed.devices.others = Object.entries({ ...stand.others, ...stand.shutDown }).map(([udid, name]) => ({ udid, name, state: 'Booted' }));
     for (const device of Object.values(parsed.devices).flat()) device.state = booted.has(device.udid) ? 'Booted' : 'Shutdown';
     return JSON.stringify(parsed);
   };
@@ -206,6 +208,7 @@ describe('iphone run sim', () => {
     const { code, printed, calls } = await runIn(app, stand, { target: 'sim' });
     expect(code).toBe(0);
     expect(calls.filter((c) => !c.startsWith('git '))).toEqual([
+      // Kept from the limit while it builds.
       'xcrun simctl list devices -j',
       'bunx tauri ios build --debug --target aarch64-sim',
       // The place, counted after the build, then the watcher, before the sound step can boot it.
@@ -221,7 +224,7 @@ describe('iphone run sim', () => {
     expect(printed).toEqual([
       `using the Simulator "Sample App" (${SIMULATOR})`,
       '[iphone-simulator] simulator sound already goes to BlackHole (silent)',
-      '[iphone-simulator] wallpaper and widgets are switched off in this Simulator, so its boot costs the Mac less',
+      '[iphone-simulator] wallpaper, widgets and downloads are switched off in this Simulator, so its boot costs the Mac less',
       `running in the Simulator ${SIMULATOR}`,
       `the Simulator shuts down at ${clock(NOW + 10 * 60_000)}, in 10 minutes: app-kit iphone-simulator keep ${SIMULATOR} moves it to 10 minutes from then, and xcrun simctl shutdown ${SIMULATOR} ends it when the check is done`,
       `screenshot: xcrun simctl io ${SIMULATOR} screenshot <file.png>`,
@@ -299,7 +302,24 @@ describe('iphone run sim', () => {
       env: { PATH: '/usr/bin:/bin', HOME: home },
     });
     expect(code).toBe(1);
-    expect(printed.at(-1)).toStartWith('! could not take a place for the Simulator: ');
+    expect(printed.at(-1)).toStartWith('! could not look up the Simulator: ');
+    // The same once the build is done: its folder is there for the look before the build, then replaced by a file.
+    const folder = join(place.folder, 'simulators');
+    const stand = apple();
+    const after = await runIn(app, stand, {
+      target: 'sim',
+      lifetime: { now: () => NOW, folder },
+      run: async (command, options) => {
+        const done = await stand.run(command, options);
+        if (command[0] === 'bunx') {
+          rmSync(folder, { recursive: true });
+          writeFileSync(folder, '');
+        }
+        return done;
+      },
+    });
+    expect(after.code).toBe(1);
+    expect(after.printed.at(-1)).toStartWith('! could not take a place for the Simulator: ');
   });
 
   test('with two Simulators running that app-kit has no time for, the run stops before the boot and names them', async () => {
@@ -338,42 +358,60 @@ describe('iphone run sim', () => {
     expect(calls).toContain(`quiet ${NEW_SIMULATOR}`);
     // Recorded as the kit's, for deleting once the worktree is gone.
     const simulators = stateFolder('simulators', {}, home);
-    expect(readMade(simulators, NEW_SIMULATOR)).toEqual({ udid: NEW_SIMULATOR, name: 'Sample App (feature-x)', checkout: worktree });
-    // The app's main checkout keeps the plain name, and finds the device that has it, which no record makes the kit's.
+    expect(readMade(simulators, NEW_SIMULATOR)).toEqual({ udid: NEW_SIMULATOR, name: 'Sample App (feature-x)', checkout: worktree, deviceType: DEVICE_TYPE, lastUsed: NOW });
+    // The app's main checkout keeps the plain name, and finds the device made with it before the kit recorded those.
     const fromMain = await runIn(app, apple(), { target: 'sim' });
     expect(fromMain.printed[0]).toBe(`using the Simulator "Sample App" (${SIMULATOR})`);
     expect(readMade(simulators, SIMULATOR)).toBeNull();
   });
 
-  test('a Simulator the kit made for another checkout, picked by name or by its udid, is kept from then on', async () => {
+  test('a Simulator the kit made for another checkout is never used: by its name the run makes its own, and by its udid it stops before the build', async () => {
     const lifetime = { folder: stateFolder('simulators', {}, home) };
-    recordMade(lifetime, { udid: SIMULATOR, name: 'Sample App', checkout: join(place.folder, 'other-worktree') });
-    recordMade(lifetime, { udid: 'SCRATCH-UDID', name: 'Sample App (other)', checkout: join(place.folder, 'other-worktree') });
-    expect((await runIn(app, apple(), { target: 'sim' })).code).toBe(0);
-    expect(readMade(lifetime.folder, SIMULATOR)).toBeNull();
-    expect((await runIn(app, apple(), { target: 'sim', udid: 'SCRATCH-UDID' })).code).toBe(0);
-    expect(readMade(lifetime.folder, 'SCRATCH-UDID')).toBeNull();
-    // One the same checkout made keeps its record.
-    recordMade(lifetime, { udid: SIMULATOR, name: 'Sample App', checkout: app });
-    await runIn(app, apple(), { target: 'sim' });
-    expect(readMade(lifetime.folder, SIMULATOR)).not.toBeNull();
+    const other = join(place.folder, 'other-checkout');
+    mkdirSync(join(other, '.git'), { recursive: true });
+    recordMade(lifetime, { udid: SIMULATOR, name: 'Sample App', checkout: other, lastUsed: NOW });
+    const byName = await runIn(app, apple(), { target: 'sim' });
+    expect(byName.code).toBe(0);
+    expect(byName.printed[0]).toBe(`made the Simulator "Sample App" (${NEW_SIMULATOR}), an iPhone 17 on the newest runtime that runs one`);
+    const byUdid = await runIn(app, apple(), { target: 'sim', udid: SIMULATOR });
+    expect(byUdid.code).toBe(1);
+    expect(byUdid.printed.slice(1)).toEqual([`! the Simulator "Sample App" (${SIMULATOR}) was made for ${other}, which may be using it: leave the udid out to use this checkout's own`]);
+    expect(byUdid.calls.some((c) => c.startsWith('bunx'))).toBe(false);
+    expect(readMade(lifetime.folder, SIMULATOR)).toMatchObject({ checkout: other });
   });
 
-  test("a Simulator simctl cannot make stops the run before the build, saying what to install", async () => {
+  test('a udid simctl no longer lists stops the run before the build', async () => {
+    const { code, printed, calls } = await runIn(app, apple(), { target: 'sim', udid: 'DELETED-UDID' });
+    expect(code).toBe(1);
+    expect(printed.at(-1)).toBe("! simctl lists no Simulator DELETED-UDID: it was deleted, or the udid is wrong; leave the udid out to use this checkout's own");
+    expect(calls.some((c) => c.startsWith('bunx'))).toBe(false);
+  });
+
+  test('--downloads boots with the downloads on, and the line after the boot says so', async () => {
+    const listing = readFileSync(join(import.meta.dir, 'fixtures/iphone-simulator/print-disabled.txt'), 'utf8').replace(/(mobileassetd" => )disabled/, '$1enabled');
+    const { code, printed } = await runIn(app, apple({ servicesListing: listing }), { target: 'sim', downloads: true });
+    expect(code).toBe(0);
+    expect(printed).toContain('[iphone-simulator] wallpaper and widgets are switched off in this Simulator, so its boot costs the Mac less; its downloads are on');
+    const booted = await runIn(app, apple(), { target: 'sim', downloads: true });
+    expect(booted.printed.some((line) => line.endsWith('its downloads are still off, since they are switched on only at a boot from shut down'))).toBe(true);
+  });
+
+  test("a Simulator simctl cannot make stops the run before the boot, saying what to install", async () => {
     const worktree = join(place.folder, 'feature-y');
     git(app, 'worktree', 'add', '-q', worktree);
     const { code, printed, calls } = await runIn(worktree, apple({ create: 1 }), { target: 'sim' });
     expect(code).toBe(1);
-    expect(printed.at(-1)).toBe('! could not make the Simulator "Sample App (feature-y)": Incompatible device. Install an iOS Simulator runtime that runs the iPhone 17 in Xcode, Settings, Components.');
-    expect(calls.some((c) => c.startsWith('bunx'))).toBe(false);
+    expect(printed.at(-1)).toBe('! could not make the Simulator "Sample App (feature-y)": Incompatible device. It needs an iOS Simulator runtime that runs the iPhone 17: Xcode, Settings, Components');
+    expect(calls.some((c) => c.startsWith('quiet'))).toBe(false);
   });
 
   test('a udid picks the Simulator and skips the lookup by name', async () => {
-    const { code, calls } = await runIn(app, apple(), { target: 'sim', udid: 'SCRATCH-UDID' });
+    const { code, calls } = await runIn(app, apple({ shutDown: { 'SCRATCH-UDID': 'By hand' } }), { target: 'sim', udid: 'SCRATCH-UDID' });
     expect(code).toBe(0);
     expect(calls.some((c) => c.startsWith('xcrun simctl create'))).toBe(false);
-    // The one listing is the count of places, after the build.
-    expect(calls.slice(0, 5)).toEqual([
+    // Looked for before the build, then the places counted after it.
+    expect(calls.slice(0, 6)).toEqual([
+      'xcrun simctl list devices -j',
       'bunx tauri ios build --debug --target aarch64-sim',
       'xcrun simctl list devices -j',
       'watcher SCRATCH-UDID',
@@ -385,7 +423,7 @@ describe('iphone run sim', () => {
   test('the line after the boot says when the wallpaper and widgets still run, and never fails the run', async () => {
     const running = await runIn(app, apple({ servicesListing: 'disabled services = {\n\t"com.apple.pairedsyncd" => enabled\n}\n' }), { target: 'sim' });
     expect(running.code).toBe(0);
-    expect(running.printed).toContain('[iphone-simulator] wallpaper and widgets run in this Simulator: they are switched off only at a boot from shut down, after the quiet step');
+    expect(running.printed).toContain('[iphone-simulator] wallpaper, widgets and downloads run in this Simulator: they are switched off only at a boot from shut down, after the quiet step');
     const unread = await runIn(app, apple({ servicesListing: 'fails' }), { target: 'sim' });
     expect(unread.code).toBe(0);
     expect(unread.printed).toContain('[iphone-simulator] could not read which services the Simulator holds off');

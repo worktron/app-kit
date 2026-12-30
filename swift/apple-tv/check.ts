@@ -237,7 +237,8 @@ export async function checkAppleTv(options: AppleTvCheckOptions): Promise<0 | 1>
     print(`made the Simulator "${deviceName}" (${udid}) on ${runtime.replace(/^com\.apple\.CoreSimulator\.SimRuntime\./, '')}`);
 
     // Silent before it ever boots, or not run at all.
-    const quiet = (options.quiet ?? quietSimulator)(udid);
+    // Its downloads stay on: only an iPhone's and an iPad's checks were tried without them.
+    const quiet = (options.quiet ?? ((id: string) => quietSimulator(id, undefined, undefined, { downloads: true })))(udid);
     print(quiet.line);
     if (quiet.code !== 0 || !quiet.line.includes('(silent)')) return fail("the Simulator would play sound on this Mac's speakers, so the checks don't run");
 

@@ -37,7 +37,7 @@ test('an unknown part, a part with no command, a command missing its argument or
 });
 
 const wrongUsage = (kit: string) => {
-  for (const args of [['bogus'], ['extension'], ['extension', 'bogus'], ['extension', 'copy'], ['extension', 'copy', 'kit', 'extra'], ['extension', 'id', '.', 'extra'], ['extension', 'listing', 'a', 'b'], ['extension', 'listing', '--bogus'], ['--version', 'extra'], ['help', 'extra'], ['apple-tv'], ['apple-tv', 'bogus'], ['apple-tv', 'check', 'unit', 'extra'], ['apple-tv', 'check', '--stand-in'], ['apple-tv', 'check', '--setting', 'NOT A SETTING'], ['apple-tv', 'check', '--stand-in', 'a.ts', '--stand-in', 'b.ts'], ['apple-tv', 'check', '--commit-setting', 'X'], ['apple-tv', 'install', '--stand-in', 'a.ts'], ['apple-tv', 'install', '--commit-setting', '1BAD'], ['apple-tv', 'install', 'Den', 'Lounge'], ['iphone'], ['iphone', 'run'], ['iphone', 'run', 'tablet'], ['iphone', 'run', 'sim', 'udid', 'extra'], ['iphone', 'run', 'phone', '--udid'], ['iphone-simulator'], ['iphone-simulator', 'quiet'], ['iphone-simulator', 'quiet', 'udid', 'extra'], ['iphone-simulator', 'keep'], ['iphone-simulator', 'keep', 'udid', '0'], ['iphone-simulator', 'keep', 'udid', 'ten'], ['iphone-simulator', 'keep', 'udid', '5', 'extra'], ['iphone-simulator', 'watch', 'udid', '--every'], ['iphone-simulator', 'shut-down-idle', '--udid'], ['iphone-simulator', 'shut-down-idle', 'udid', 'extra'], ['icons'], ['icons', 'draw', '--web', 'public'], ['icons', 'render'], ['icons', 'render', 'design/icon'], ['icons', 'render', '--web'], ['icons', 'render', 'a', 'b', '--web', 'public'], ['icons', 'render', '--web', 'public', '--web', 'other'], ['icons', 'render', '--extension', 'icons', '--toolbar-color', 'grey'], ['icons', 'render', '--web', 'public', '--toolbar-color', '#1f1f1f'], ['icons', 'render', '--web', 'public', '--size', '64']]) {
+  for (const args of [['bogus'], ['extension'], ['extension', 'bogus'], ['extension', 'copy'], ['extension', 'copy', 'kit', 'extra'], ['extension', 'id', '.', 'extra'], ['extension', 'listing', 'a', 'b'], ['extension', 'listing', '--bogus'], ['--version', 'extra'], ['help', 'extra'], ['apple-tv'], ['apple-tv', 'bogus'], ['apple-tv', 'check', 'unit', 'extra'], ['apple-tv', 'check', '--stand-in'], ['apple-tv', 'check', '--setting', 'NOT A SETTING'], ['apple-tv', 'check', '--stand-in', 'a.ts', '--stand-in', 'b.ts'], ['apple-tv', 'check', '--commit-setting', 'X'], ['apple-tv', 'install', '--stand-in', 'a.ts'], ['apple-tv', 'install', '--commit-setting', '1BAD'], ['apple-tv', 'install', 'Den', 'Lounge'], ['iphone'], ['iphone', 'run'], ['iphone', 'run', 'tablet'], ['iphone', 'run', 'sim', 'udid', 'extra'], ['iphone', 'run', 'phone', '--udid'], ['iphone-simulator'], ['iphone-simulator', 'quiet'], ['iphone-simulator', 'quiet', 'udid', 'extra'], ['iphone-simulator', 'quiet', '--downloads'], ['iphone-simulator', 'for-checkout'], ['iphone-simulator', 'for-checkout', 'Den', 'extra'], ['iphone-simulator', 'for-checkout', 'Den', '--device-type'], ['iphone', 'run', 'phone', '--downloads'], ['iphone-simulator', 'keep'], ['iphone-simulator', 'keep', 'udid', '0'], ['iphone-simulator', 'keep', 'udid', 'ten'], ['iphone-simulator', 'keep', 'udid', '5', 'extra'], ['iphone-simulator', 'watch', 'udid', '--every'], ['iphone-simulator', 'shut-down-idle', '--udid'], ['iphone-simulator', 'shut-down-idle', 'udid', 'extra'], ['icons'], ['icons', 'draw', '--web', 'public'], ['icons', 'render'], ['icons', 'render', 'design/icon'], ['icons', 'render', '--web'], ['icons', 'render', 'a', 'b', '--web', 'public'], ['icons', 'render', '--web', 'public', '--web', 'other'], ['icons', 'render', '--extension', 'icons', '--toolbar-color', 'grey'], ['icons', 'render', '--web', 'public', '--toolbar-color', '#1f1f1f'], ['icons', 'render', '--web', 'public', '--size', '64']]) {
     const { code, signal, out, err } = runFrom(kit, ...args);
     // In words, since a diff of the result leaves out the arguments, which did not change. A run with no exit code
     // and no signal is the fault .claude/plans/usage-exit-code.md hunts: keep its log and bring it there.
@@ -100,6 +100,71 @@ test('keep moves the shut-down time of a Simulator app-kit holds, and says when'
     const until = (JSON.parse(readFileSync(join(folder, 'HELD-UDID.json'), 'utf8')) as { until: number }).until;
     expect(until).toBeGreaterThanOrEqual(before + 5 * 60_000);
     expect(until).toBeLessThanOrEqual(Date.now() + 5 * 60_000);
+  } finally {
+    rmSync(state, { recursive: true, force: true });
+  }
+});
+
+test("for-checkout prints the udid alone on standard output, for a script's udid=$(...), and asks simctl for the device it names", () => {
+  const cache = join(import.meta.dir, '../node_modules/.cache');
+  mkdirSync(cache, { recursive: true });
+  const state = mkdtempSync(join(cache, 'app-kit-for-checkout-'));
+  const UDID = '00000000-0000-0000-0000-00000000F001';
+  try {
+    // A stand-in xcrun that lists what it made, with simctl's notice on standard error as it prints one.
+    const xcrun = join(state, 'xcrun');
+    writeFileSync(
+      xcrun,
+      `#!/bin/sh
+echo "$*" >> "${state}/calls"
+case "$2" in
+  list) if [ -f "${state}/made" ]; then echo '{"devices":{"iOS":[{"name":"Den tests","udid":"${UDID}","state":"Shutdown"}]}}'; else echo '{"devices":{}}'; fi ;;
+  create) touch "${state}/made"; echo 'No runtime specified, using the newest' >&2; echo '${UDID}' ;;
+esac
+`,
+      { mode: 0o755 },
+    );
+    const ask = (...args: string[]) => {
+      const done = Bun.spawnSync(['bun', join(import.meta.dir, '../bin/app-kit.ts'), 'iphone-simulator', 'for-checkout', ...args], {
+        env: { ...process.env, XDG_STATE_HOME: state, PATH: `${state}:${process.env.PATH}` },
+        stdout: 'pipe',
+        stderr: 'pipe',
+      });
+      return { code: done.exitCode, out: done.stdout.toString(), err: done.stderr.toString() };
+    };
+    const first = ask('Den tests', '--device-type', 'iPad (A16)');
+    expect({ code: first.code, out: first.out }).toEqual({ code: 0, out: `${UDID}\n` });
+    expect(first.err).toContain(`[iphone-simulator] made the Simulator "Den tests" (${UDID})`);
+    expect(ask('Den tests', '--device-type', 'iPad (A16)')).toMatchObject({ code: 0, out: `${UDID}\n` });
+    expect(readFileSync(join(state, 'calls'), 'utf8').split('\n').filter((line) => line.startsWith('simctl create'))).toEqual(['simctl create Den tests iPad (A16)']);
+  } finally {
+    rmSync(state, { recursive: true, force: true });
+  }
+});
+
+test('--downloads reaches the quiet step, and iphone run sim takes it', () => {
+  const cache = join(import.meta.dir, '../node_modules/.cache');
+  mkdirSync(cache, { recursive: true });
+  const state = mkdtempSync(join(cache, 'app-kit-downloads-'));
+  // A made-up udid whose services file, under /private/var/tmp for a real one, lands in this test's own folder.
+  const UDID = `x/../../../..${state}/device`;
+  const downloadsOff = () => (JSON.parse(readFileSync(join(state, 'device/disabled.plist'), 'utf8')) as Record<string, boolean>)['com.apple.mobileassetd'];
+  try {
+    writeFileSync(join(state, 'xcrun'), `#!/bin/sh\necho '{"devices":{"iOS":[{"name":"Den","udid":"${UDID}","state":"Shutdown","dataPath":"${state}"}]}}'\n`, { mode: 0o755 });
+    writeFileSync(join(state, 'system_profiler'), "#!/bin/sh\necho '{}'\n", { mode: 0o755 });
+    // The file stays JSON: converting it to JSON prints it, and to XML leaves it.
+    writeFileSync(join(state, 'plutil'), '#!/bin/sh\nfor last; do :; done\nif [ "$2" = json ]; then cat "$last"; fi\n', { mode: 0o755 });
+    const ask = (...args: string[]) => {
+      const done = Bun.spawnSync(['bun', join(import.meta.dir, '../bin/app-kit.ts'), ...args], { cwd: state, env: { ...process.env, HOME: state, PATH: `${state}:${process.env.PATH}` }, stdout: 'pipe', stderr: 'pipe' });
+      return { code: done.exitCode, out: done.stdout.toString(), err: done.stderr.toString() };
+    };
+    expect(ask('iphone-simulator', 'quiet', UDID).out).toContain('wallpaper, widgets and downloads switched off for its boot');
+    expect(downloadsOff()).toBe(true);
+    expect(ask('iphone-simulator', 'quiet', UDID, '--downloads').out).toContain('downloads on');
+    expect(downloadsOff()).toBe(false);
+    // Taken as the option, before or after a udid, never as the udid: the run gets as far as finding no app here. Its
+    // home is this folder, since a run first sweeps the home's Xcode build folders.
+    for (const args of [['--downloads'], [UDID, '--downloads'], ['--downloads', UDID]]) expect(ask('iphone', 'run', 'sim', ...args)).toMatchObject({ code: 1, err: expect.stringContaining('no src-tauri/tauri.conf.json') });
   } finally {
     rmSync(state, { recursive: true, force: true });
   }

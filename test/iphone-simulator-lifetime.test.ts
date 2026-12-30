@@ -1,24 +1,28 @@
 // How long a Simulator the kit boots stays up, and how many run at once: places taken, waited for and refused, a place
 // whose run died, the watcher's shut-down at its time, when its checkout is gone, and its standing down when someone
-// else shut the Simulator, `keep`, the deleting of a Simulator the kit made once its worktree is gone, and the idle check
-// that shuts down a Simulator booted some other way once nothing uses it. Against a stand-in for simctl, which boots and shuts down as told, and a fake
+// else shut the Simulator, `keep`, whose Simulator each run and script gets, the four the Mac keeps, the deleting of a
+// Simulator the kit made once its worktree is gone, and the idle check that shuts down a Simulator booted some other way once nothing uses it. Against a stand-in for simctl, which boots and shuts down as told, and a fake
 // clock that each wait moves on, so nothing here waits on time.
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  claimMade,
   clock,
   DELETE_LIMIT_MS,
+  DEVICE_TYPE,
   type Held,
   keep,
+  KEPT,
   type Lifetime,
+  type Made,
+  ownSimulator,
   parseProcesses,
   readHeld,
   readIdle,
   readMade,
   recordMade,
   release,
+  reserve,
   setTime,
   SHUTDOWN_LIMIT_MS,
   shutDownIdle,
@@ -39,7 +43,8 @@ beforeEach(() => {
   place = scratch('simulator-lifetime-');
   folder = join(place.folder, 'simulators');
   checkout = join(place.folder, 'app');
-  mkdirSync(checkout);
+  // A checkout of its own, as git marks one: the scratch folder is inside the kit's.
+  mkdirSync(join(checkout, '.git'), { recursive: true });
 });
 
 afterEach(() => place.done());
@@ -48,7 +53,7 @@ afterEach(() => place.done());
 const programsOf = (commands: string) => commands.replace(/^(\s*\d+ \S+).*$/gm, '$1');
 
 /** A Mac's Simulators by udid, with their names and whether each is booted, and the clock; `onSleep` runs at each wait. */
-function mac(devices: Record<string, { name: string; booted?: boolean }>, onSleep: (now: number) => void = () => {}, refusals = 0) {
+function mac(devices: Record<string, { name: string; booted?: boolean; unavailable?: boolean }>, onSleep: (now: number) => void = () => {}, refusals = 0) {
   let now = T0;
   let refuse = refusals;
   const sleeps: number[] = [];
@@ -58,13 +63,20 @@ function mac(devices: Record<string, { name: string; booted?: boolean }>, onSlee
    * simctl's answers to change mid-test: a listing that fails, deletes it refuses or that run past their time, and
    * shut-downs past theirs; and the Mac's processes as `ps -axww -o pid=,command=` prints them, or null when ps fails.
    */
-  const simctl = { listFails: false, deleteRefusals: 0, deleteTimesOut: false, shutdownTimesOut: false, processes: '' as string | null };
+  const simctl = { creates: ['00000000-0000-0000-0000-00000000C001', '00000000-0000-0000-0000-00000000C002'], listFails: false, deleteRefusals: 0, deleteTimesOut: false, shutdownTimesOut: false, processes: '' as string | null };
   const runner = standInRunner((command, options) => {
     const line = command.join(' ');
     if (line === 'xcrun simctl list devices -j' && simctl.listFails) return { code: 1, out: 'CoreSimulatorService connection became invalid', stdout: '', stderr: '', timedOut: false };
     if (line === 'xcrun simctl list devices -j') {
-      const listed = Object.entries(devices).map(([udid, d]) => ({ udid, name: d.name, state: d.booted ? 'Booted' : 'Shutdown' }));
+      const listed = Object.entries(devices).map(([udid, d]) => ({ udid, name: d.name, state: d.booted ? 'Booted' : 'Shutdown', isAvailable: !d.unavailable }));
       return ok(JSON.stringify({ devices: { 'com.apple.CoreSimulator.SimRuntime.iOS-27-0': listed } }));
+    }
+    if (line.startsWith('xcrun simctl create ')) {
+      const udid = simctl.creates.shift();
+      if (!udid) return { code: 1, out: 'An error was encountered processing the command:\nIncompatible device', stdout: '', stderr: '', timedOut: false };
+      devices[udid] = { name: command[3] };
+      // As simctl prints it, with a notice of its own on the other stream.
+      return { code: 0, out: `No runtime specified, using the newest\n${udid}\n`, stdout: `${udid}\n`, stderr: 'No runtime specified, using the newest\n', timedOut: false };
     }
     if (line.startsWith('ps -axww -o pid=,')) {
       if (simctl.processes === null) return { code: 1, out: 'ps: not permitted', stdout: '', stderr: '', timedOut: false };
@@ -106,7 +118,8 @@ function mac(devices: Record<string, { name: string; booted?: boolean }>, onSlee
   };
   const shutdowns = () => runner.calls.map((c) => c.command.join(' ')).filter((c) => c.startsWith('xcrun simctl shutdown'));
   const deletes = () => runner.calls.map((c) => c.command.join(' ')).filter((c) => c.startsWith('xcrun simctl delete'));
-  return { lifetime, devices, simctl, sleeps, printed, watchers, shutdowns, deletes, at: () => now, setNow: (time: number) => (now = time) };
+  const creates = () => runner.calls.map((c) => c.command.join(' ')).filter((c) => c.startsWith('xcrun simctl create'));
+  return { lifetime, creates, devices, simctl, sleeps, printed, watchers, shutdowns, deletes, at: () => now, setNow: (time: number) => (now = time) };
 }
 
 function hold(held: Partial<Held> & Pick<Held, 'udid'>) {
@@ -185,7 +198,7 @@ describe('takePlace', () => {
 
   test('its own Simulator running with no time from app-kit is borrowed: no file, no watcher', async () => {
     const m = mac({ MINE: { name: MINE.name, booted: true }, A: { name: 'A', booted: true }, B: { name: 'B', booted: true } });
-    expect(await takePlace(m.lifetime, { ...MINE, checkout })).toEqual({ borrowed: true });
+    expect(await takePlace(m.lifetime, { ...MINE, checkout })).toEqual({ borrowed: 'MINE' });
     expect(readHeld(folder, 'MINE')).toBeNull();
     expect(m.watchers).toEqual([]);
   });
@@ -340,14 +353,16 @@ describe("deleting a worktree's Simulator", () => {
     expect('held' in (await takePlace(m.lifetime, { ...MINE, checkout }))).toBe(true);
     expect(m.deletes()).toEqual(['xcrun simctl delete GONE']);
     expect(readMade(folder, 'GONE')).toBeNull();
-    for (const kept of ['BOOTED', 'HELD', 'MINE', 'LIVE']) expect(readMade(folder, kept)).not.toBeNull();
+    for (const kept of ['BOOTED', 'HELD', 'LIVE']) expect(readMade(folder, kept)).not.toBeNull();
+    // The run's own, passed by its udid, is no longer the kit's to delete.
+    expect(readMade(folder, 'MINE')).toBeNull();
     expect(Object.keys(m.devices).sort()).toEqual(['BOOTED', 'HAND', 'HELD', 'LIVE', 'MINE']);
     // A record whose Simulator someone else deleted is forgotten with no delete.
     expect(readMade(folder, 'VANISHED')).toBeNull();
   });
 
   test('a delete simctl refuses, or that runs past its time, keeps the record for the next run, which deletes it', async () => {
-    const m = mac({ GONE: { name: 'Sample App (GONE)' } });
+    const m = mac({ GONE: { name: 'Sample App (GONE)' }, MINE: { name: MINE.name } });
     recordMade(m.lifetime, made('GONE'));
     m.simctl.deleteRefusals = 1;
     await takePlace(m.lifetime, { ...MINE, checkout });
@@ -367,9 +382,14 @@ describe("deleting a worktree's Simulator", () => {
   });
 
   test('the sweep stops at the first delete past its time limit, so the lock is never held for several', async () => {
-    const m = mac({ ONE: { name: 'Sample App (ONE)' }, TWO: { name: 'Sample App (TWO)' } });
+    const m = mac({ ONE: { name: 'Sample App (ONE)' }, TWO: { name: 'Sample App (TWO)' }, MINE: { name: MINE.name } });
     recordMade(m.lifetime, made('ONE'));
     recordMade(m.lifetime, made('TWO'));
+    // Past the four as well: the limit deletes none either once one delete ran out of time.
+    for (let i = 1; i <= 6; i++) {
+      m.devices[`KIT${i}`] = { name: `KIT${i}` };
+      recordMade(m.lifetime, { ...made(`KIT${i}`, checkout), lastUsed: T0 - i * 60 * MINUTE });
+    }
     m.simctl.deleteTimesOut = true;
     await takePlace(m.lifetime, { ...MINE, checkout });
     expect(m.deletes()).toHaveLength(1);
@@ -396,14 +416,195 @@ describe("deleting a worktree's Simulator", () => {
     expect(log()).toContain('could not list the Simulators: CoreSimulatorService connection became invalid');
   });
 
-  test('a Simulator used from another checkout loses its record, so its first worktree going never deletes it', async () => {
-    const m = mac({ SHARED: { name: 'Sample App (feature)' } });
+  test('a Simulator passed by its udid whose worktree is gone loses its record, so it is never deleted under the one using it', async () => {
+    const m = mac({ SHARED: { name: 'Sample App (feature)' }, MINE: { name: MINE.name } });
     recordMade(m.lifetime, made('SHARED'));
-    claimMade(m.lifetime, 'SHARED', checkout);
+    expect('held' in (await takePlace(m.lifetime, { udid: 'SHARED', name: 'SHARED', checkout }))).toBe(true);
     expect(readMade(folder, 'SHARED')).toBeNull();
+    await release(m.lifetime, 'SHARED', 'its run ended');
     await takePlace(m.lifetime, { ...MINE, checkout });
     expect(m.deletes()).toEqual([]);
-    expect(log()).toContain(`now used from ${checkout} too, so kept from now on and never deleted by app-kit`);
+    expect(log()).toContain(`which is gone, and now used from ${checkout}, so never deleted by app-kit`);
+  });
+});
+
+describe('whose Simulator a run or a script gets', () => {
+  /** Another checkout that exists, as git marks one. */
+  const another = (name: string) => {
+    const at = join(place.folder, name);
+    mkdirSync(join(at, '.git'), { recursive: true });
+    return at;
+  };
+  const [FIRST, SECOND] = ['00000000-0000-0000-0000-00000000C001', '00000000-0000-0000-0000-00000000C002'];
+  const own = { name: 'Sample App (feature)' };
+
+  test('a checkout with none gets one made once its place is free, recorded as its own, and the same one at its next run', async () => {
+    const m = mac({});
+    expect(await takePlace(m.lifetime, { ...own, checkout })).toEqual({ held: expect.objectContaining({ udid: FIRST, checkout }), made: true });
+    expect(m.creates()).toEqual([`xcrun simctl create ${own.name} ${DEVICE_TYPE}`]);
+    expect(readMade(folder, FIRST)).toEqual({ udid: FIRST, name: own.name, checkout, deviceType: DEVICE_TYPE, lastUsed: T0 });
+    await release(m.lifetime, FIRST, 'its run ended');
+    m.setNow(T0 + MINUTE);
+    // An app's shell in a folder of the checkout is the same checkout.
+    mkdirSync(join(checkout, 'mobile'));
+    const again = await takePlace(m.lifetime, { ...own, checkout: join(checkout, 'mobile') });
+    expect(again).toEqual({ held: expect.objectContaining({ udid: FIRST }) });
+    expect(readMade(folder, FIRST)?.lastUsed).toBe(T0 + MINUTE);
+    expect(m.creates()).toHaveLength(1);
+  });
+
+  test('a second checkout with the same Simulator name gets one of its own', async () => {
+    const m = mac({});
+    await takePlace(m.lifetime, { ...own, checkout });
+    expect(await takePlace(m.lifetime, { ...own, checkout: another('other-project/feature') })).toMatchObject({ held: { udid: SECOND }, made: true });
+  });
+
+  test('a Simulator recorded for another checkout that exists is refused by its udid, and used by it still', async () => {
+    const m = mac({ THEIRS: { name: 'Sample App (theirs)' } });
+    const theirs = another('theirs');
+    recordMade(m.lifetime, { udid: 'THEIRS', name: 'Sample App (theirs)', checkout: theirs, lastUsed: T0 });
+    expect(await takePlace(m.lifetime, { udid: 'THEIRS', name: 'THEIRS', checkout })).toEqual({ refused: expect.stringContaining(`was made for ${theirs}`) });
+    expect(readHeld(folder, 'THEIRS')).toBeNull();
+    expect(readMade(folder, 'THEIRS')).not.toBeNull();
+  });
+
+  test('one made before the kit recorded it is found by its name, and stays without a record', async () => {
+    const m = mac({ OLD: { name: own.name }, DEAD: { name: own.name, unavailable: true } });
+    expect(await takePlace(m.lifetime, { ...own, checkout })).toMatchObject({ held: { udid: 'OLD' } });
+    expect(readMade(folder, 'OLD')).toBeNull();
+    expect(m.creates()).toEqual([]);
+  });
+
+  test("a gone checkout's of the same name is deleted, and the run makes its own rather than taking the deleted one", async () => {
+    const m = mac({ LEFT: { name: own.name } });
+    recordMade(m.lifetime, { udid: 'LEFT', name: own.name, checkout: join(place.folder, 'moved-away'), lastUsed: T0 });
+    expect(await takePlace(m.lifetime, { ...own, checkout })).toMatchObject({ held: { udid: FIRST }, made: true });
+    expect(m.deletes()).toEqual(['xcrun simctl delete LEFT']);
+  });
+
+  test('none is made while the run waits for a place, or when simctl refuses, which frees nothing it took', async () => {
+    const m = mac({ A: { name: 'Getter (design)', booted: true }, B: { name: 'Getter (ui)', booted: true } });
+    expect(await takePlace(m.lifetime, { ...own, checkout })).toEqual({ refused: expect.stringContaining('2 Simulators are running') });
+    expect(m.creates()).toEqual([]);
+    m.devices.A.booted = false;
+    m.simctl.creates = [];
+    expect(await takePlace(m.lifetime, { ...own, checkout })).toEqual({ refused: `could not make the Simulator "${own.name}": Incompatible device. It needs an iOS Simulator runtime that runs the iPhone 17: Xcode, Settings, Components` });
+    expect(readdirSync(folder).filter((name) => name.endsWith('.json'))).toEqual([]);
+  });
+
+  test("a script gets its checkout's own by name and kind, made once for each, and never one it only shares a name with", async () => {
+    const m = mac({ OLD: { name: own.name } });
+    const iPad = { ...own, checkout, deviceType: 'iPad (A16)' };
+    expect(await ownSimulator(m.lifetime, { ...own, checkout })).toEqual({ udid: FIRST, made: true });
+    expect(await ownSimulator(m.lifetime, iPad)).toEqual({ udid: SECOND, made: true });
+    expect(await ownSimulator(m.lifetime, iPad)).toEqual({ udid: SECOND, made: false });
+    expect(m.creates()).toEqual([`xcrun simctl create ${own.name} ${DEVICE_TYPE}`, `xcrun simctl create ${own.name} iPad (A16)`]);
+    // It takes no place: the script boots it, and the idle check times it.
+    expect(readHeld(folder, FIRST)).toBeNull();
+    expect(m.watchers).toEqual([]);
+    // The checkout's iPhone run shares the script's iPhone, not its iPad.
+    expect(await takePlace(m.lifetime, { ...own, checkout })).toMatchObject({ held: { udid: FIRST } });
+  });
+});
+
+describe('the four the Mac keeps', () => {
+  const HOUR = 60 * MINUTE;
+  const log = () => readFileSync(join(folder, 'simulators.log'), 'utf8');
+  /** Simulators the kit made for checkouts that exist, the first used longest ago. */
+  function keeping(m: ReturnType<typeof mac>, count: number, change: (made: Made) => Made = (made) => made) {
+    for (let i = 1; i <= count; i++) {
+      const udid = `KIT${i}`;
+      m.devices[udid] ??= { name: `Sample App (${i})` };
+      recordMade(m.lifetime, change({ udid, name: `Sample App (${i})`, checkout, lastUsed: T0 - (count - i + 1) * HOUR }));
+    }
+  }
+
+  test('making a fifth deletes the one unused longest first, and says why', async () => {
+    const m = mac({});
+    keeping(m, KEPT);
+    expect(await takePlace(m.lifetime, { name: 'New', checkout })).toMatchObject({ made: true });
+    expect(m.deletes()).toEqual(['xcrun simctl delete KIT1']);
+    expect(readMade(folder, 'KIT1')).toBeNull();
+    expect(log()).toContain(`"Sample App (1)" (KIT1): deleted, the Mac keeps 4, and it was unused since ${clock(T0 - 4 * HOUR)}`);
+  });
+
+  test('one booted, held by a run, named by a running program or asked for in the last 10 minutes is passed over', async () => {
+    const m = mac({ KIT1: { name: 'Sample App (1)', booted: true } });
+    keeping(m, 6, (made) => (made.udid === 'KIT4' ? { ...made, lastUsed: T0 - 5 * MINUTE } : made));
+    hold({ udid: 'KIT2', booted: false });
+    m.simctl.processes = '  900 /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild test -scheme Sample -destination id=KIT3\n';
+    await shutDownIdle(m.lifetime);
+    expect(m.deletes()).toEqual(['xcrun simctl delete KIT5', 'xcrun simctl delete KIT6']);
+  });
+
+  test("a fleet of old records, someone's own and ones already deleted take no room, and the limit deletes none of them", async () => {
+    const m = mac({ HAND: { name: 'By hand' } });
+    keeping(m, 8, (made) => ({ ...made, lastUsed: undefined }));
+    recordMade(m.lifetime, { udid: 'VANISHED', name: 'Sample App (vanished)', checkout, lastUsed: T0 - 9 * HOUR });
+    await takePlace(m.lifetime, { name: 'New', checkout });
+    expect(m.deletes()).toEqual([]);
+    expect(readMade(folder, 'VANISHED')).toBeNull();
+    // An old record used again still has no time, so it stays out of the limit.
+    await takePlace(m.lifetime, { udid: 'KIT8', name: 'KIT8', checkout });
+    expect(readMade(folder, 'KIT8')).toEqual({ udid: 'KIT8', name: 'Sample App (8)', checkout });
+  });
+
+  test("a run's own is kept while it builds, however long that takes, and may go once the run has ended", async () => {
+    const m = mac({});
+    keeping(m, KEPT);
+    expect(await reserve(m.lifetime, { name: 'Sample App (1)', checkout })).toBeNull();
+    // Forty minutes into the build, every other Simulator was asked for later.
+    m.setNow(T0 + 40 * MINUTE);
+    for (const [i, udid] of ['KIT2', 'KIT3', 'KIT4'].entries()) recordMade(m.lifetime, { ...readMade(folder, udid)!, lastUsed: T0 + (20 + i) * MINUTE });
+    expect(await ownSimulator(m.lifetime, { name: 'New', checkout })).toMatchObject({ made: true });
+    expect(m.deletes()).toEqual(['xcrun simctl delete KIT2']);
+    recordMade(m.lifetime, { ...readMade(folder, 'KIT1')!, runPid: deadPid() });
+    await ownSimulator(m.lifetime, { name: 'Newer', checkout });
+    expect(m.deletes()).toEqual(['xcrun simctl delete KIT2', 'xcrun simctl delete KIT1']);
+  });
+
+  test('while none may be deleted a fifth is made, and the idle check deletes one once it may', async () => {
+    const m = mac({});
+    keeping(m, KEPT, (made) => ({ ...made, lastUsed: T0 }));
+    expect(await ownSimulator(m.lifetime, { name: 'New', checkout })).toMatchObject({ made: true });
+    expect(Object.keys(m.devices)).toHaveLength(KEPT + 1);
+    m.setNow(T0 + 11 * MINUTE);
+    await shutDownIdle(m.lifetime);
+    expect(m.deletes()).toHaveLength(1);
+  });
+
+  test('a returning checkout uses its own and deletes nothing at four; one past it goes at the next run', async () => {
+    const m = mac({});
+    keeping(m, KEPT);
+    expect(await takePlace(m.lifetime, { name: 'Sample App (1)', checkout })).toMatchObject({ held: { udid: 'KIT1' } });
+    expect(m.deletes()).toEqual([]);
+    expect(readMade(folder, 'KIT1')?.lastUsed).toBe(T0);
+    keeping(m, KEPT + 1, (made) => (made.udid === 'KIT1' ? { ...made, lastUsed: T0 } : made));
+    await takePlace(m.lifetime, { name: 'Sample App (1)', checkout });
+    expect(m.deletes()).toEqual(['xcrun simctl delete KIT2']);
+  });
+
+  test("two runs that each need room at once delete two different ones", async () => {
+    const m = mac({});
+    keeping(m, KEPT);
+    await Promise.all([takePlace(m.lifetime, { name: 'New one', checkout }), takePlace(m.lifetime, { name: 'New two', checkout })]);
+    expect(m.deletes()).toEqual(['xcrun simctl delete KIT1', 'xcrun simctl delete KIT2']);
+  });
+
+  test('a delete past its time limit stops the deletes, after the shut-downs, and ps failing deletes none', async () => {
+    const m = mac({ IDLE: { name: 'By a script', booted: true } });
+    await keep(m.lifetime, 'IDLE', 1);
+    m.setNow(T0 + 2 * MINUTE);
+    keeping(m, KEPT + 2);
+    m.simctl.deleteTimesOut = true;
+    await shutDownIdle(m.lifetime);
+    expect(m.deletes()).toHaveLength(1);
+    expect(m.shutdowns()).toEqual(['xcrun simctl shutdown IDLE']);
+    m.simctl.deleteTimesOut = false;
+    m.simctl.processes = null;
+    await shutDownIdle(m.lifetime);
+    expect(m.deletes()).toHaveLength(1);
+    expect(log()).toContain('no Simulator deleted to keep to 4');
   });
 });
 
@@ -537,7 +738,7 @@ describe('shutting down idle Simulators booted some other way', () => {
     m.simctl.processes = BUSY;
     await shutDownIdle(m.lifetime);
     m.setNow(T0 + 10 * MINUTE);
-    expect(await takePlace(m.lifetime, { udid: HAND, name: HAND_NAME, checkout })).toEqual({ borrowed: true });
+    expect(await takePlace(m.lifetime, { udid: HAND, name: HAND_NAME, checkout })).toEqual({ borrowed: HAND });
     m.setNow(T0 + 11 * MINUTE);
     await shutDownIdle(m.lifetime);
     expect(m.shutdowns()).toEqual([]);
@@ -558,7 +759,7 @@ describe('shutting down idle Simulators booted some other way', () => {
     const m = mac({ [HAND]: { name: HAND_NAME, booted: true } });
     m.simctl.processes = BUSY;
     await shutDownIdle(m.lifetime);
-    expect(await takePlace(m.lifetime, { udid: HAND, name: HAND_NAME, checkout })).toEqual({ borrowed: true });
+    expect(await takePlace(m.lifetime, { udid: HAND, name: HAND_NAME, checkout })).toEqual({ borrowed: HAND });
     expect(await release(m.lifetime, HAND, 'its run failed')).toBe(true);
     expect(m.shutdowns()).toEqual([]);
     expect(m.watchers).toEqual([]);

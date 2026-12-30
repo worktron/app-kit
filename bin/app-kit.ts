@@ -125,14 +125,19 @@ const USAGE = `app-kit <part> <command>
                               from the tile, and ic_launcher-playstore.png, the 512 Play
                               Store icon, beside the res folder.
                               Needs sharp: bun add -d sharp
-  iphone run sim [<udid>]     from a Tauri app's checkout: build its iPhone app and start
-                              it on this checkout's own Simulator (made once, an iPhone 17,
-                              named after the app, and in a worktree after its folder too),
-                              with no window and its sound sent to BlackHole; <udid> picks
-                              another Simulator. At most two run on the Mac at once, and one
-                              this boots shuts down 10 minutes after the app starts, or when
-                              the checkout is gone. How to tap and look at it: the README's
-                              "Testing the iPhone app yourself"
+  iphone run sim [<udid>] [--downloads]
+                              from a Tauri app's checkout: build its iPhone app and start
+                              it on this checkout's own Simulator (made when it has none, an
+                              iPhone 17, named after the app, and in a worktree after its
+                              folder too), with no window and its sound sent to BlackHole;
+                              <udid> picks another Simulator, never one made for another
+                              checkout. At most two run on the Mac at once, and one this
+                              boots shuts down 10 minutes after the app starts, or when the
+                              checkout is gone; the Mac keeps the four used last.
+                              --downloads lets iOS fetch its Siri, speech and language
+                              files, 1.3 GB, for an app that tests dictation or speech.
+                              How to tap and look at it: the README's "Testing the iPhone
+                              app yourself"
   iphone run phone [<udid>]   build it signed for development and start it on the paired
                               iPhone, first adding the phone to the team's development
                               profile when none holds it; <udid> picks the phone
@@ -144,13 +149,19 @@ const USAGE = `app-kit <part> <command>
                               a booted Simulator iphone run sim did not boot shuts down
                               once 10 minutes pass with no program using it; <udid> looks
                               at that one alone; each decision is a line in simulators.log
-  iphone-simulator quiet <udid>
+  iphone-simulator for-checkout "<name>" [--device-type <type>]
+                              print the udid of this checkout's own Simulator of that name
+                              for the app's own script to boot, made when it has none: an
+                              iPhone 17, or the device <type> names as simctl create takes
+                              it ("iPad (A16)"). It is one of the four the Mac keeps
+  iphone-simulator quiet <udid> [--downloads]
                               send the simulator <udid>'s sound to BlackHole: a booted
                               one restarts once when it plays elsewhere, a shut-down
                               one has the setting saved for its next boot, and its
-                              wallpaper and widgets switched off for that boot; prints
-                              one line, and exits 0 even when BlackHole is missing,
-                              1 only when the simulator did not boot again
+                              wallpaper, widgets and downloads switched off for that boot
+                              (--downloads leaves the downloads on); prints one line, and
+                              exits 0 even when BlackHole is missing, 1 only when the
+                              simulator did not boot again
   mac release [--token-only]  from a Tauri app's folder, at landed code: build its Mac app
                               signed by the identity tauri.conf.json names, sign the update
                               with the key in 1Password's TestFlight vault, and publish it
@@ -559,9 +570,11 @@ async function appleTv([command, ...args]: string[]): Promise<boolean> {
   return true;
 }
 
-async function iphone([command, target, udid, ...extra]: string[]): Promise<boolean> {
+async function iphone([command, target, ...args]: string[]): Promise<boolean> {
+  const downloads = target === 'sim' && args.includes('--downloads')
+  const [udid, ...extra] = downloads ? args.filter((arg) => arg !== '--downloads') : args
   if (command !== 'run' || (target !== 'sim' && target !== 'phone') || udid?.startsWith('-') || extra.length) return false
-  const code = await (await import('../tauri/iphone-run/index.ts')).runIphone({ target, udid, cwd: process.cwd() })
+  const code = await (await import('../tauri/iphone-run/index.ts')).runIphone({ target, udid, downloads, cwd: process.cwd() })
   if (code !== 0) process.exit(code)
   return true
 }
@@ -574,6 +587,20 @@ async function iphoneSimulator([command, udid, ...extra]: string[]): Promise<boo
     return true
   }
   if (!udid || udid.startsWith('-')) return false
+  if (command === 'for-checkout') {
+    if (extra.length && (extra.length !== 2 || extra[0] !== '--device-type' || !extra[1] || extra[1].startsWith('-'))) return false
+    const { stateFolder } = await import('../tauri/state.ts')
+    const lifetime = await import('../tauri/iphone-simulator/lifetime.ts')
+    const own = await lifetime.ownSimulator({ folder: stateFolder('simulators') }, { name: udid, checkout: process.cwd(), deviceType: extra[1] })
+    if ('refused' in own) {
+      console.error(`[iphone-simulator] ${own.refused}`)
+      process.exit(1)
+    }
+    // The udid alone on standard output, for udid=$(...); the rest is for whoever reads the script's output.
+    console.error(`[iphone-simulator] ${own.made ? 'made' : 'using'} the Simulator "${udid}" (${own.udid})`)
+    console.log(own.udid)
+    return true
+  }
   const keep = command === 'keep' && extra.length <= 1 && (extra.length === 0 || (Number.isInteger(Number(extra[0])) && Number(extra[0]) >= 1))
   // The watcher `iphone run sim` starts for a Simulator it boots, in a session of its own; not a command for people.
   const watch = command === 'watch' && (extra.length === 0 || (extra.length === 2 && extra[0] === '--every' && Number(extra[1]) > 0))
@@ -594,8 +621,9 @@ async function iphoneSimulator([command, udid, ...extra]: string[]): Promise<boo
     console.log(`[iphone-simulator] "${held.name}" (${udid}) shuts down at ${lifetime.clock(held.until)}, in ${Math.min(minutes, lifetime.MOST_MINUTES)} minutes`)
     return true
   }
-  if (command !== 'quiet' || extra.length) return false
-  const { code, line } = (await import('../tauri/iphone-simulator/index.ts')).quietSimulator(udid)
+  const downloads = extra[0] === '--downloads'
+  if (command !== 'quiet' || extra.length > (downloads ? 1 : 0)) return false
+  const { code, line } = (await import('../tauri/iphone-simulator/index.ts')).quietSimulator(udid, undefined, undefined, { downloads })
   if (code === 0) console.log(line)
   else {
     console.error(line)

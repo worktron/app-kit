@@ -7,20 +7,17 @@
  *   Rust build step, a project holding one is refused before the build, with the line to fix.
  * - Tauri's deep-link plugin before 2.6.3 deletes the sign-in domain from the iPhone entitlements on a checkout's first
  *   build, so a build with such a plugin and such a domain is refused with the update (../deep-link-entitlements.ts).
- * - A new Simulator is made with no runtime named, so simctl takes the newest runtime that can run an iPhone 17: the
- *   newest runtime itself can be one made for a single new model, and naming it failed with "Incompatible device".
- * - Each checkout has its own Simulator, named after the app and, in a linked worktree, the worktree's folder, so two
- *   threads running the same app never install over each other's build or screenshot the other's.
+ * - Each checkout has its own Simulator, an iPhone 17 named after the app and, in a linked worktree, the worktree's
+ *   folder, so two threads running the same app never install over each other's build or screenshot the other's. It is
+ *   found by the kit's record of whose it is, or made, once the build is done and a place is free, and the Mac keeps the
+ *   four used last (../iphone-simulator/lifetime.ts).
  * - The sound step (../iphone-simulator) runs before the boot, so a new Simulator's first boot is already silent and
- *   no second boot is needed, and boots with its wallpaper and widgets switched off; after the boot the run reads back
- *   whether they stayed off.
+ *   no second boot is needed, and boots with its wallpaper, widgets and downloads switched off, or the downloads on for
+ *   an app that tests dictation or speech (`--downloads`); after the boot the run reads back whether they stayed off.
  * - A Simulator left booted costs the Mac about 250 processes and 4 GB until someone shuts it down, and three left for
  *   hours made it barely usable; so before the boot the run takes one of two places on the Mac and gives the Simulator
  *   a shut-down time and a watcher (../iphone-simulator/lifetime.ts), and a run that fails after the boot, or is
  *   stopped, shuts it down itself.
- * - A linked worktree's Simulator holds a few GB of its own, so the run records each one it makes there, and the kit
- *   deletes it once the worktree is gone (../iphone-simulator/lifetime.ts); one it picks that was made for another
- *   checkout is kept from then on.
  * - Signing for a phone needs the phone in the team's development profile for the app. Xcode adds it during a build
  *   for that phone; Tauri's own build is a generic one that never does, so when no profile holds the phone, one Xcode
  *   build for it runs first. That build stops at the Rust step, which only runs under Tauri; the profile is what it is
@@ -41,14 +38,12 @@ import { deepLinkProblem } from '../deep-link-entitlements.ts';
 import { iphoneApps, removeApps, removeAppsNow, sweepGoneCheckouts, type BuildStarted } from '../built-apps.ts';
 import { quietSimulator, type Outcome } from '../iphone-simulator/index.ts';
 import { servicesLine, servicesOff } from '../iphone-simulator/services.ts';
-import { claimMade, clock, keep, type Lifetime, markBooted, MINUTES, recordMade, release, releaseNow, setTime, takePlace } from '../iphone-simulator/lifetime.ts';
+import { clock, keep, type Lifetime, markBooted, MINUTES, release, releaseNow, reserve, setTime, takePlace } from '../iphone-simulator/lifetime.ts';
 import { stateFolder } from '../state.ts';
 import { lastLine } from '../testflight/key.ts';
 import { runCommand, STOP_SIGNALS, stopRunning, type Run } from '../../command-line/run.ts';
 
 const APPLE = 'src-tauri/gen/apple';
-/** The iPhone a new Simulator is: the one the apps' scripts made. */
-export const DEVICE_TYPE = 'com.apple.CoreSimulator.SimDeviceType.iPhone-17';
 /** The README's section that tells an agent how to tap and look at the app it just started. */
 export const TESTING_SECTION = 'Testing the iPhone app yourself';
 /** Where Xcode keeps the provisioning profiles it downloads, below the home folder. */
@@ -58,6 +53,8 @@ export type IphoneRunOptions = {
   target: 'sim' | 'phone';
   /** A Simulator's or a phone's udid; the checkout's own Simulator, or the paired phone, when left out. */
   udid?: string;
+  /** Leaves iOS's downloads of Siri, speech and language files on in the Simulator, for an app that tests them. */
+  downloads?: boolean;
   /** The app's checkout. */
   cwd: string;
   run?: Run;
@@ -116,18 +113,6 @@ export function colorWrittenIn(pbxproj: string): string | null {
   const step = pbxproj.match(/--configuration \\"\$\{CONFIGURATION:\?\}\\" (\S+) \$\{ARCHS:\?\}/);
   const value = step?.[1];
   return value && value !== '${FORCE_COLOR}' && !value.startsWith('-') ? value : null;
-}
-
-type SimDevice = { name: string; udid: string; isAvailable?: boolean };
-
-/** The available Simulator named `name` in `xcrun simctl list devices -j`'s listing. */
-export function findSimulator(listing: string, name: string): SimDevice | null {
-  const { devices } = JSON.parse(listing) as { devices: Record<string, SimDevice[]> };
-  return (
-    Object.values(devices)
-      .flat()
-      .find((device) => device.name === name && device.isAvailable !== false) ?? null
-  );
 }
 
 export type Phone = { udid: string; name: string; connected: boolean };
@@ -236,48 +221,40 @@ async function runSteps(options: IphoneRunOptions, holding: Holding, started: Bu
       print,
       ...options.lifetime,
     };
-    let udid = options.udid;
-    let name = udid ?? '';
-    if (udid) {
-      print(`using the Simulator ${udid}`);
-      claimMade(lifetime, udid, cwd);
+    let name = options.udid ?? '';
+    if (options.udid) {
+      print(`using the Simulator ${options.udid}`);
     } else {
       // In a linked worktree, git's own folder is not the shared one.
       const where = await run(['git', 'rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir', '--show-toplevel'], { cwd, env });
       const [gitDir, commonDir, top] = where.out.trim().split('\n');
-      const linked = where.code === 0 && gitDir !== commonDir;
-      name = linked ? `${app.name} (${basename(top)})` : app.name;
-      const listing = await run(['xcrun', 'simctl', 'list', 'devices', '-j'], { cwd, env });
-      if (listing.code !== 0) return fail(`could not list the Simulators (${lastLine(listing.out)}): is Xcode installed, with an iOS Simulator runtime?`);
-      const found = findSimulator(listing.out, name);
-      if (found) {
-        udid = found.udid;
-        print(`using the Simulator "${name}" (${udid})`);
-        claimMade(lifetime, udid, cwd);
-      } else {
-        const made = await run(['xcrun', 'simctl', 'create', name, DEVICE_TYPE], { cwd, env });
-        if (made.code !== 0) {
-          return fail(`could not make the Simulator "${name}": ${lastLine(made.out)}. Install an iOS Simulator runtime that runs the iPhone 17 in Xcode, Settings, Components.`);
-        }
-        udid = lastLine(made.out);
-        print(`made the Simulator "${name}" (${udid}), an iPhone 17 on the newest runtime that runs one`);
-        // A main checkout's Simulator is shared by every worktree of it, so only a linked worktree's is deleted with it.
-        if (linked) recordMade(lifetime, { udid, name, checkout: cwd });
-      }
+      name = where.code === 0 && gitDir !== commonDir ? `${app.name} (${basename(top)})` : app.name;
+    }
+    const wanted = { udid: options.udid, name, checkout: cwd };
+    let place;
+    try {
+      // Before the build: its Simulator is kept from the limit while it builds, and a run that cannot have it says so now.
+      const refused = await reserve(lifetime, wanted);
+      if (refused) return fail(refused);
+    } catch (error) {
+      return fail(`could not look up the Simulator: ${error instanceof Error ? error.message : String(error)}`);
     }
     if (!(await build('--debug', '--target', 'aarch64-sim'))) return fail('the Simulator build failed; its output is above');
     const bundle = built(join(cwd, APPLE, 'build/arm64-sim'), '.app', [app.name]);
     if (!bundle) return fail(`the build made no .app in ${APPLE}/build/arm64-sim`);
-    // The place is taken after the build, which needs none, and before the sound step, which can boot the Simulator.
-    let place;
+    // The place is taken after the build, which needs none, and before the sound step, which can boot the Simulator. A
+    // checkout with no Simulator yet gets its own made then, never while it waits for a place.
     try {
-      place = await takePlace(lifetime, { udid, name, checkout: cwd });
+      place = await takePlace(lifetime, wanted);
     } catch (error) {
       return fail(`could not take a place for the Simulator: ${error instanceof Error ? error.message : String(error)}`);
     }
     if ('refused' in place) return fail(place.refused);
     const held = 'held' in place;
+    const udid = 'held' in place ? place.held.udid : place.borrowed;
     if (held) holding.current = { folder: lifetime.folder, udid };
+    if ('made' in place) print(`made the Simulator "${name}" (${udid}), an iPhone 17 on the newest runtime that runs one`);
+    else if (!options.udid) print(`using the Simulator "${name}" (${udid})`);
     const id = udid;
     const failed = async (line: string): Promise<1> => {
       if (held) {
@@ -290,7 +267,7 @@ async function runSteps(options: IphoneRunOptions, holding: Holding, started: Bu
       return fail(line);
     };
     // Before the boot: a shut-down Simulator has the setting saved for the boot, and a booted one restarts once.
-    const quiet = (options.quiet ?? quietSimulator)(udid);
+    const quiet = (options.quiet ?? ((id: string) => quietSimulator(id, undefined, undefined, { downloads: options.downloads })))(udid);
     if (quiet.code !== 0) return failed(quiet.line);
     print(quiet.line);
     // Booting through simctl opens no Simulator window.
@@ -299,7 +276,7 @@ async function runSteps(options: IphoneRunOptions, holding: Holding, started: Bu
     if (held) markBooted(lifetime, udid);
     // iOS reads the services the sound step switched off only as it boots, and a later runtime may ignore the file.
     const disabled = await run(['xcrun', 'simctl', 'spawn', udid, 'launchctl', 'print-disabled', 'system'], { cwd, env });
-    print(servicesLine(disabled.code === 0 ? servicesOff(disabled.out) : null));
+    print(servicesLine(disabled.code === 0 ? servicesOff(disabled.out) : null, { downloads: options.downloads }));
     await run(['xcrun', 'simctl', 'terminate', udid, app.bundleId], { cwd, env }); // not running is fine
     const installed = await run(['xcrun', 'simctl', 'install', udid, bundle], { cwd, env });
     if (installed.code !== 0) return failed(`could not install ${basename(bundle)} in the Simulator: ${lastLine(installed.out)}`);

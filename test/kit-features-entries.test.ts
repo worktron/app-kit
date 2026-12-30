@@ -652,3 +652,12 @@ test("an Apple TV app running its own check or install script is told where; one
   expect(await verdict(APPLE_TV, { 'ios/project.yml': project.replace('tvOS', 'iOS') })).toBe('not asked');
   expect(await verdict(APPLE_TV, { 'tv/project.yml': project, 'tv/package.json': '{"scripts":{"check":"app-kit apple-tv check","install":"app-kit apple-tv install"}}', 'tv/node_modules/app-kit/swift/apple-tv/install.ts': install })).toBe('has');
 });
+
+test("a script that makes an iPhone Simulator and leaves it is told where; one that asks the kit for its checkout's, or deletes its own, is not", async () => {
+  const OWN = "its own script's Simulator counted among the four the Mac keeps";
+  const makes = 'device=$(xcrun simctl create "$SIMULATOR_NAME" "$DEVICE_TYPE" "$runtime")\n';
+  expect(await verdict(OWN, { 'scripts/ios-ship.sh': makes })).toEqual({ lacks: 'its own in scripts/ios-ship.sh' });
+  expect(await verdict(OWN, { 'scripts/ios-ship.sh': 'device=$(bun run app-kit iphone-simulator for-checkout "Den tests")\n' })).toBe('has');
+  expect(await verdict(OWN, { 'tv/check/run.sh': `${makes}trap 'xcrun simctl delete "$device"' EXIT\n` })).toBe('not asked');
+  expect(await verdict(OWN, { 'scripts/ios.test.ts': "expect(calls).toContain('simctl create Den');\n", 'server/index.ts': 'export {};\n' })).toBe('not asked');
+});

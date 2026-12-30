@@ -289,7 +289,7 @@ describe('quietSimulator', () => {
     try {
       expect(quietSimulator(UDID, sim.run, sim.servicesRoot)).toEqual({
         code: 0,
-        line: '[iphone-simulator] set the shut-down simulator to send its sound to BlackHole when it boots (silent); wallpaper and widgets switched off for its boot',
+        line: '[iphone-simulator] set the shut-down simulator to send its sound to BlackHole when it boots (silent); wallpaper, widgets and downloads switched off for its boot',
       });
       expect(changes(sim.commands)).toEqual([
         `mkdir -p ${dirname(sim.settings)}`,
@@ -317,7 +317,7 @@ describe('quietSimulator', () => {
   test('a shut-down simulator saved on the speakers has only its output keys changed', () => {
     const sim = simulator({ shutDown: true });
     try {
-      expect(quietSimulator(UDID, sim.run, sim.servicesRoot).line).toBe('[iphone-simulator] set the shut-down simulator to send its sound to BlackHole when it boots (silent); wallpaper and widgets switched off for its boot');
+      expect(quietSimulator(UDID, sim.run, sim.servicesRoot).line).toBe('[iphone-simulator] set the shut-down simulator to send its sound to BlackHole when it boots (silent); wallpaper, widgets and downloads switched off for its boot');
       expect(changes(sim.commands)).toEqual([
         `plutil -replace sim_output_device_uid -string BlackHole2ch_UID ${sim.settings}`,
         `plutil -replace useHostDefaultOutputDevice -bool false ${sim.settings}`,
@@ -332,7 +332,7 @@ describe('quietSimulator', () => {
     try {
       expect(quietSimulator(UDID, sim.run, sim.servicesRoot)).toEqual({
         code: 0,
-        line: '[iphone-simulator] the shut-down simulator is already set to send its sound to BlackHole when it boots (silent); wallpaper and widgets switched off for its boot',
+        line: '[iphone-simulator] the shut-down simulator is already set to send its sound to BlackHole when it boots (silent); wallpaper, widgets and downloads switched off for its boot',
       });
       expect(changes(sim.commands)).toEqual([]);
     } finally {
@@ -359,7 +359,7 @@ describe('quietSimulator', () => {
     try {
       expect(quietSimulator(UDID, refuse, sim.servicesRoot)).toEqual({
         code: 0,
-        line: "[iphone-simulator] could not save BlackHole in the shut-down simulator's audio settings, so it will play on the Mac's speakers; wallpaper and widgets switched off for its boot",
+        line: "[iphone-simulator] could not save BlackHole in the shut-down simulator's audio settings, so it will play on the Mac's speakers; wallpaper, widgets and downloads switched off for its boot",
       });
     } finally {
       sim.done();
@@ -372,7 +372,7 @@ describe('quietSimulator', () => {
     try {
       expect(quietSimulator(UDID, refuse, sim.servicesRoot)).toEqual({
         code: 0,
-        line: "[iphone-simulator] could not save BlackHole in the shut-down simulator's audio settings, so it will play on the Mac's speakers; wallpaper and widgets switched off for its boot",
+        line: "[iphone-simulator] could not save BlackHole in the shut-down simulator's audio settings, so it will play on the Mac's speakers; wallpaper, widgets and downloads switched off for its boot",
       });
       expect(sim.saved()).toBeNull();
     } finally {
