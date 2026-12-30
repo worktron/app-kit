@@ -202,6 +202,21 @@ test('a commit that is not on main, or a tree with changes, is refused before an
   expect(dirty.named('tauri')).toEqual([]);
 });
 
+test('a checkout that holds only recent history is refused before anything is built, since its commit count is not the build number', async () => {
+  const shallow = join(place.folder, 'shallow');
+  git(place.folder, 'clone', '-q', '--depth', '1', `file://${origin}`, shallow);
+  const stand = appleFor(shallow, asc.builds);
+  expect(await runUpload(stand, { cwd: shallow })).toEqual({
+    code: 1,
+    printed: ['! this checkout holds only recent history, and the build number is the count of every commit: run git fetch --unshallow, then upload again'],
+  });
+  expect(stand.named('tauri')).toEqual([]);
+  expect(stand.named('op')).toEqual([]);
+  // With the whole history fetched, it is any other checkout.
+  git(shallow, 'fetch', '-q', '--unshallow');
+  expect((await runUpload(appleFor(shallow, asc.builds), { cwd: shallow })).printed[0]).not.toContain('recent history');
+});
+
 test('a commit main merged from a branch is refused: its count can name another commit of main', async () => {
   git(origin, 'checkout', '-q', '-b', 'side');
   const side = commit(origin, { 'src/side.ts': 'export {};\n' });

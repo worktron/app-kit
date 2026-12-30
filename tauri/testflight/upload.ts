@@ -5,7 +5,8 @@
  *
  * The build number is the commit count, so each upload is higher than the last and names the commit it was built
  * from. A count only rises along one line of history, so it uploads only a commit on origin/main's first-parent line,
- * from a clean tree: a branch's number above main's would make Apple refuse every lower one.
+ * from a clean tree: a branch's number above main's would make Apple refuse every lower one. A checkout that holds only
+ * recent history counts too few, so it is refused.
  *
  * What each step works around, learned in the first uploads of Argon and Past the Break (Xcode 27.1, Tauri CLI 2.12):
  * - Signing used to go through the Apple account Xcode is signed in to, whose distribution certificate Apple keeps in
@@ -372,11 +373,15 @@ function steps(options: UploadOptions): Steps {
   };
 }
 
-/** HEAD, when it is a commit of main's first-parent line in a clean tree, which a build number may name; else why not. */
+/** HEAD, when it is a commit of main's first-parent line in a clean tree with its whole history, which a build number may name; else why not. */
 async function commitToBuild({ cwd, git }: Steps): Promise<{ head: string } | { error: string }> {
   const status = await git('status', '--porcelain');
   if (!status.ok) return { error: `${cwd} is not a git checkout` };
   if (status.out) return { error: 'commit first: the build number names a commit, and the tree has uncommitted changes' };
+  // A clone made with a depth counts only the commits it holds: a low number an old build already has, which would read as uploaded.
+  if ((await git('rev-parse', '--is-shallow-repository')).out === 'true') {
+    return { error: 'this checkout holds only recent history, and the build number is the count of every commit: run git fetch --unshallow, then upload again' };
+  }
   const head = (await git('rev-parse', 'HEAD')).out;
   const main = await git('rev-list', '--first-parent', 'origin/main');
   if (!main.ok || !main.out.split('\n').includes(head)) {
