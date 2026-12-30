@@ -190,6 +190,7 @@ pub struct UpdateTest {
     pub look_every: std::time::Duration,
     pub away_for: std::time::Duration,
     pub ask_every: std::time::Duration,
+    pub check_within: std::time::Duration,
 }
 
 impl Site {
@@ -275,7 +276,7 @@ impl Site {
             Some(test) => (
                 Some(test.program.clone()),
                 test.opener.clone(),
-                updates::Timing { look_every: test.look_every, away_for: test.away_for, ask_every: test.ask_every },
+                updates::Timing { look_every: test.look_every, away_for: test.away_for, ask_every: test.ask_every, check_within: test.check_within },
             ),
             None => (std::env::current_exe().ok(), relaunch::OPENER.into(), updates::TIMING),
         }
@@ -522,7 +523,7 @@ impl Site {
                         log_launched_after(app, started.after.as_ref());
                     }
                     background::start(app, &for_setup.background, started, Box::new(background::ThisPc), updates::in_background::PACE)?;
-                    updates::start(app, program);
+                    updates::start(app, program, updates::TIMING);
                 }
                 Ok(())
             })

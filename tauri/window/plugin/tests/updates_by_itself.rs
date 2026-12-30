@@ -260,6 +260,7 @@ mod mac {
             look_every: Duration::from_millis(100),
             away_for: Duration::from_secs(1),
             ask_every: Duration::from_secs(60 * 60),
+            check_within: Duration::from_secs(60),
         });
         let window_site = site.clone();
         let mut context = tauri::test::mock_context(tauri::test::noop_assets());

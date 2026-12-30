@@ -597,7 +597,7 @@ pub(crate) mod stand_in {
 
     /// Looks only when a test calls for it, and waits for the app for a second of a test's time.
     pub(crate) const PACE: Pace = Pace {
-        timing: Timing { look_every: Duration::from_secs(60 * 60), away_for: Duration::ZERO, ask_every: Duration::from_secs(60 * 60) },
+        timing: Timing { look_every: Duration::from_secs(60 * 60), away_for: Duration::ZERO, ask_every: Duration::from_secs(60 * 60), check_within: Duration::from_secs(60) },
         ask_app_every: Duration::from_millis(1),
         give_up_after: Duration::from_millis(200),
     };

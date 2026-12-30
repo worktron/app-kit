@@ -257,7 +257,8 @@ fn installer_args(from: String, pressed: bool) -> Vec<String> {
 /// window and takes every icon away, and leaves them so when Windows refuses to run the installer, so it is replaced.
 pub(super) fn updater<R: Runtime>(app: &AppHandle<R>, pressed: bool) -> tauri_plugin_updater::Result<tauri_plugin_updater::Updater> {
     let args = installer_args(app.package_info().version.to_string(), pressed);
-    let builder = super::updater_builder(app).restart_after_install(false).installer_args(args).on_before_exit(|| {});
+    let within = state(app).map_or(TIMING.check_within, |state| state.pace.timing.check_within);
+    let builder = super::updater_builder(app).timeout(within).restart_after_install(false).installer_args(args).on_before_exit(|| {});
     match app.state::<Updates>().program.as_deref() {
         Some(program) => builder.executable_path(program).build(),
         None => builder.build(),
@@ -641,7 +642,7 @@ mod tests {
     use super::*;
     use crate::background::stand_in::{app as background_app, wait_until, StandIn, Windows, PACE as TEST_PACE};
     use crate::test_support::Folder;
-    use crate::updates::feed::{key, serve_counting, signature, updater_config, ARCHIVE, VERSION};
+    use crate::updates::feed::{key, serve_counting, serve_silence, signature, updater_config, ARCHIVE, VERSION};
     use crate::updates::{check_for_update, install_update, register};
     use std::sync::atomic::AtomicUsize;
     use tauri::test::MockRuntime;
@@ -945,6 +946,18 @@ mod tests {
         assert_eq!(menus.last(), Some(&found));
         // The first answer names a new version, the second the same one again.
         assert!(!ran.windows.see(|windows| windows.menu_built_while_found_held));
+    }
+
+    #[test]
+    fn a_check_the_releases_never_answer_gives_up_and_can_be_tried_again() {
+        assert_eq!(PACE.timing.check_within, Duration::from_secs(60));
+        let pace = Pace { timing: Timing { check_within: Duration::from_millis(100), ..TEST_PACE.timing }, ..TEST_PACE };
+        let ran = with_feed("silent", &[], pace, updater_config(&key().public, &serve_silence()), Arc::default(), |windows| windows.open = true);
+        register(ran.app.handle());
+        let updates = ran.app.state::<Updates>();
+        wait_until("the check never gave up", || !updates.asking.load(Ordering::SeqCst));
+        check_for_update(ran.app.handle().clone(), true);
+        wait_until("the check chosen in the menu never gave up", || ran.stands() == Update::Nothing && !updates.asking.load(Ordering::SeqCst));
     }
 
     #[test]

@@ -64,19 +64,23 @@ pub(crate) const UPDATE_ITEM: &str = "app-kit-check-for-updates";
 const PAGE_ANSWERS_WITHIN: Duration = Duration::from_secs(10);
 
 /// When the window looks whether to install by itself: how often it looks, how long no window of the app must have
-/// been on screen first, and how often it asks the releases by itself. A test passes shorter ones (`Site::update_test`).
+/// been on screen first, how often it asks the releases by itself, and how long they have to answer. A test passes shorter ones (`Site::update_test`).
 #[derive(Clone, Copy, Debug)]
 #[doc(hidden)]
 pub struct Timing {
     pub look_every: Duration,
     pub away_for: Duration,
     pub ask_every: Duration,
+    /// Without it a server that takes the connection and never answers holds the check, and every later one, until the
+    /// app is restarted. It is the check's alone: a download takes as long as it needs.
+    pub check_within: Duration,
 }
 
 pub(crate) const TIMING: Timing = Timing {
     look_every: Duration::from_secs(60),
     away_for: Duration::from_secs(5 * 60),
     ask_every: Duration::from_secs(60 * 60),
+    check_within: Duration::from_secs(60),
 };
 
 /// Whether the app's tauri.conf.json turns updates on.
@@ -160,14 +164,13 @@ pub(crate) struct Updates {
     found: Mutex<Option<Update>>,
     told: Mutex<Option<UpdateState>>,
     program: Option<PathBuf>,
-    #[cfg(target_os = "macos")]
     timing: Timing,
     #[cfg(target_os = "macos")]
     by_itself: Mutex<ByItself>,
 }
 
 impl Updates {
-    fn new(program: Option<PathBuf>, #[cfg(target_os = "macos")] timing: Timing) -> Self {
+    fn new(program: Option<PathBuf>, timing: Timing) -> Self {
         Updates {
             ready: AtomicBool::new(false),
             asking: AtomicBool::new(false),
@@ -175,7 +178,6 @@ impl Updates {
             found: Mutex::new(None),
             told: Mutex::new(None),
             program,
-            #[cfg(target_os = "macos")]
             timing,
             #[cfg(target_os = "macos")]
             by_itself: Mutex::new(ByItself::default()),
@@ -442,12 +444,8 @@ pub(crate) fn page_loaded_script<R: Runtime>(app: &AppHandle<R>) -> Option<Strin
 /// Turns updates on at launch when the app's config asks for them, for the app launched from `program`. Tauri's updater
 /// cannot be registered from this plugin's own setup, since Tauri holds its plugins' lock while each sets up, so a
 /// thread of its own registers it once the lock is let go, as `AppHandle::plugin`'s own documentation shows.
-pub(crate) fn start<R: Runtime>(app: &AppHandle<R>, program: Option<PathBuf>, #[cfg(target_os = "macos")] timing: Timing) {
-    app.manage(Updates::new(
-        program.clone(),
-        #[cfg(target_os = "macos")]
-        timing,
-    ));
+pub(crate) fn start<R: Runtime>(app: &AppHandle<R>, program: Option<PathBuf>, timing: Timing) {
+    app.manage(Updates::new(program.clone(), timing));
     if !configured(app.config()) {
         log::info!("tauri.conf.json has no plugins.updater, so the app does not update itself");
         return;
@@ -512,8 +510,10 @@ fn updater<R: Runtime>(app: &AppHandle<R>) -> tauri_plugin_updater::Result<tauri
     if in_background::on(app) {
         return in_background::updater(app, false);
     }
-    let builder = updater_builder(app);
-    match app.state::<Updates>().program.as_deref() {
+    let updates = app.state::<Updates>();
+    // The update the check returns has no limit of its own, so its download is not cut.
+    let builder = updater_builder(app).timeout(updates.timing.check_within);
+    match updates.program.as_deref() {
         Some(program) => builder.executable_path(program).build(),
         None => builder.build(),
     }
@@ -1270,13 +1270,26 @@ pub(crate) mod feed {
         address
     }
 
+    /// Takes each connection and never answers, until the test process ends; returns its address.
+    pub(crate) fn serve_silence() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let _held: Vec<_> = listener.incoming().collect();
+        });
+        address
+    }
+
     /// A mock app on the window plugin, with `updater` as its tauri.conf.json's plugins.updater when given.
     fn app(updater: Option<serde_json::Value>) -> tauri::App<MockRuntime> {
+        app_on(crate::Site::new("https://app.example.com".parse().unwrap()).scheme("com.example.app"), updater)
+    }
+
+    fn app_on(site: crate::Site, updater: Option<serde_json::Value>) -> tauri::App<MockRuntime> {
         let mut context = mock_context(noop_assets());
         if let Some(updater) = updater {
             context.config_mut().plugins.0.insert("updater".into(), updater);
         }
-        let site = crate::Site::new("https://app.example.com".parse().unwrap()).scheme("com.example.app");
         mock_builder().plugin(tauri_plugin_opener::init()).plugin(site.plugin()).build(context).unwrap()
     }
 
@@ -1329,6 +1342,8 @@ pub(crate) mod feed {
         let found = wait_for_answer(&app).expect("the check at registration found the release");
         assert_eq!(found.version, VERSION);
         assert_eq!(found.current_version, "0.1.0");
+        // The minute is for the check alone: the download has no limit.
+        assert_eq!(found.timeout, None);
         let told = wait_for_page(&app).expect("the page was told the release was found");
         assert_eq!(told, UpdateState::Available);
         // The page learns that Update asks the releases, and where the update stands.
@@ -1368,6 +1383,39 @@ pub(crate) mod feed {
             assert_eq!(page_loaded_script(app.handle()), Some(update_asks_script()));
         }
         assert_eq!(no_update_script(), r#"delete window.__APP_KIT_UPDATE__; window.dispatchEvent(new Event("app-kit-update"));"#);
+    }
+
+    // The menu's words are the last thing a check changes, so a check that ended reads as one that failed there.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_check_the_releases_never_answer_gives_up_and_can_be_tried_again() {
+        assert_eq!(TIMING.check_within, Duration::from_secs(60));
+        let site = crate::Site::new("https://app.example.com".parse().unwrap()).update_test(crate::UpdateTest {
+            program: "example".into(),
+            opener: "example".into(),
+            look_every: TIMING.look_every,
+            away_for: TIMING.away_for,
+            ask_every: TIMING.ask_every,
+            check_within: Duration::from_millis(100),
+        });
+        let app = app_on(site, Some(updater_config(&key().public, &serve_silence())));
+        let item = crate::menu::update_item(app.handle()).unwrap();
+        app.handle().plugin(tauri_plugin_updater::Builder::new().build()).unwrap();
+        app.state::<Updates>().ready.store(true, Ordering::SeqCst);
+        let checking = "Checking for Updates…";
+        // Chosen twice: the second is asked only once the first has given up.
+        for time in ["first", "second"] {
+            check_for_update(app.handle().clone(), true);
+            for _ in 0..6000 {
+                if item.text().unwrap() != checking {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(item.text().unwrap(), "Could Not Check for Updates, Try Again", "the {time} check");
+            assert!(item.is_enabled().unwrap());
+            assert!(!app.state::<Updates>().asking.load(Ordering::SeqCst));
+        }
     }
 
     #[cfg(target_os = "macos")]
