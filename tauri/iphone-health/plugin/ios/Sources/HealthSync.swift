@@ -381,7 +381,8 @@ final class HealthSync<Store: HealthStore> {
     }
 
     /// Forget the address, the place in Health's history and what was kept, as the page's start gives no address for
-    /// this kind: from then on every sync ends as `no address` and sends nothing. Answers whether there was one.
+    /// this kind: from then on every sync, one already reading Health included, ends as `no address` and sends nothing.
+    /// Answers whether there was one.
     func clearAddress(dataAvailable: Bool, done: @escaping (Bool) -> Void = { _ in }) {
         queue.async {
             guard dataAvailable, let old = self.keeping.address else {
@@ -500,6 +501,11 @@ final class HealthSync<Store: HealthStore> {
                     self.log("\(current.trigger.rawValue): Health's \(self.words.kind) could not be read: \(reason)")
                     self.end(.readFailed, status: nil)
                 case let .batch(samples, deleted, anchor, more):
+                    guard self.runAddressKept else {
+                        self.log("\(current.trigger.rawValue): the address it read for is no longer kept, so nothing is sent")
+                        self.end(.noAddress, status: nil)
+                        return
+                    }
                     let earlier = self.keeping.earlier
                     if samples.isEmpty && deleted.isEmpty && earlier.isEmpty {
                         self.end(self.progress.samples + self.progress.deleted > 0 ? .sent : .nothingNew, status: nil)

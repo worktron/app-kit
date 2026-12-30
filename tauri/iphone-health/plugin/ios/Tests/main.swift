@@ -53,8 +53,25 @@ final class FakeHeartRateStore: HealthStore {
     var reads = 0
     /// The limits Health was asked with, in order, the smaller reads included.
     var limits: [Int] = []
+    /// While `hold`, a read waits in `held` for the test to let it go, and `asked` is signalled once it does.
+    var hold = false
+    var held: [() -> Void] = []
+    let asked = DispatchSemaphore(value: 0)
     func read(after anchor: Data?, limit: Int, done: @escaping (HealthRead<HeartRateSample>) -> Void) {
         reads += 1
+        if hold {
+            held.append { self.answer(after: anchor, limit: limit, done: done) }
+            asked.signal()
+        } else {
+            answer(after: anchor, limit: limit, done: done)
+        }
+    }
+    func letGo() {
+        let waiting = held
+        held = []
+        for go in waiting { go() }
+    }
+    private func answer(after anchor: Data?, limit: Int, done: @escaping (HealthRead<HeartRateSample>) -> Void) {
         let from = anchor.map { Int(String(decoding: $0, as: UTF8.self))! } ?? 0
         let changes = self.changes
         readHeartRate(limit: limit, cap: limit, query: { limit, answer in
@@ -637,6 +654,33 @@ do {
     heart.sync.watchIfReady(dataAvailable: true, answered: true)
     heart.settle()
     check("and only once", heart.watcher.registered == 2)
+}
+
+do {
+    // The address is cleared, or another given, while Health is being read.
+    for (then, next) in [("cleared", nil), ("replaced", "https://other.example.com/heart-rate")] as [(String, String?)] {
+        let heart = Rig(heartRate: "https://hub.example.com/heart-rate")
+        heart.store.changes = [.add(reading(1), [])]
+        heart.store.hold = true
+        let done = DispatchSemaphore(value: 0)
+        var result: HealthResult?
+        heart.sync.sync(.open, state: "in front", dataAvailable: true) { r in
+            result = r
+            done.signal()
+        }
+        _ = heart.store.asked.wait(timeout: .now() + 10)
+        if let next = next {
+            heart.sync.setAddress(next, dataAvailable: true)
+        } else {
+            heart.sync.clearAddress(dataAvailable: true)
+        }
+        heart.settle()
+        heart.store.letGo()
+        _ = done.wait(timeout: .now() + 10)
+        heart.settle()
+        check("an address \(then) during a read is sent nothing from it", heart.sender.bodies.isEmpty && result?.outcome == .noAddress, "\(heart.sender.bodies.count) sent, \(String(describing: result))")
+        check("an address \(then) during a read keeps no place and no attempt from it", heart.keeping.anchors?.anchor == nil && heart.keeping.earlier.isEmpty)
+    }
 }
 
 do {
