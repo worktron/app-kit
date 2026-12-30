@@ -4,8 +4,8 @@
 // the window is opened while it downloads, installs once the window is closed again, waits while the page holds the
 // restart, waits on while a popup window of the page's is open though the page says it may, and restarts quietly once
 // that is closed, through a stand-in for macOS's opener that records what it
-// was asked. Then the app as the restart opens it, with the arguments the stand-in recorded, keeps its window closed and
-// tells the page it updated. Last, from the old version again, the page's Update pressed before any newer version was
+// was asked. Then the app as the restart opens it, with the arguments the stand-in recorded, keeps its window closed,
+// tells the page it updated, and makes the window fit its screen the first time it is shown. Last, from the old version again, the page's Update pressed before any newer version was
 // found asks the releases, installs the release published meanwhile and restarts into it in front.
 //
 // Each app is its own process, since an app reads the arguments it was started with and ends by quitting: this program
@@ -31,12 +31,14 @@ mod mac {
     use std::time::{Duration, Instant};
 
     use base64::Engine;
-    use objc2::MainThreadMarker;
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyObject, Imp, Sel};
+    use objc2::{ffi, sel, MainThreadMarker};
     use objc2_app_kit::{NSApplication, NSScreen, NSWindow, NSWindowStyleMask};
-    use objc2_foundation::{NSPoint, NSRect};
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
     use tauri::webview::PageLoadEvent;
-    use tauri::{ActivationPolicy, Manager, Url, WebviewUrl, Wry};
-    use tauri_plugin_app_kit_window::{show_once_placed, window_came_forward, Site, UpdateTest, MAIN};
+    use tauri::{ActivationPolicy, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, Wry};
+    use tauri_plugin_app_kit_window::{show, show_once_placed, window_came_forward, Site, UpdateTest, MAIN};
 
     const SCHEME: &str = "com.example.updatesbyitself";
     const BEFORE: &str = "0.1.0";
@@ -154,6 +156,53 @@ mod mac {
         hide(unsafe { &*(ns_window as *const NSWindow) });
     }
 
+    fn inside(window: NSRect, screen: NSRect) -> bool {
+        // Half a point for the rounding to the screen's pixels.
+        let within = |start: f64, length: f64, room_start: f64, room: f64| start >= room_start - 0.5 && start + length <= room_start + room + 0.5;
+        within(window.origin.x, window.size.width, screen.origin.x, screen.size.width) && within(window.origin.y, window.size.height, screen.origin.y, screen.size.height)
+    }
+
+    /// The window's NSWindow, which macOS lists among the app's only once it has been shown.
+    fn ns_window(window: &WebviewWindow<Wry>, _: MainThreadMarker) -> Retained<NSWindow> {
+        // SAFETY: Tauri hands over the NSWindow it built, alive while the window is, on the main thread.
+        unsafe { Retained::retain(window.ns_window().unwrap().cast()) }.unwrap()
+    }
+
+    /// How often the window was asked to show, once `count_shows` has run.
+    static SHOWS: AtomicUsize = AtomicUsize::new(0);
+
+    extern "C-unwind" fn counted(_: *mut AnyObject, _: Sel, _: *mut AnyObject) {
+        SHOWS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Has the app's window only count being shown: Tauri's own window class is given a `makeKeyAndOrderFront:`, which
+    /// Tauri shows a window by, in place of AppKit's, which it inherits. The window's class itself is left alone: WebKit
+    /// observes the window, for which macOS gives it a class of its own.
+    fn count_shows(window: &NSWindow) {
+        let mut class = window.class();
+        while class.name() != c"TaoWindow" {
+            class = class.superclass().unwrap_or_else(|| finish(1, "failed: the window is not of Tauri's window class"));
+        }
+        // SAFETY: `counted` has the method's own signature, and this is the thread windows are used on.
+        let added = unsafe {
+            let counted = std::mem::transmute::<extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject), Imp>(counted);
+            ffi::class_addMethod(std::ptr::from_ref(class).cast_mut(), sel!(makeKeyAndOrderFront:), counted, c"v@:@".as_ptr())
+        };
+        if !added.as_bool() {
+            finish(1, "failed: Tauri's window class shows a window its own way now");
+        }
+    }
+
+    fn frame_of(window: &WebviewWindow<Wry>) -> NSRect {
+        let window = window.clone();
+        on_main(move |mtm| ns_window(&window, mtm).frame())
+    }
+
+    fn put_at(window: &WebviewWindow<Wry>, frame: NSRect) {
+        let window = window.clone();
+        on_main(move |mtm| ns_window(&window, mtm).setFrame_display(frame, false));
+    }
+
     /// Stops the test when a window of the test's is on any screen, or would be once shown.
     fn hold_off_screen(when: &'static str) {
         let on_screen = on_main(|mtm| {
@@ -209,13 +258,13 @@ mod mac {
     }
 
     /// The site's scheme and host, as the log names it.
-    fn address(window: &tauri::WebviewWindow<Wry>) -> String {
+    fn address(window: &WebviewWindow<Wry>) -> String {
         let url = window.url().unwrap();
         format!("{}://{}", url.scheme(), url.host_str().unwrap())
     }
 
     /// What the page answers to `script`, as JSON.
-    fn page_says(window: &tauri::WebviewWindow<Wry>, script: &str) -> String {
+    fn page_says(window: &WebviewWindow<Wry>, script: &str) -> String {
         let (sent, told) = mpsc::channel::<String>();
         let sent = Mutex::new(Some(sent));
         window
@@ -307,11 +356,13 @@ mod mac {
             hold_off_screen("once the page loaded");
             then(handle);
         });
-        app.run(|_, _| {});
-        if QUITS.load(Ordering::SeqCst) {
-            finish(0, "ok: the app quit to restart");
-        }
-        finish(1, "failed: the app ended before the test was done with it");
+        // On the Mac this ends the process itself and never returns, so an app that quits early is caught as it quits.
+        app.run(|_, event| {
+            if matches!(event, RunEvent::Exit) && !QUITS.load(Ordering::SeqCst) {
+                finish(1, "failed: the app ended before the test was done with it");
+            }
+        });
+        finish(0, "ok: the app quit to restart");
     }
 
     /// The minisign key a release is signed with, and the public half as tauri.conf.json holds it.
@@ -498,6 +549,28 @@ mod mac {
                 finish(1, &format!("failed: the page was told it updated to {told}, not \"{AFTER}\""));
             }
             hold_off_screen("after the quiet restart");
+
+            // The window comes back larger than any screen left, and off it, and the Dock opens it. From here showing it is
+            // only counted (`count_shows`), so it can be placed on a screen with nothing drawn there.
+            let counted = window.clone();
+            on_main(move |mtm| count_shows(&ns_window(&counted, mtm)));
+            put_at(&window, NSRect::new(NSPoint::new(OFF_SCREEN, OFF_SCREEN), NSSize::new(20000.0, 20000.0)));
+            show(&app);
+            wait_until("the Dock never showed the window", || SHOWS.load(Ordering::SeqCst) == 1);
+            let frame = frame_of(&window);
+            if !on_main(move |mtm| NSScreen::screens(mtm).iter().any(|screen| inside(frame, screen.visibleFrame()))) {
+                finish(1, &format!("failed: the window first shown after the quiet restart was not made to fit a screen: {frame:?}"));
+            }
+            // Only the first time: from then on the window stays where the person puts it.
+            let left = NSRect::new(NSPoint::new(OFF_SCREEN, OFF_SCREEN), NSSize::new(500.0, 400.0));
+            put_at(&window, left);
+            show(&app);
+            wait_until("the Dock never showed the window again", || SHOWS.load(Ordering::SeqCst) == 2);
+            if frame_of(&window) != left {
+                finish(1, "failed: the window was moved again the second time it was shown");
+            }
+            hold_off_screen("once the window was shown after the quiet restart");
+            println!("ok: the first time the window shows after the quiet restart it is made to fit its screen, and only then");
             finish(0, "ok: after the quiet restart the window stays closed and the page is told the app updated");
         });
     }

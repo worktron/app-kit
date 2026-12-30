@@ -98,6 +98,8 @@ use tauri::{AppHandle, Manager, RunEvent, Runtime, Url, Webview, WebviewUrl, Web
 use tauri_plugin_opener::OpenerExt;
 
 #[cfg(target_os = "macos")]
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(target_os = "macos")]
 use std::sync::Mutex;
 #[cfg(target_os = "macos")]
 use tauri::menu::{MenuItem, MenuItemBuilder};
@@ -513,6 +515,7 @@ impl Site {
                     app.manage(MacWindow {
                         launched: mac::Launched::at(program.clone()),
                         opener,
+                        not_fitted: AtomicBool::new(after.as_ref().is_some_and(|after| after.quiet)),
                         after,
                         full_screen_told: Mutex::new(None),
                         zoom: Mutex::new(None),
@@ -664,12 +667,13 @@ fn bring_forward<R: Runtime>(app: AppHandle<R>, label: String) {
 /// never below the app's minimum size, whether its size is the one the app asked for or the one the window-state plugin
 /// put back (fit.rs). A window that fits is shown where it is.
 /// After a quiet restart, into an update installed by itself while the window was closed, the window stays closed, as
-/// the person left it, until the Dock, the app's link or its shortcut brings it forward. So does the window of an app
+/// the person left it, until the Dock, the app's link or its shortcut brings it forward (`show`), made to fit then. So does the window of an app
 /// that works in the background on Windows, which also starts so when the person signs in (background.rs).
 pub fn show_once_placed<R: Runtime>(window: &WebviewWindow<R>) {
     #[cfg(target_os = "macos")]
     {
         if restarted_quietly(window.app_handle()) {
+            // It is made to fit when it first shows (`show`), since the screens can change until then.
             log::info!("the window stays closed, as it was when the update installed by itself; the Dock opens it");
             return;
         }
@@ -691,14 +695,22 @@ pub fn show_once_placed<R: Runtime>(window: &WebviewWindow<R>) {
     let _ = window.show();
 }
 
-/// Brings the app and its window to the front, as a Dock click does: for an app's own shortcut or menu item.
+/// Brings the app and its window to the front, as a Dock click does: for an app's own shortcut or menu item. A window
+/// kept closed through a quiet restart is made to fit its screen the first time, as `show_once_placed` makes it at any
+/// other launch, since the person may have unplugged a larger one.
 #[cfg(target_os = "macos")]
 pub fn show<R: Runtime>(app: &AppHandle<R>) {
     let _ = app.show();
-    if let Some(window) = app.get_webview_window(MAIN) {
+    let Some(window) = app.get_webview_window(MAIN) else { return };
+    let forward = |window: &WebviewWindow<R>| {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
+    };
+    if app.try_state::<MacWindow>().is_some_and(|state| state.not_fitted.swap(false, Ordering::SeqCst)) {
+        fit::fit_then(&window, forward);
+    } else {
+        forward(&window);
     }
 }
 
@@ -1010,13 +1022,14 @@ fn launched_program<R: Runtime>(app: &AppHandle<R>) -> Option<std::path::PathBuf
 }
 
 /// What the Mac window keeps: the program it was launched from, the opener its restart uses, the restart it was
-/// started by if any, what the page was last told about full screen, and the zoom, read from its file the first time it
-/// is needed.
+/// started by if any, whether the window has yet to show and be made to fit after a quiet one, what the page was last
+/// told about full screen, and the zoom, read from its file the first time it is needed.
 #[cfg(target_os = "macos")]
 struct MacWindow {
     launched: mac::Launched,
     opener: std::path::PathBuf,
     after: Option<launch::Relaunch>,
+    not_fitted: AtomicBool,
     full_screen_told: Mutex<Option<bool>>,
     zoom: Mutex<Option<f64>>,
 }
