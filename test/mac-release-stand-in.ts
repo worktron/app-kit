@@ -124,8 +124,8 @@ export type WindowsWorld = {
   dispatch?: RunResult;
   /** gh run watch's answer, or what answers it, which may hold it. */
   watch?: RunResult | (() => Promise<RunResult>);
-  /** gh run view's answer about a run whose watch failed: that it ended in failure by default. */
-  view?: RunResult;
+  /** gh run view's answer about how the run stands, or what gives each one: that it ended in failure by default. */
+  view?: RunResult | (() => RunResult);
   /** gh run download's answer, when it fails. */
   download?: RunResult;
   /** Changes made to the report the run writes. */
@@ -247,7 +247,7 @@ export function macRunner(app: string, world: MacWorld = {}) {
       if (typeof watch === 'function') return watch();
       return watch ?? ok(`Run Windows release (${WINDOWS_RUN_ID}) completed with 'Success'\n`);
     }
-    if (program === 'gh' && words.startsWith('run view')) return windows.view ?? ok('completed failure\n');
+    if (program === 'gh' && words.startsWith('run view')) return (typeof windows.view === 'function' ? windows.view() : windows.view) ?? ok('completed failure\n');
     if (program === 'gh' && words.startsWith('run cancel') && windows.cancel) return windows.cancel(command);
     if (program === 'gh' && words.startsWith('run cancel')) return ok(`Request to cancel workflow ${args[2]} submitted.\n`);
     if (program === 'gh' && words.startsWith('run download')) {

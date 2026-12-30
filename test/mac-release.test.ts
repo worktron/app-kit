@@ -734,11 +734,21 @@ const WORKFLOW = 'windows-release.yml';
 const INSTALLER_NAME = 'Example.App_x64-setup.exe';
 const noWait = { wait: () => Promise.resolve() };
 
+/** gh's answer when it cannot reach GitHub, which exits as for a run that failed. */
+const UNREACHED = exit(1, 'error connecting to api.github.com\n');
+
+/** A clock that only a wait moves, by as long as it was asked for, which it keeps. */
+function movingClock() {
+  let at = DATE.getTime();
+  const waits: number[] = [];
+  return { waits, now: () => new Date(at), wait: async (ms: number) => void (waits.push(ms), (at += ms)) };
+}
+
 /** A release of an app that names its Windows workflow, and the files it published. */
 async function windowsRelease(windows: MacWorld['windows'] = {}, world: MacWorld = {}, overrides: Partial<ReleaseOptions> = {}, where = place.folder) {
   const { checkout, app } = macApp(where, { windowsWorkflow: WORKFLOW });
   const head = git(checkout, 'rev-parse', 'HEAD');
-  const result = await runRelease(app, { ...world, windows }, { ...noWait, ...overrides });
+  const result = await runRelease(app, { ...world, windows }, { ...movingClock(), ...overrides });
   const files = result.published[0]?.files ?? {};
   const latest = files['latest.json'] ? (JSON.parse(files['latest.json']) as { version: string; platforms: Record<string, { signature: string; url: string }> }) : null;
   return { ...result, head, app, files, latest };
@@ -824,7 +834,7 @@ test.each([
   ['the installer has another version', { report: { builtVersion: '0.1.8.0' } }, /the installer's version is "0.1.8.0", not 0.1.9/],
   ['the artifact holds two installers', { installers: { 'a-setup.exe': INSTALLER, 'b-setup.exe': INSTALLER } }, /holds 2 installers ending in -setup.exe, not one/],
   ['the update signature names another version', { signerVersion: '0.1.8' }, /the installer's update signature names version 0.1.8, not 0.1.9/],
-  ['the run failed', { watch: exit(1, "Run Windows release (4242) completed with 'Failure'\n") }, /the Windows run 4242 failed: Run Windows release \(4242\) completed with 'Failure'/],
+  ['the run failed', { watch: exit(1, "Run Windows release (4242) completed with 'Failure'\n") }, /the Windows run 4242 failed: GitHub says it completed with failure \(https:\/\/github.com\/example\/example-app\/actions\/runs\/4242\)/],
   ['the run was not done 40 minutes after it was started', { watch: { ...exit(-1, ''), timedOut: true } }, /the Windows run 4242 was not done 40 minutes after it was started/],
   ['GitHub never lists the run', { listed: false }, /windows-release.yml was started in example\/example-app, but no run titled/],
   ['the workflow could not be started', { dispatch: exit(1, 'HTTP 403: Resource not accessible by integration\n') }, /gh could not start windows-release.yml in example\/example-app: HTTP 403/],
@@ -847,6 +857,45 @@ test('the run is given until 40 minutes after it was started, counted on the rel
   const late = await windowsRelease({}, { workerRun: () => ((clock += 45 * 60_000), CHECK_PASSED) }, { now: () => new Date(clock) }, join(place.folder, 'late'));
   expect(late.named('run watch')).toEqual([]);
   expectMacOnly(late, /the Windows run 4242 was not done 40 minutes after it was started/);
+});
+
+/** Gives each answer once, in turn, then the last one for good. */
+function inTurn<Answer>(...answers: Answer[]): () => Answer {
+  return () => (answers.length > 1 ? answers.shift()! : answers[0]!);
+}
+
+test.each([
+  ['the run is still going', ok('in_progress \n'), 2],
+  ['the run has not begun', ok('queued \n'), 2],
+  ['GitHub cannot be asked either', UNREACHED, 2],
+  ['the run has completed with success meanwhile', ok('completed success\n'), 1],
+] as const)('a watch that breaks off never costs a healthy build: when %s, the installer is released', async (_case, view, watches) => {
+  const clock = movingClock();
+  const watch = inTurn(UNREACHED, ok("Run Windows release (4242) completed with 'Success'\n"));
+  const result = await windowsRelease({ watch: async () => watch(), view }, {}, clock);
+  expect(result.failed).toEqual([]);
+  expect(result.files[INSTALLER_NAME]).toBe(INSTALLER);
+  expect(Object.keys(result.latest!.platforms)).toEqual(['darwin-aarch64', 'windows-x86_64']);
+  expect(result.named('run cancel')).toEqual([]);
+  expect(result.named('run watch')).toHaveLength(watches);
+  // GitHub is left alone for a while before it is asked again.
+  expect(clock.waits).toEqual(watches === 1 ? [] : [30_000]);
+});
+
+test('a run watched over a connection that keeps breaking is followed to its end, with a pause before each new try and never past its 40 minutes', async () => {
+  const ended = await windowsAloneRelease({ watch: UNREACHED, view: inTurn(ok('queued \n'), UNREACHED, ok('in_progress \n'), ok('completed failure\n')) });
+  expect(ended.code).toBe(3);
+  expect(ended.failed[0]).toContain('the Windows run 4242 failed: GitHub says it completed with failure');
+  expect(ended.named('run watch')).toHaveLength(4);
+
+  const clock = movingClock();
+  const going = await windowsAloneRelease({ watch: UNREACHED, view: ok('in_progress \n') }, {}, join(place.folder, 'going'), clock);
+  expect(going.code).toBe(3);
+  expect(new Set(clock.waits)).toEqual(new Set([30_000]));
+  expect(clock.now().getTime() - DATE.getTime()).toBe(40 * 60_000);
+  // Each watch is given what is left of the 40 minutes, not 40 of its own.
+  expect(going.named('run watch').at(-1)!.options.timeoutMs).toBe(30_000);
+  expect(going.named('run cancel')).toHaveLength(1);
 });
 
 test("a first release whose Windows step fails publishes the Mac alone, with no installer to carry", async () => {
@@ -888,10 +937,10 @@ const windowsConfig = tauriConfig((config) => {
   config.bundle = { active: true, targets: ['nsis'] };
 });
 
-async function windowsAloneRelease(windows: MacWorld['windows'] = {}, world: MacWorld = {}, where = place.folder) {
+async function windowsAloneRelease(windows: MacWorld['windows'] = {}, world: MacWorld = {}, where = place.folder, clock = movingClock()) {
   const { checkout, app } = macApp(where, { windowsWorkflow: WORKFLOW, windowsAlone: true, config: windowsConfig });
   const head = git(checkout, 'rev-parse', 'HEAD');
-  const result = await runRelease(app, { ...world, windows }, noWait);
+  const result = await runRelease(app, { ...world, windows }, clock);
   const files = result.published[0]?.files ?? {};
   const latest = files['latest.json'] ? (JSON.parse(files['latest.json']) as { version: string; platforms: Record<string, { signature: string; url: string }> }) : null;
   return { ...result, head, files, latest };
@@ -926,8 +975,8 @@ test.each([
   ['Windows does not call the signature valid', { report: { status: 'NotSigned' } }, 3, /"NotSigned", not Valid/],
   ['the run kept no installer', { download: exit(1, 'no artifact matches any of the names or patterns provided\n') }, 3, /could not download/],
   ['the workflow names its run otherwise', { listed: false }, 3, /but no run titled/],
-  ['the connection was lost while the run went on', { watch: exit(1, 'error connecting to api.github.com\n'), view: ok('in_progress \n') }, 1, /error connecting/],
-  ['GitHub cannot be asked how the run ended', { watch: exit(1, 'error connecting to api.github.com\n'), view: exit(1, 'error connecting to api.github.com\n') }, 1, /error connecting/],
+  ['every watch breaks off and the run is still going when its time is up', { watch: UNREACHED, view: ok('in_progress \n') }, 3, /not done 40 minutes after/],
+  ['GitHub stays out of reach until the time is up', { watch: UNREACHED, view: UNREACHED }, 1, /could not say how the Windows run 4242 stands 40 minutes after it was started: error connecting/],
   ['the download broke off', { download: exit(1, 'unexpected EOF\n') }, 1, /unexpected EOF/],
   ['the workflow could not be started', { dispatch: exit(1, 'HTTP 502: Bad Gateway\n') }, 1, /gh could not start/],
 ] as const)('when %s, an app that ships only on Windows publishes nothing, and the exit says whether the same code would fail again', async (_case, windows, code, why) => {
