@@ -74,6 +74,15 @@ function unreachable(): ApiError {
   return new ApiError('The server could not be reached.', 0, null);
 }
 
+/**
+ * What a request with no answer, or one cut off partway, fails with: as cancelled when it was, which says nothing of the
+ * server, and otherwise with the server marked unreachable.
+ */
+function noAnswer(error: unknown): unknown {
+  if (error instanceof DOMException && error.name === 'AbortError') return error;
+  return unreachable();
+}
+
 async function send(path: string, init: RequestInit, fresh: boolean): Promise<{ res: Response; token: string | null; own: boolean }> {
   const asked = tokenFor(path, init, fresh);
   // A token already in hand, as a keepalive request's first send has it, starts the fetch before any await.
@@ -90,9 +99,7 @@ async function send(path: string, init: RequestInit, fresh: boolean): Promise<{ 
   try {
     return { res: await response, token, own };
   } catch (error) {
-    // Aborted on purpose: not the server's fault.
-    if (error instanceof DOMException && error.name === 'AbortError') throw error;
-    throw unreachable();
+    throw noAnswer(error);
   }
 }
 
@@ -118,8 +125,12 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
   // so a fresh one may still answer.
   if (res.status === 401 && session && (first.token || init.keepalive)) res = (await send(path, init, true)).res;
   if (isProxyFailure(res.status)) markUnreachable();
-  else markReachable();
-  const text = await res.text();
+  const text = await res.text().catch((error: unknown) => {
+    throw noAnswer(error);
+  });
+  // Back only once the whole answer is here: said at its headers, an answer cut off each time would have the app load
+  // again, and be cut off again, with no wait between.
+  if (!isProxyFailure(res.status)) markReachable();
   const body = parseBody(text);
 
   if (res.status === 401) {

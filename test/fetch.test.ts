@@ -251,6 +251,57 @@ test("a token refused for any other reason is the provider's own error, and says
   expect(serverReachable()).toBe(true);
 });
 
+/** An answer whose headers arrive and whose body then ends with `error`, or with the request's own cancelling. */
+function cutOff(status: number, error?: Error) {
+  globalThis.fetch = mock((_url: string | URL | Request, init?: RequestInit) => {
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"tasks":[1,'));
+        if (error) controller.error(error);
+        // Ended with an AbortError rather than the reason, so the reason can only come from the request's own signal.
+        else init?.signal?.addEventListener('abort', () => controller.error(new DOMException('BodyStreamBuffer was aborted', 'AbortError')));
+      },
+    });
+    return Promise.resolve(new Response(body, { status }));
+  }) as unknown as typeof fetch;
+}
+
+test('an answer cut off partway is a server that cannot be reached, and the app loads again once it is back', async () => {
+  let loadedAgain = 0;
+  onReconnect(() => loadedAgain++);
+  cutOff(200, new TypeError('network error'));
+  const error = await request('/api/tasks').catch((e: unknown) => e);
+  expect(error).toBeInstanceOf(ApiError);
+  expect(error).toMatchObject({ status: 0, message: 'The server could not be reached.' });
+  expect(serverReachable()).toBe(false);
+  globalThis.fetch = mock(async () => new Response('{"tasks":[1,2]}')) as unknown as typeof fetch;
+  window.dispatchEvent(new Event('online'));
+  await waitFor(() => expect(loadedAgain).toBe(1));
+  expect(serverReachable()).toBe(true);
+});
+
+test('while the server cannot be reached, an answer cut off partway never says it is back', async () => {
+  await request('/api/tasks').catch(() => undefined);
+  expect(serverReachable()).toBe(false);
+  let loadedAgain = 0;
+  onReconnect(() => loadedAgain++);
+  cutOff(200, new TypeError('network error'));
+  await request('/api/tasks').catch(() => undefined);
+  expect(serverReachable()).toBe(false);
+  expect(loadedAgain).toBe(0);
+});
+
+test('a request the app cancels while its answer arrives fails as cancelled, and says nothing of the server', async () => {
+  cutOff(200);
+  const cancel = new AbortController();
+  const asked = request('/api/tasks', { signal: cancel.signal }).catch((e: unknown) => e);
+  // The headers have arrived, and the body is being read.
+  await new Promise((resolve) => setTimeout(resolve));
+  cancel.abort();
+  expect(await asked).toMatchObject({ name: 'AbortError' });
+  expect(serverReachable()).toBe(true);
+});
+
 test("a proxy's 502 marks the server unreachable", async () => {
   answer({ status: 502, body: 'Bad gateway' });
   await request('/api/tasks').catch(() => undefined);
