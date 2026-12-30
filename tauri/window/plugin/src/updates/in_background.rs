@@ -199,13 +199,11 @@ pub(super) fn item_shows<R: Runtime>(app: &AppHandle<R>, item: &UpdateItem) {
         return;
     }
     let standing = match item {
-        #[cfg(target_os = "macos")]
-        UpdateItem::Check => return,
         UpdateItem::Checking => Update::Checking,
         UpdateItem::Ready(version) => Update::Found(version.to_string()),
         UpdateItem::Installing(version) => Update::Installing(version.to_string()),
         UpdateItem::Failed(version) => Update::Failed(version.to_string()),
-        UpdateItem::UpToDate(..) | UpdateItem::CheckFailed | UpdateItem::OutsideApp => found(app).map_or(Update::Nothing, Update::Found),
+        UpdateItem::Check | UpdateItem::UpToDate(..) | UpdateItem::CheckFailed | UpdateItem::OutsideApp => found(app).map_or(Update::Nothing, Update::Found),
     };
     stands(app, standing);
 }
@@ -947,6 +945,20 @@ mod tests {
         assert_eq!(menus.last(), Some(&found));
         // The first answer names a new version, the second the same one again.
         assert!(!ran.windows.see(|windows| windows.menu_built_while_found_held));
+    }
+
+    #[test]
+    fn a_release_withdrawn_is_offered_and_installed_no_more() {
+        let ran = running("withdrawn", &[], |windows| windows.open = true);
+        ran.waits(Wait::OnScreen);
+        crate::updates::answered(ran.app.handle(), false, Ok(None));
+        assert_eq!(ran.stands(), Update::Nothing);
+        assert_eq!(ran.windows.see(|windows| windows.menus.last().cloned()), Some(Update::Nothing));
+        // The person closes the window: there is nothing to install.
+        assert!(background::hide_instead(ran.app.handle()));
+        look(ran.app.handle());
+        assert!(!held(&ran.app).working());
+        assert_eq!(ran.downloads.load(Ordering::SeqCst), 0);
     }
 
     #[test]

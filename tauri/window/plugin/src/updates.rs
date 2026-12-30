@@ -135,6 +135,11 @@ pub(crate) fn update_script(state: UpdateState) -> String {
     format!("window.{UPDATE_FLAG} = {:?}; window.dispatchEvent(new Event({UPDATE_EVENT:?}));", state.name())
 }
 
+/// The script that tells the page there is no update after all: with no flag it offers none.
+fn no_update_script() -> String {
+    format!("delete window.{UPDATE_FLAG}; window.dispatchEvent(new Event({UPDATE_EVENT:?}));")
+}
+
 /// The script that tells the page the app updated to `version` since the copy before it: the update line says so.
 pub(crate) fn updated_script(version: &str) -> String {
     format!("window.{UPDATED_FLAG} = {version:?}; window.dispatchEvent(new Event({UPDATED_EVENT:?}));")
@@ -200,6 +205,14 @@ struct ByItself {
     restarting: bool,
     /// What it last logged it waits on, and when: each wait is logged once, then once an hour.
     waiting: Option<(Wait, Instant)>,
+}
+
+#[cfg(target_os = "macos")]
+impl ByItself {
+    /// Whether a version is installing, in place, or being restarted into, by itself or for Update.
+    fn under_way(&self) -> bool {
+        self.installing || self.pressed_install || self.restarting || self.installed.is_some()
+    }
 }
 
 /// Whether the releases may be asked now: not while an update installs, when a newer one found would offer Update
@@ -356,8 +369,7 @@ pub(crate) fn wait_line(wait: Wait, waits: &str, timing: &Timing) -> String {
 /// Where the menu's update item stands, which its words and whether it can be clicked follow.
 #[derive(Debug, PartialEq)]
 pub(crate) enum UpdateItem<'a> {
-    /// Before anyone has asked; only the Mac's menu bar builds the item.
-    #[cfg(target_os = "macos")]
+    /// Before anyone has asked, and again once the version offered is withdrawn.
     Check,
     Checking,
     UpToDate(&'a str, &'a str),
@@ -371,7 +383,6 @@ pub(crate) enum UpdateItem<'a> {
 /// The update item's words, and whether it can be clicked: not while it is checking or installing.
 pub(crate) fn update_item_text(item: UpdateItem) -> (String, bool) {
     match item {
-        #[cfg(target_os = "macos")]
         UpdateItem::Check => ("Check for Updates…".into(), true),
         UpdateItem::Checking => ("Checking for Updates…".into(), false),
         UpdateItem::UpToDate(name, version) => (format!("{name} {version} Is Up to Date"), true),
@@ -555,7 +566,7 @@ pub(crate) fn check_for_update<R: Runtime>(app: AppHandle<R>, asked: bool) {
 }
 
 /// What the releases answered.
-fn answered<R: Runtime>(app: &AppHandle<R>, asked: bool, found: tauri_plugin_updater::Result<Option<Update>>) {
+pub(crate) fn answered<R: Runtime>(app: &AppHandle<R>, asked: bool, found: tauri_plugin_updater::Result<Option<Update>>) {
     #[cfg(any(target_os = "windows", test))]
     match &found {
         Ok(_) => in_background::releases_answered(app),
@@ -595,9 +606,27 @@ fn answered<R: Runtime>(app: &AppHandle<R>, asked: bool, found: tauri_plugin_upd
         }
         Ok(None) => {
             log::info!("no newer version is released");
+            let withdrawn = match withdraw(app) {
+                Offer::UnderWay => {
+                    log::info!("an update is installing or waits to restart, so it is left as it is");
+                    return;
+                }
+                Offer::Withdrawn(version) => {
+                    log::info!("version {version} is no longer released, so it is no longer offered");
+                    true
+                }
+                Offer::None => false,
+            };
             if asked {
                 let info = app.package_info();
                 show_update_item(app, UpdateItem::UpToDate(&info.name, &info.version.to_string()));
+            } else if withdrawn {
+                show_update_item(app, UpdateItem::Check);
+            }
+            if withdrawn {
+                if let Some(window) = app.get_webview_window(crate::MAIN) {
+                    let _ = window.eval(no_update_script());
+                }
             }
         }
         Err(error) => {
@@ -607,6 +636,33 @@ fn answered<R: Runtime>(app: &AppHandle<R>, asked: bool, found: tauri_plugin_upd
             }
         }
     }
+}
+
+/// What became of the version offered once the releases name no newer one.
+enum Offer {
+    None,
+    Withdrawn(String),
+    /// It is installing, or in place already, which nothing takes back.
+    UnderWay,
+}
+
+/// Takes back the version found, so the menu, the page and installing by itself offer it no more, unless it is already
+/// installing or in place.
+fn withdraw<R: Runtime>(app: &AppHandle<R>) -> Offer {
+    if !may_ask(app) {
+        return Offer::UnderWay;
+    }
+    let updates = app.state::<Updates>();
+    // Decided under the lock every install on the Mac starts under, so none starts in between.
+    #[cfg(target_os = "macos")]
+    let by_itself = updates.by_itself.lock().unwrap();
+    #[cfg(target_os = "macos")]
+    if by_itself.under_way() {
+        return Offer::UnderWay;
+    }
+    let Some(update) = updates.found.lock().unwrap().take() else { return Offer::None };
+    *updates.told.lock().unwrap() = None;
+    Offer::Withdrawn(update.version)
 }
 
 /// Update, from the menu or the page: restarts into a version already installed by itself; restarts once one being
@@ -1282,6 +1338,61 @@ pub(crate) mod feed {
         assert!(item.is_enabled().unwrap());
         let downloaded = tauri::async_runtime::block_on(found.download(|_, _| {}, || {}));
         assert_eq!(downloaded.unwrap(), ARCHIVE);
+    }
+
+    /// An app that has found and offered `VERSION`, with its menu item.
+    #[cfg(target_os = "macos")]
+    fn offering() -> (tauri::App<MockRuntime>, MenuItem<MockRuntime>) {
+        let key = key();
+        let address = serve(signature(&key, ARCHIVE, VERSION));
+        let app = app(Some(updater_config(&key.public, &address)));
+        let item = crate::menu::update_item(app.handle()).unwrap();
+        register(app.handle());
+        wait_for_page(&app).expect("the page was told the release was found");
+        assert_eq!(item.text().unwrap(), format!("Update to {VERSION}"));
+        (app, item)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_release_withdrawn_is_offered_no_more_in_the_menu_on_the_page_or_by_itself() {
+        for (asked, says) in [(false, "Check for Updates…"), (true, " 0.1.0 Is Up to Date")] {
+            let (app, item) = offering();
+            answered(app.handle(), asked, Ok(None));
+            assert!(item.text().unwrap().ends_with(says), "{}", item.text().unwrap());
+            assert!(item.is_enabled().unwrap());
+            let updates = app.state::<Updates>();
+            // What installs by itself takes only this.
+            assert!(updates.found.lock().unwrap().is_none());
+            // A page that loads now is told only that Update asks the releases.
+            assert_eq!(page_loaded_script(app.handle()), Some(update_asks_script()));
+        }
+        assert_eq!(no_update_script(), r#"delete window.__APP_KIT_UPDATE__; window.dispatchEvent(new Event("app-kit-update"));"#);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_check_that_failed_or_an_install_under_way_leaves_the_offer_as_it_is() {
+        let (app, item) = offering();
+        let updates = app.state::<Updates>();
+        let offered = |when: &str| {
+            assert_eq!(updates.found.lock().unwrap().as_ref().map(|found| found.version.clone()).as_deref(), Some(VERSION), "{when}");
+            assert_eq!(*updates.told.lock().unwrap(), Some(UpdateState::Available), "{when}");
+            assert_eq!(item.text().unwrap(), format!("Update to {VERSION}"), "{when}");
+        };
+        answered(app.handle(), false, Err(tauri_plugin_updater::Error::ReleaseNotFound));
+        offered("after a check that failed");
+        for (when, set) in [
+            ("installing by itself", (|by_itself, on| by_itself.installing = on) as fn(&mut ByItself, bool)),
+            ("installing for Update", |by_itself, on| by_itself.pressed_install = on),
+            ("restarting", |by_itself, on| by_itself.restarting = on),
+            ("in place", |by_itself, on| by_itself.installed = on.then(|| VERSION.to_string())),
+        ] {
+            set(&mut updates.by_itself.lock().unwrap(), true);
+            answered(app.handle(), false, Ok(None));
+            offered(when);
+            set(&mut updates.by_itself.lock().unwrap(), false);
+        }
     }
 
     #[test]

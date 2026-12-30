@@ -1,6 +1,6 @@
 // A release installs by itself in a real Mac window, from a releases feed this test serves on loopback, into a scratch
 // app bundle: published while the app runs, it is found when the window comes forward, waits while the window is on
-// screen, starts installing once the window has been closed for the time `Site::update_test` gives, waits again when
+// screen, is offered no more while it is withdrawn, starts installing once the window has been closed for the time `Site::update_test` gives, waits again when
 // the window is opened while it downloads, installs once the window is closed again, waits while the page holds the
 // restart, and restarts quietly once the page says it may, through a stand-in for macOS's opener that records what it
 // was asked. Then the app as the restart opens it, with the arguments the stand-in recorded, keeps its window closed and
@@ -197,6 +197,20 @@ mod mac {
         })
     }
 
+    /// What the page answers to `script`, as JSON.
+    fn page_says(window: &tauri::WebviewWindow<Wry>, script: &str) -> String {
+        let (sent, told) = mpsc::channel::<String>();
+        let sent = Mutex::new(Some(sent));
+        window
+            .eval_with_callback(script, move |answer| {
+                if let Some(sent) = sent.lock().unwrap().take() {
+                    let _ = sent.send(answer);
+                }
+            })
+            .unwrap();
+        told.recv_timeout(GIVE_UP_AFTER).unwrap_or_else(|_| finish(1, "failed: the page never answered"))
+    }
+
     fn scratch() -> PathBuf {
         PathBuf::from(std::env::var_os(SCRATCH).expect("the test passes its scratch folder"))
     }
@@ -343,6 +357,22 @@ mod mac {
             }
             println!("ok: a release found waits to install while the window is on screen");
 
+            // The release is withdrawn, then published again.
+            if page_says(&window, "window.__APP_KIT_UPDATE__ ?? 'none'") != "\"available\"" {
+                finish(1, "failed: the page was not told of the release found");
+            }
+            PUBLISHED.store(false, Ordering::SeqCst);
+            window_came_forward(&app);
+            wait_for_line(&format!("version {AFTER} is no longer released, so it is no longer offered"));
+            let told = page_says(&window, "window.__APP_KIT_UPDATE__ ?? 'none'");
+            if told != "\"none\"" {
+                finish(1, &format!("failed: the page still offers a release that was withdrawn: {told}"));
+            }
+            PUBLISHED.store(true, Ordering::SeqCst);
+            window_came_forward(&app);
+            wait_for_lines(&format!("version {AFTER} is released, running {BEFORE}, offering Update"), 2);
+            println!("ok: a release withdrawn is offered on the page no more, and again once it is released again");
+
             let installing = format!("no window has been on screen for 1 second, installing version {AFTER} by itself");
             DOWNLOAD_HELD.store(true, Ordering::SeqCst);
             window.hide().unwrap();
@@ -420,16 +450,7 @@ mod mac {
             if window.is_visible().ok() != Some(false) {
                 finish(1, "failed: the window showed after a quiet restart");
             }
-            let (sent, told) = mpsc::channel::<String>();
-            let sent = Mutex::new(Some(sent));
-            window
-                .eval_with_callback("window.__APP_KIT_UPDATED__ ?? null", move |answer| {
-                    if let Some(sent) = sent.lock().unwrap().take() {
-                        let _ = sent.send(answer);
-                    }
-                })
-                .unwrap();
-            let told = told.recv_timeout(GIVE_UP_AFTER).unwrap_or_else(|_| finish(1, "failed: the page never answered"));
+            let told = page_says(&window, "window.__APP_KIT_UPDATED__ ?? null");
             if told != format!("\"{AFTER}\"") {
                 finish(1, &format!("failed: the page was told it updated to {told}, not \"{AFTER}\""));
             }
