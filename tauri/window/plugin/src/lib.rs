@@ -283,8 +283,9 @@ impl Site {
 
     /// The app's own link scheme, as tauri.conf.json registers it: desktop sign-in's link from the browser arrives on
     /// it, and the page restarts the app through it. Without one, the window takes no sign-in and offers no Restart.
+    /// Capitals make no difference: a link's scheme always arrives in lower case, so it is kept so here.
     pub fn scheme(mut self, scheme: impl Into<String>) -> Self {
-        self.scheme = Some(scheme.into());
+        self.scheme = Some(scheme.into().to_ascii_lowercase());
         self
     }
 
@@ -1230,6 +1231,21 @@ mod tests {
         }
         let sign_in = url("com.example.app://sign-in?ticket=abc&nonce=0b6e2f5c-8d1a-4c3e-9f70-2a4b6c8d0e1f");
         assert!(sign_in::sign_in_link(&sign_in, "com.example.app").is_some());
+    }
+
+    // A link's scheme always arrives in lower case, however the app wrote its own in its shell.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn capitals_in_the_apps_scheme_make_no_difference_to_any_of_its_links() {
+        let site = Site::new("https://app.example.com".parse().unwrap()).scheme("Com.Example.App");
+        let scheme = site.scheme.as_deref().unwrap();
+        for written in ["com.example.app", "Com.Example.App"] {
+            let url = |rest: &str| -> Url { format!("{written}://{rest}").parse().unwrap() };
+            assert!(is_open_link(&url("open"), scheme), "{written}");
+            assert!(sign_in::sign_in_link(&url("sign-in?ticket=abc&nonce=0b6e2f5c-8d1a-4c3e-9f70-2a4b6c8d0e1f"), scheme).is_some(), "{written}");
+            assert!(updates::is_update_link(&url("update"), Some(scheme)), "{written}");
+            assert!(mac::is_restart_link(&url("restart"), Some(scheme)), "{written}");
+        }
     }
 
     #[test]

@@ -26,7 +26,8 @@ mod mac {
     use tauri::{ActivationPolicy, Manager, Url, WebviewUrl, Wry};
     use tauri_plugin_app_kit_window::{Site, MAIN};
 
-    const SCHEME: &str = "com.example.openlink";
+    /// Written with capitals, as a developer may: the links arrive in lower case all the same.
+    const SCHEME: &str = "Com.Example.OpenLink";
     /// How long the test waits for the page to load or the window to come back before it calls the step failed. Each
     /// takes well under a second; this only keeps a broken window from holding the test run forever.
     const GIVE_UP_AFTER: Duration = Duration::from_secs(30);
