@@ -331,8 +331,12 @@ final class HealthSync<Store: HealthStore> {
     private var callers = 0
     private var current: (trigger: HealthTrigger, state: String, waiting: [Waiting])?
     private var progress = HealthResult(outcome: .nothingNew)
-    /// The address the running sync reads for, so a failure is kept only while that address is still the saved one.
-    private var runAddress: String?
+    /// How many times the address was given or cleared, so a sync knows the address it reads for from the same one
+    /// cleared and given again, which starts Health's history over.
+    private var addressChanges = 0
+    /// `addressChanges` as the running sync began: its place and its failure are kept only while the two agree.
+    private var runAddressChanges = 0
+    private var runAddressKept: Bool { runAddressChanges == addressChanges }
     private var next: (trigger: HealthTrigger, state: String, dataAvailable: Bool, waiting: [Waiting])?
     private var watching = false
 
@@ -354,8 +358,8 @@ final class HealthSync<Store: HealthStore> {
         self.queue = DispatchQueue(label: "app-kit.iphone-health.sync.\(words.kind)")
     }
 
-    /// Save the address the page gives. A new address starts the history over and drops what was kept for the old one,
-    /// and a sync still sending to the old one saves nothing. Then the watcher is registered, if it is not yet.
+    /// Save the address the page gives. A new address, or one given again after it was cleared, starts the history over
+    /// and drops what was kept, and a sync that began before it saves nothing. Then the watcher is registered, if it is not yet.
     func setAddress(_ address: String, dataAvailable: Bool, done: @escaping () -> Void = {}) {
         queue.async {
             guard dataAvailable else {
@@ -365,6 +369,7 @@ final class HealthSync<Store: HealthStore> {
             }
             if self.keeping.address != address {
                 self.log(self.keeping.address == nil ? "sending to \(address)" : "sending to \(address) from now on, from the start of Health's history")
+                self.addressChanges += 1
                 self.keeping.address = address
                 self.keeping.setAnchor(nil, for: address)
                 self.keeping.earlier = []
@@ -384,6 +389,7 @@ final class HealthSync<Store: HealthStore> {
                 return
             }
             self.log("no longer sending to \(old)")
+            self.addressChanges += 1
             self.keeping.address = nil
             self.keeping.setAnchor(nil, for: old)
             self.keeping.earlier = []
@@ -463,7 +469,7 @@ final class HealthSync<Store: HealthStore> {
         generation += 1
         current = (trigger, state, waiting)
         progress = HealthResult(outcome: .nothingNew)
-        runAddress = nil
+        runAddressChanges = addressChanges
         guard dataAvailable else {
             end(.notUnlocked, status: nil)
             return
@@ -472,7 +478,6 @@ final class HealthSync<Store: HealthStore> {
             end(.noAddress, status: nil)
             return
         }
-        runAddress = address
         let run = generation
         schedule(deadline) {
             self.queue.async {
@@ -517,7 +522,7 @@ final class HealthSync<Store: HealthStore> {
                 guard self.running, self.generation == run, let current = self.current else { return }
                 switch answer {
                 case .status(let status) where (200..<300).contains(status):
-                    guard self.keeping.address == address else {
+                    guard self.runAddressKept else {
                         self.log("\(current.trigger.rawValue): the address changed during the send, so its place in Health's history is not kept")
                         self.end(.sent, status: status)
                         return
@@ -544,7 +549,7 @@ final class HealthSync<Store: HealthStore> {
         }
     }
 
-    /// End the running sync: keep it when it delivered nothing and its address is still the saved one, answer every
+    /// End the running sync: keep it when it delivered nothing and its address was kept throughout, answer every
     /// caller, then run what came meanwhile.
     private func end(_ outcome: HealthOutcome, status: Int?) {
         guard running, let current = current else { return }
@@ -554,7 +559,7 @@ final class HealthSync<Store: HealthStore> {
         // A sync that sent some batches before one failed still says how it ended, with what it sent.
         result.outcome = outcome
         if status != nil { result.status = status }
-        if outcome.kept, runAddress != keeping.address {
+        if outcome.kept, !runAddressKept {
             log("\(current.trigger.rawValue): the address changed during the sync, so its \(outcome.rawValue) is not kept for the new one")
         } else if outcome.kept {
             var earlier = keeping.earlier

@@ -640,6 +640,31 @@ do {
 }
 
 do {
+    // The address is cleared and given again while a send is under way, and the server answers that send after.
+    for answer in [SendAnswer.status(200), .status(500)] {
+        let heart = Rig(heartRate: "https://hub.example.com/heart-rate")
+        heart.store.changes = [.add(reading(1), []), .add(reading(2), [])]
+        heart.sender.answers = [answer]
+        heart.sender.hold = true
+        let done = DispatchSemaphore(value: 0)
+        heart.sync.sync(.front, state: "coming to the front", dataAvailable: true) { _ in done.signal() }
+        _ = heart.sender.posted.wait(timeout: .now() + 10)
+        heart.sync.clearAddress(dataAvailable: true)
+        heart.sync.setAddress("https://hub.example.com/heart-rate", dataAvailable: true)
+        heart.settle()
+        heart.sender.hold = false
+        heart.sender.letGo()
+        _ = done.wait(timeout: .now() + 10)
+        heart.settle()
+        check("given again during a send answered \(answer), the address keeps no place from that send", heart.keeping.anchor(for: "https://hub.example.com/heart-rate") == nil)
+        check("given again during a send answered \(answer), the address keeps no attempt from that send", heart.keeping.earlier.isEmpty, "\(heart.keeping.earlier.map(\.outcome))")
+        _ = heart.run(.open, state: "in front")
+        check("given again during a send answered \(answer), the address gets heart rate's history from its start",
+              heart.sender.bodies.count == 2 && heart.sender.bodies.last?.samples.map(\.uuid) == ["r1", "r2"], "\(heart.sender.bodies.map { $0.samples.map(\.uuid) })")
+    }
+}
+
+do {
     let heart = Rig(heartRate: "https://hub.example.com/heart-rate")
     heart.store.changes = [.add(reading(1), [])]
     let cleared = DispatchSemaphore(value: 0)
