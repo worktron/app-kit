@@ -16,8 +16,7 @@ afterAll(() => rmSync(folder, { recursive: true, force: true }));
 test('loading the browser test files leaves nothing in the temporary folder', () => {
   const listed = Bun.spawnSync([join(root, 'node_modules/.bin/playwright'), 'test', '--config', 'playwright.config.ts', '--list'], {
     cwd: join(root, 'web/e2e'),
-    // The config asks for the port scripts/e2e.sh picks; listing starts no server.
-    env: { ...process.env, TMPDIR: folder, E2E_PORT: '1' },
+    env: { ...process.env, TMPDIR: folder },
     stdout: 'pipe',
     stderr: 'pipe',
   });

@@ -10,6 +10,6 @@ CLERK_SECRET_KEY=$(op read "$item/credential")
 CLERK_PUBLISHABLE_KEY=$(op read "$item/publishable key")
 export CLERK_SECRET_KEY CLERK_PUBLISHABLE_KEY
 VITE_CLERK_PUBLISHABLE_KEY=$CLERK_PUBLISHABLE_KEY bunx vite build authentication/clerk/e2e/page --logLevel warn
-free_port() { bun -e 'const s = Bun.serve({ port: 0, fetch: () => new Response() }); process.stdout.write(String(s.port)); s.stop(true);'; }
-export E2E_PORT=$(free_port)
+# The server starts only when told this run built its page (authentication/clerk/e2e/serve.ts).
+export E2E_BUILT=1
 cd authentication/clerk/e2e && bunx playwright test --config playwright.config.ts "$@"

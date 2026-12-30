@@ -9,10 +9,6 @@ import { testsFolder, useOwnFolder } from '../../testing/temporary-folder.ts';
 // server; they inherit its TMPDIR, and each worker loads this file again with TEST_WORKER_INDEX already set.
 if (!process.env.TEST_WORKER_INDEX) useOwnFolder(testsFolder(join(import.meta.dirname, '../..')));
 
-// scripts/e2e.sh builds the fixture and picks a free port for each run, and passes it in.
-const port = Number(process.env.E2E_PORT);
-if (!port) throw new Error('Run the browser tests through scripts/e2e.sh, which gives them their own port.');
-
 export default defineConfig({
   testDir: '.',
   testMatch: '*.e2e.ts',
@@ -20,11 +16,14 @@ export default defineConfig({
   testIgnore: 'drive.e2e.ts',
   forbidOnly: true,
   reporter: 'list',
-  use: { baseURL: `http://localhost:${port}` },
+  // Set by Playwright from the server's own line, below, before it starts the workers, which each load this file again.
+  use: { baseURL: `http://localhost:${process.env.E2E_PORT}` },
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
   webServer: {
     command: 'bun serve.ts',
-    url: `http://localhost:${port}`,
-    reuseExistingServer: false,
+    // The server takes a free port and holds it, and Playwright reads which from this line, into E2E_PORT. Never a port
+    // picked before the server starts, which another program can take first, nor `url`, whose one unanswered request
+    // uses up the whole wait (own-port.e2e.ts).
+    wait: { stdout: /\[fixture\] listening on http:\/\/localhost:(?<e2e_port>\d+)\// },
   },
 });

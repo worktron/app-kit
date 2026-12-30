@@ -11,8 +11,9 @@ import { undoable, UNDO_PATH } from '../undo/server';
 import { serveBuiltPage } from '../server';
 import { SIGN_IN_RECORD_PREFIX } from '../sign-in/record-names';
 
-const port = Number(process.env.E2E_PORT);
-if (!port) throw new Error('Run the browser tests through scripts/e2e.sh, which gives them their own port.');
+// The build stays on disk after a run, so a run started any other way would test an old one and say nothing. Checked here
+// rather than in playwright.config.ts, since listing the tests starts no server and needs no build.
+if (!process.env.E2E_BUILT) throw new Error('Run the browser tests through scripts/e2e.sh, which builds the page they open.');
 
 // With the public pages scripts/e2e.sh writes after the build, as /privacy.
 const page = serveBuiltPage(join(import.meta.dir, 'fixture', 'dist'), { publicPages: true });
@@ -47,6 +48,9 @@ app.all('/api/left/:id', (c) => {
 // The grocery list undo.html draws, on the kit's undo piece: tasks soft-removed in PGlite in memory, each with its act,
 // one kind kept the kit's ten minutes and one kept two seconds, with the clock run often enough for a test to see it.
 const { tasks } = undoSchema;
+// On stderr, which Playwright shows: when it gives up waiting for this server, no such line means the server never
+// finished loading, and this line alone means it stopped at the database or after it.
+console.error('[fixture] loaded, opening the database');
 const db = await openDb(':memory:', { schema: undoSchema, migrationsFolder: join(import.meta.dir, '../../test/fixtures/undo/drizzle') });
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 const removeTask = {
@@ -101,7 +105,8 @@ app.route(UNDO_PATH, undo.routes(listOf));
 app.get('*', (c) => page(c.req.raw));
 
 listen(app, {
-  port,
+  // Any free one, held from here on. Playwright reads which from the line this prints (playwright.config.ts).
+  port: 0,
   hostname: 'localhost',
   print: (line) => console.log(`[fixture] ${line}`),
   onStop: async () => {

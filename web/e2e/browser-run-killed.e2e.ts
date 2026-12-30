@@ -20,7 +20,7 @@ const runs = testsFolder(root);
 const given = mkdtempSync(join(tmpdir(), 'killed-run-given-'));
 // Started as a run of its own, not as one of this run's workers, which take no folder.
 const { TEST_WORKER_INDEX: _worker, TEST_PARALLEL_INDEX: _parallel, ...outside } = process.env;
-const env = { ...outside, TMPDIR: given, E2E_PORT: '1' };
+const env = { ...outside, TMPDIR: given };
 let runner: ChildProcess | undefined;
 const left: string[] = [];
 test.afterAll(() => {
