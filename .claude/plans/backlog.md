@@ -1980,3 +1980,23 @@ Ruled out: a run that kept no artifact, which gh says in words ("no artifact mat
 Reproduce: in test/mac-release.test.ts, the row "the download broke off" holds today's behavior for an app that ships only on Windows. Make the stand-in's download fail once with `exit(1, 'unexpected EOF\n')` and then work: the installer is left out. No failing test exists yet.
 Done when: a test whose download fails once for the network and then works releases the installer; one whose download keeps failing still ends as GitHub out of reach (exit 1) after a few tries with a pause between them; one with no artifact is still refused at once.
 Do not touch: the 40-minute limit on a run still going, and the checks of the installer's report and signature.
+
+## people-native-drop-down · Fault: an AI tester cannot use a native drop-down list
+Written by: practices/ai-people-test-apps, from what icarus/ai-testers-clinic-day reported
+
+What fails: an AI tester played by `app-kit people` on a Mac cannot pick from a native drop-down (`<select>`). The system draws the open list outside the page, so no picture the person gets shows it, and `ArrowDown` opens that unseen list instead of changing the choice. The person sees a control that does nothing, gives up on every task that needs one, and reports the app as broken. Tapping by words also fails on the text a closed drop-down shows ("Choose a patient"). Nothing in web/people handles a drop-down: `select` appears there only in the list of things a tap lands on (web/people/person.ts).
+
+Seen on 2026-12-30 on v0.116.0, Chromium 159 headless, in Icarus's rehearsal of eleven people on its Messages page: two of the eleven, the nurse and the surgery scheduler, gave up on every task that needs a drop-down and reported the app as broken.
+
+How often: every task that needs a native drop-down, for every person, by that rehearsal and by how macOS draws the list. Count from the one rehearsal: 2 of 11 people. An app with no native drop-down never meets it.
+
+Ruled out: the app. The lists work for a person at a real browser.
+
+A fix that worked there, as the Icarus thread reported it: in each person's browser context, an init script adds a style sheet with `select, ::picker(select) { appearance: base-select !important }`. Chrome then draws the list inside the page, the picture shows it, and a tap picks an option. Icarus's people file does this in its own `prepare` for now (`drawListsInPage` in demo/people.ts), which can go once the kit does it. Whether that style changes how an app's own page is laid out enough to mislead a person has not been checked.
+
+To reproduce: a people file for an app whose task needs a choice from a `<select>`; play one person on a Mac and read their acts: no picture shows the choices.
+
+Related: `drive-pick-option` is the same gap in `app-kit web drive`, and Collider carries its own stand-in for it.
+
+Goal: a person played by `app-kit people` sees a drop-down's choices in their picture and picks one by tapping it, with nothing added by the project.
+Done when: web/e2e/people.e2e.ts has a person pick a choice from a native drop-down by tapping what the picture shows, a tap by the words a closed drop-down shows opens it, and Icarus's `drawListsInPage` can be deleted.
