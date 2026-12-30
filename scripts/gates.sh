@@ -17,9 +17,21 @@ set -euo pipefail
 case "$*" in ''|--landing) ;; *) echo "usage: scripts/gates.sh [--landing]" >&2; exit 2 ;; esac
 cd "$(dirname "$0")/.."
 bun install --frozen-lockfile >/dev/null
+# A landing's unit tests and web fixture tests start through metamax's line for heavy runs, where metamax is: offered to a free
+# worker Mac first, else run here in the landings' turn, and a red from a worker runs once more here, which is the result. Run
+# by hand, or with no metamax, they start on their own. Started so in a landing, the unit tests ran out of their time limits on
+# a busy Mac, and Playwright joined that line as a thread's run, behind every landing, where no worker can take it.
+landing="${1:-}"
+heavy() {
+  if [ "$landing" = --landing ] && [ -n "${METAMAX_HOME:-}" ]; then
+    "$METAMAX_HOME/scripts/heavy-run.sh" --landing "$@"
+  else
+    "$@"
+  fi
+}
 bun run typecheck
 bun run lint
-bun test
+heavy bun test
 # Playwright's browser builds live in one folder every checkout on the Mac shares, and any project's `playwright install`
 # deletes each build no checkout still on disk has registered, which only an install does. So the gates install the
 # Chromium and WebKit this Playwright needs: a no-op when they are there, a download when another project's install took
@@ -27,14 +39,7 @@ bun test
 # install from deleting another project's builds the same way.
 echo "gates: installing any of Playwright's Chromium and WebKit that another project's install removed from the shared cache"
 bunx playwright install --no-remove chromium webkit
-# A landing's web fixture tests start through metamax's line for heavy runs, where metamax is: offered to a free worker Mac
-# first, else run here in the landings' turn, and a red from a worker runs once more here, which is the result. Started bare,
-# their Playwright joins that line as a thread's run, behind every landing, and no worker can take it, as with gates run by hand.
-if [ "${1:-}" = --landing ] && [ -n "${METAMAX_HOME:-}" ]; then
-  "$METAMAX_HOME/scripts/heavy-run.sh" --landing bash scripts/e2e.sh
-else
-  bash scripts/e2e.sh
-fi
+heavy bash scripts/e2e.sh
 # The Clerk browser test against the App Kit development instance, only for a change to the Clerk steps or to a Clerk
 # package's version: it needs the network and a 1Password read, which no other landing should wait on.
 base=$(git merge-base HEAD origin/main)

@@ -15,7 +15,7 @@ const lines = readFileSync(join(import.meta.dir, '../scripts/gates.sh'), 'utf8')
   .filter((line) => line && !line.startsWith('#'));
 const INSTALL = 'bunx playwright install --no-remove chromium webkit';
 /** Every gates line that starts a browser: the web fixture's tests, and each Bun test file under an e2e folder. */
-const startsBrowser = (line: string) => line.endsWith('bash scripts/e2e.sh') || /^bun test \.\/\S+\/e2e\//.test(line);
+const startsBrowser = (line: string) => line === 'heavy bash scripts/e2e.sh' || /^bun test \.\/\S+\/e2e\//.test(line);
 
 test('the gates install Playwright browsers without deleting other projects builds, before any browser test', () => {
   const install = lines.indexOf(INSTALL);
@@ -51,11 +51,11 @@ function gatesUpToBrowserTests({ withMetamax, args = [] }: { withMetamax: boolea
   }
 }
 
-test("a landing's web fixture tests start through metamax's line as a landing's run, and a red stops the gates", () => {
-  expect(gatesUpToBrowserTests({ withMetamax: true, args: ['--landing'] })).toEqual({ code: 7, said: ['heavy-run got --landing bash scripts/e2e.sh', 'e2e.sh started'] });
+test("a landing's unit tests and web fixture tests start through metamax's line as a landing's run, and a red stops the gates", () => {
+  expect(gatesUpToBrowserTests({ withMetamax: true, args: ['--landing'] })).toEqual({ code: 7, said: ['heavy-run got --landing bun test', 'heavy-run got --landing bash scripts/e2e.sh', 'e2e.sh started'] });
 });
 
-test("gates run by hand, and a landing's where metamax is not, start the web fixture's tests on their own, and a red stops them", () => {
+test("gates run by hand, and a landing's where metamax is not, start both on their own, and a red stops them", () => {
   expect(gatesUpToBrowserTests({ withMetamax: true })).toEqual({ code: 7, said: ['e2e.sh started'] });
   expect(gatesUpToBrowserTests({ withMetamax: false, args: ['--landing'] })).toEqual({ code: 7, said: ['e2e.sh started'] });
 });
