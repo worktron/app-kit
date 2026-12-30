@@ -1,4 +1,4 @@
-// Copied from app-kit 0.72.2 by `app-kit extension copy`. Change it in the kit.
+// Copied from app-kit 0.116.0 by `app-kit extension copy`. Change it in the kit.
 // The toolbar icon follows Chrome's light and dark mode.
 //
 // Chrome draws an extension's toolbar icon as the extension gave it, in either
@@ -178,7 +178,8 @@ async function showKept() {
 }
 
 /**
- * Runs one change of readings and the icon it gives, after the one before it.
+ * Runs one change of readings and the icon it gives, after the one before it. Never rejects, so a storage read Chrome
+ * refuses is recorded and the next change still sets the icon.
  * @param {() => Promise<void>} change
  * @returns {Promise<boolean | null>}
  */
@@ -189,7 +190,12 @@ function update(change) {
     } catch (error) {
       await recordWorkerError(error);
     }
-    return showKept();
+    try {
+      return await showKept();
+    } catch (error) {
+      await recordWorkerError(error);
+      return null;
+    }
   });
   setting = shown.then(() => undefined);
   return shown;

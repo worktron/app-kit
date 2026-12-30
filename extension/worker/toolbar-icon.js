@@ -177,7 +177,8 @@ async function showKept() {
 }
 
 /**
- * Runs one change of readings and the icon it gives, after the one before it.
+ * Runs one change of readings and the icon it gives, after the one before it. Never rejects, so a storage read Chrome
+ * refuses is recorded and the next change still sets the icon.
  * @param {() => Promise<void>} change
  * @returns {Promise<boolean | null>}
  */
@@ -188,7 +189,12 @@ function update(change) {
     } catch (error) {
       await recordWorkerError(error);
     }
-    return showKept();
+    try {
+      return await showKept();
+    } catch (error) {
+      await recordWorkerError(error);
+      return null;
+    }
   });
   setting = shown.then(() => undefined);
   return shown;

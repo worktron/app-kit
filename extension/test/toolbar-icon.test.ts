@@ -3,7 +3,7 @@
 // mode it holds when Chrome's setting is fixed, the script it registers for tabs, and what it records when Chrome
 // refuses. The hidden-Chromium tests (e2e/harness.e2e.ts, e2e/toolbar-icon.e2e.ts) show the pages reading the modes
 // and the worker woken by them; Chrome's own start they cannot show, which the start-up listener here does.
-import { beforeAll, beforeEach, describe, expect, test } from 'bun:test'
+import { beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test'
 import { addTab, extend, grant, installed, reset, sendToWorker, shim } from '../testing/chrome.ts'
 import { getWorkerErrors } from '../worker/errors.js'
 
@@ -157,6 +157,23 @@ describe('toolbarIconFollowsMode', () => {
     await Promise.all([fromPage(true), fromPage(false)])
     expect(held.icons.at(-1)).toEqual({ 16: '/icons/icon-16.png', 32: '/icons/icon-32.png' })
     expect(recorded()?.mode).toBe('light')
+  })
+
+  test('a storage read Chrome refuses is recorded and its page answered, and the next switch still sets the icon', async () => {
+    await start()
+    await fromPage(false)
+    // The Mac's reading is kept, and reading it back to choose the icon is refused, once.
+    const read = spyOn(chrome.storage.session, 'get').mockImplementationOnce(async () => {
+      throw new Error('the storage could not be read')
+    })
+    try {
+      expect(await fromPage(true)).toEqual({ shown: false })
+    } finally {
+      read.mockRestore()
+    }
+    expect((await getWorkerErrors()).map((error) => error.message)).toEqual(['the storage could not be read'])
+    expect(await fromPage(true)).toEqual({ shown: true })
+    expect(recorded()?.mode).toBe('dark')
   })
 
   test('a message of another type is left to the extension, and one from an incognito tab, which sees the device, is not taken', async () => {
