@@ -968,6 +968,8 @@ mod tests {
         crate::updates::answered(ran.app.handle(), crate::updates::next_check(ran.app.handle()), false, Ok(None));
         assert_eq!(ran.stands(), Update::Nothing);
         assert_eq!(ran.windows.see(|windows| windows.menus.last().cloned()), Some(Update::Nothing));
+        // The menu shows an answer before the next one is taken, so an older answer never shows last.
+        assert!(ran.windows.see(|windows| windows.menu_built_with_answer));
         // The person closes the window: there is nothing to install.
         assert!(background::hide_instead(ran.app.handle()));
         look(ran.app.handle());

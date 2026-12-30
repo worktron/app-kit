@@ -456,6 +456,8 @@ pub(crate) mod stand_in {
         /// Whether the menu was ever built while the version found was held, which freezes a Mac app: there the menu
         /// changes on the main thread, which takes that version for Update.
         pub(crate) menu_built_while_found_held: bool,
+        /// Whether the menu was last built as part of taking an answer of the releases, so no other answer came between.
+        pub(crate) menu_built_with_answer: bool,
         /// What the page answers, in order, the last one for good; none is a page that says nothing.
         pub(crate) page: VecDeque<Option<&'static str>>,
         pub(crate) page_asked: usize,
@@ -577,9 +579,11 @@ pub(crate) mod stand_in {
     fn menu(app: &AppHandle<MockRuntime>) -> tauri::Result<Menu<MockRuntime>> {
         let stands = update(app);
         let held = !crate::updates::found_is_free(app);
+        let with_answer = crate::updates::takes_an_answer(app);
         app.state::<StandIn>().see(|windows| {
             windows.menus.push(stands);
             windows.menu_built_while_found_held |= held;
+            windows.menu_built_with_answer = with_answer;
         });
         Err(tauri::Error::WindowNotFound)
     }

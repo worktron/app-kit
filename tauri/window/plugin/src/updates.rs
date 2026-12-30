@@ -160,10 +160,12 @@ fn update_asks_script() -> String {
 pub(crate) struct Updates {
     ready: AtomicBool,
     asking: AtomicBool,
-    /// How many checks have started, each numbered by it, and the latest whose answer was taken. A check chosen from the
-    /// menu runs beside one under way, which can answer after it.
+    /// How many checks have started, each numbered by it. One chosen from the menu runs beside one under way, which can
+    /// answer after it.
     checks: AtomicU64,
-    answered: AtomicU64,
+    /// The latest check whose answer was taken, held until the menu and the page show that answer, so answers are taken
+    /// one at a time. The main thread, which the menu is changed on, never takes it.
+    answered: Mutex<u64>,
     checked: Mutex<Option<Instant>>,
     found: Mutex<Option<Update>>,
     told: Mutex<Option<UpdateState>>,
@@ -179,7 +181,7 @@ impl Updates {
             ready: AtomicBool::new(false),
             asking: AtomicBool::new(false),
             checks: AtomicU64::new(0),
-            answered: AtomicU64::new(0),
+            answered: Mutex::new(0),
             checked: Mutex::new(None),
             found: Mutex::new(None),
             told: Mutex::new(None),
@@ -583,12 +585,6 @@ pub(crate) fn next_check<R: Runtime>(app: &AppHandle<R>) -> u64 {
     app.state::<Updates>().checks.fetch_add(1, Ordering::SeqCst) + 1
 }
 
-/// Whether this check's answer is taken: not once a later check has answered. Asked with `found` locked, and the answer
-/// acted on before it is let go, so no later one comes in between.
-fn takes_answer(updates: &Updates, check: u64) -> bool {
-    updates.answered.fetch_max(check, Ordering::SeqCst) <= check
-}
-
 /// A check that answered after a later one had: what is offered stays as the later one left it, and a menu that waits on
 /// this one says so.
 fn answered_late<R: Runtime>(app: &AppHandle<R>, asked: bool) {
@@ -613,6 +609,15 @@ pub(crate) fn answered<R: Runtime>(app: &AppHandle<R>, check: u64, asked: bool, 
         Ok(_) => in_background::releases_answered(app),
         Err(_) => in_background::releases_unreachable(app),
     }
+    let updates = app.state::<Updates>();
+    let mut latest = updates.answered.lock().unwrap();
+    if found.is_ok() {
+        if check < *latest {
+            answered_late(app, asked);
+            return;
+        }
+        *latest = check;
+    }
     match found {
         Ok(Some(update)) => {
             // Asked again, since an install may have started while the releases answered.
@@ -622,13 +627,7 @@ pub(crate) fn answered<R: Runtime>(app: &AppHandle<R>, check: u64, asked: bool, 
             }
             let version = update.version.clone();
             let newly = {
-                let updates = app.state::<Updates>();
                 let mut held = updates.found.lock().unwrap();
-                if !takes_answer(&updates, check) {
-                    drop(held);
-                    answered_late(app, asked);
-                    return;
-                }
                 let newly = newly_found(held.as_ref().map(|held| held.version.as_str()), &version);
                 if newly {
                     log::info!("version {version} is released, running {}, offering Update", update.current_version);
@@ -652,7 +651,7 @@ pub(crate) fn answered<R: Runtime>(app: &AppHandle<R>, check: u64, asked: bool, 
         }
         Ok(None) => {
             log::info!("no newer version is released");
-            let withdrawn = match withdraw(app, check) {
+            let withdrawn = match withdraw(app) {
                 Offer::UnderWay => {
                     log::info!("an update is installing or waits to restart, so it is left as it is");
                     return;
@@ -660,10 +659,6 @@ pub(crate) fn answered<R: Runtime>(app: &AppHandle<R>, check: u64, asked: bool, 
                 Offer::Withdrawn(version) => {
                     log::info!("version {version} is no longer released, so it is no longer offered");
                     true
-                }
-                Offer::Later => {
-                    answered_late(app, asked);
-                    return;
                 }
                 Offer::None => false,
             };
@@ -694,13 +689,11 @@ enum Offer {
     Withdrawn(String),
     /// It is installing, or in place already, which nothing takes back.
     UnderWay,
-    /// A later check has answered already.
-    Later,
 }
 
 /// Takes back the version found, so the menu, the page and installing by itself offer it no more, unless it is already
 /// installing or in place.
-fn withdraw<R: Runtime>(app: &AppHandle<R>, check: u64) -> Offer {
+fn withdraw<R: Runtime>(app: &AppHandle<R>) -> Offer {
     if !may_ask(app) {
         return Offer::UnderWay;
     }
@@ -712,11 +705,7 @@ fn withdraw<R: Runtime>(app: &AppHandle<R>, check: u64) -> Offer {
     if by_itself.under_way() {
         return Offer::UnderWay;
     }
-    let mut found = updates.found.lock().unwrap();
-    if !takes_answer(&updates, check) {
-        return Offer::Later;
-    }
-    let Some(update) = found.take() else { return Offer::None };
+    let Some(update) = updates.found.lock().unwrap().take() else { return Offer::None };
     *updates.told.lock().unwrap() = None;
     Offer::Withdrawn(update.version)
 }
@@ -1117,6 +1106,12 @@ pub(crate) fn menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
 #[cfg(test)]
 pub(crate) fn found_is_free<R: Runtime>(app: &AppHandle<R>) -> bool {
     app.state::<Updates>().found.try_lock().is_ok()
+}
+
+/// Whether an answer of the releases is being taken, which holds off every other until the menu and the page show it.
+#[cfg(test)]
+pub(crate) fn takes_an_answer<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.state::<Updates>().answered.try_lock().is_err()
 }
 
 #[cfg(test)]
