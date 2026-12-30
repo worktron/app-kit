@@ -10,7 +10,7 @@ import { homedir } from 'node:os';
 import { RAILWAY_NAMES } from '../../authentication/server-sign-in/hosted';
 import { apiAnswerOf, inputTokens, sdkClient, type ApiClient, type ApiRequest } from './api-key';
 import { MODELS, dollarsFor, type ModelName } from './models';
-import { NotStarted, signInAnswerOf, signInCommand, signInEnv, spawnRunner, type Runner, type SignInRequest } from './sign-in';
+import { NotStarted, signInAnswerOf, signInCommand, signInEnv, spawnRunner, stoppedAfter, type Runner, type SignInRequest } from './sign-in';
 
 export { MODELS, dollarsFor, type Model, type ModelName } from './models';
 export { NotStarted, SIGN_IN_ENV, signInCommand, signInEnv, type Runner, type RunResult } from './sign-in';
@@ -31,7 +31,7 @@ export type Question = {
   effort?: 'low' | 'medium' | 'high';
   /** The longest answer allowed, in tokens. */
   maxTokens: number;
-  /** How long a call may take before it is stopped, five minutes unless given. */
+  /** How long a call may take before it is stopped, every try and the whole answer included, five minutes unless given. */
   timeoutMs?: number;
 };
 
@@ -277,11 +277,22 @@ export async function askModel(question: Question, options: AskOptions = {}): Pr
       messages: [{ role: 'user', content: question.user }],
       output_config: { effort, ...(question.schema ? { format: { type: 'json_schema', schema: question.schema } } : {}) },
     };
+    // The SDK's own time limit covers one try and ends once the answer starts, so the question's limit is kept here, over
+    // every try and the whole answer.
+    const stop = new AbortController();
+    const limitPassed = Promise.withResolvers<never>();
+    const timer = setTimeout(() => {
+      stop.abort();
+      limitPassed.reject(new Error('the time limit'));
+    }, timeoutMs);
     let message;
     try {
-      message = await client.messages.stream(body).finalMessage();
+      message = await Promise.race([client.messages.stream(body, { signal: stop.signal }).finalMessage(), limitPassed.promise]);
     } catch (error) {
-      return refuse('failed', `Claude gave no answer through the key: ${error instanceof Error ? error.message : String(error)}.`);
+      const why = stop.signal.aborted ? stoppedAfter(timeoutMs) : error instanceof Error ? error.message : String(error);
+      return refuse('failed', `Claude gave no answer through the key: ${why}.`);
+    } finally {
+      clearTimeout(timer);
     }
     const tokensIn = inputTokens(message.usage);
     const dollars = dollarsFor(message.model, tokensIn, message.usage.output_tokens);

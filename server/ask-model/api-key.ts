@@ -22,7 +22,7 @@ export type ApiMessage = {
 };
 
 /** The part of the SDK's client the key way uses; a test passes its own, so no test calls a model. */
-export type ApiClient = { messages: { stream(body: ApiRequest): { finalMessage(): Promise<ApiMessage> } } };
+export type ApiClient = { messages: { stream(body: ApiRequest, options: { signal: AbortSignal }): { finalMessage(): Promise<ApiMessage> } } };
 
 /** A client for `apiKey` from the installed SDK, or why there is none. */
 export async function sdkClient(apiKey: string, timeoutMs: number): Promise<ApiClient | { why: string }> {

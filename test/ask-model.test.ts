@@ -374,6 +374,53 @@ describe('the key way', () => {
   });
 });
 
+describe('the time limit on the key way', () => {
+  beforeEach(() => void jest.useFakeTimers());
+  afterEach(() => void jest.useRealTimers());
+
+  /** A client whose answer never comes, which says when it was asked and what it was handed to stop by. */
+  function silentClient(endsWhenStopped: boolean) {
+    const asked = Promise.withResolvers<AbortSignal>();
+    const client: ApiClient = {
+      messages: {
+        stream: (_body, { signal }) => {
+          asked.resolve(signal);
+          return { finalMessage: () => new Promise((_resolve, reject) => endsWhenStopped && signal.addEventListener('abort', () => reject(new Error('Request was aborted.')))) };
+        },
+      },
+    };
+    return { client, asked: asked.promise };
+  }
+
+  for (const endsWhenStopped of [true, false]) {
+    test(`a question stops at its limit, ${endsWhenStopped ? 'and its request with it' : "even when the API's client goes on waiting"}`, async () => {
+      const { client, asked } = silentClient(endsWhenStopped);
+      const { options, spend, lines } = setup({ env: HOSTED, client });
+      const failed = noAnswer(askModel({ ...question, timeoutMs: 30_000 }, options));
+      const signal = await asked;
+      const held = spend.dollars;
+      jest.advanceTimersByTime(29_999);
+      expect(signal.aborted).toBe(false);
+      jest.advanceTimersByTime(1);
+      expect(signal.aborted).toBe(true);
+      const error = await failed;
+      expect(error.reason).toBe('failed');
+      expect(error.message).toBe('Claude gave no answer through the key: stopped after 30s with no answer.');
+      expect(lines).toEqual([`[ask-model] rank the projects: no answer, failed: ${error.message}`]);
+      // Anthropic may bill a call that was stopped, so it keeps the most it could cost.
+      expect(held).toBeGreaterThan(0);
+      expect(spend.dollars).toBe(held);
+    });
+  }
+
+  test('an answer before the limit leaves nothing to stop', async () => {
+    const { client } = recordingClient();
+    const { options } = setup({ env: HOSTED, client });
+    expect((await askModel({ ...question, timeoutMs: 30_000 }, options)).text).toBe('Matter first.');
+    expect(jest.getTimerCount()).toBe(0);
+  });
+});
+
 describe('the daily limit', () => {
   test('stops a call that could pass it, on the key, saying how long until it comes back', async () => {
     const { client, bodies } = recordingClient();
