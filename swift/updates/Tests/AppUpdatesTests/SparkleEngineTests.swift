@@ -24,6 +24,9 @@ final class SparkleRun {
     /// What the engine answered each time Sparkle offered it a version or said one was ready.
     var answers: [SPUUserUpdateChoice] = []
 
+    /// How often the block Sparkle hands over with a downloaded version was called.
+    var installs = 0
+
     private final class Log { var lines: [String] = [] }
     private let log: Log
     /// Sparkle's delegate calls name their updater; this one is never started, so it does nothing.
@@ -45,14 +48,24 @@ final class SparkleRun {
         engine.showUserInitiatedUpdateCheck(cancellation: {})
     }
 
-    func shows(_ version: String, _ stage: SPUUserUpdateStage, byPerson: Bool) {
-        // Sparkle makes both of these itself and offers no way to; they are filled in as it fills them.
+    // Sparkle makes a feed's item and a found update's state itself and offers no way to; these fill them in as it does.
+    private func item(_ version: String) -> SUAppcastItem {
         let item = SUAppcastItem.empty()
         item.setValue(version, forKey: "displayVersionString")
+        return item
+    }
+
+    /// Sparkle found a version and waits for the engine's answer.
+    func shows(_ version: String, _ stage: SPUUserUpdateStage, byPerson: Bool) {
         let state = (SPUUserUpdateState.self as NSObject.Type).init() as! SPUUserUpdateState
         state.setValue(stage.rawValue, forKey: "stage")
         state.setValue(byPerson, forKey: "userInitiated")
-        engine.showUpdateFound(with: item, state: state) { self.answers.append($0) }
+        engine.showUpdateFound(with: item(version), state: state) { self.answers.append($0) }
+    }
+
+    /// A quiet check has a version downloaded and ready, and Sparkle hands over the block that installs it.
+    func downloads(_ version: String) {
+        #expect(engine.updater(named, willInstallUpdateOnQuit: item(version)) { self.installs += 1 })
     }
 
     /// The end of a session, as Sparkle tells its delegate.
@@ -78,5 +91,20 @@ final class SparkleRun {
         #expect(run.updates.menuItem.title == "Could Not Update to 1.3.0, Try Again")
         run.updates.choose()
         #expect(run.sparkle.asked == 2)
+    }
+
+    /// The installer helper gone while its update waits: Sparkle ends the quiet check with the error, and the block it
+    /// handed over does nothing from then on.
+    @Test func anOfferThatCanNoLongerInstallBecomesAFreshCheck() {
+        let run = SparkleRun()
+        run.updates.cameForward()
+        run.downloads("1.3.0")
+        #expect(run.updates.menuItem.title == "Update to 1.3.0")
+        run.ends(.updatesInBackground, .installationError)
+        #expect(run.updates.menuItem.title == "Check for Updates…")
+        run.updates.choose()
+        #expect(run.installs == 0)
+        #expect(run.sparkle.asked == 1)
+        #expect(run.updates.menuItem.title == "Checking for Updates…")
     }
 }

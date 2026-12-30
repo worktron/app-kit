@@ -190,6 +190,11 @@ public final class Updates {
         case .checking:
             set(.check)
             log("a quiet check failed: \(reason)")
+        case let .ready(version):
+            // The session that held the offer is over, so what it handed over to install with does nothing now.
+            install = nil
+            set(.check)
+            log("\(version) is no longer on offer, since it can no longer install: \(reason)")
         default:
             log("a quiet check failed: \(reason)")
         }
