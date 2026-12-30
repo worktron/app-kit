@@ -1870,3 +1870,19 @@ Likely fix: make and first start the copy in the file's set-up, outside any test
 
 Done when: the test's time is known step by step, the copy is made and first started outside its limit, and ten runs of the file at a load of 150 or more pass.
 Touches: web/e2e/offline-audio.e2e.ts.
+
+## unit-tests-past-5s-busy-mac · Fault: unit tests outside land.test.ts run past Bun's 5-second limit on a busy Mac
+Goal: this is a fault. Three threads saw it on 2026-12-29 with this Mac at load 170 to 280, and it stops landings that change none of these files. test/land.test.ts has its own fix on the browser-tests-to-workers branch; test-stalls-rest holds the older count.
+
+What fails, each at the 5-second limit:
+- test/command.test.ts "an unknown part, a part with no command, a command missing its argument or given one too many prints the usage to stderr and exits 2, loading no part": 4.26 s, then a failure at 5.79 s, in two runs of the file alone at load 219. It starts about 60 processes one after another, one for each wrong usage.
+- test/command.test.ts "keep for a Simulator app-kit holds no time for says so and exits 1": 5,006 ms once at load 277.
+- test/public.test.ts "a commit on another local branch is neither read nor reported by the history checks": once in a landing's whole suite, once at 5,016 ms in a run of three files.
+- test/apps.test.ts "an app is read as it landed on origin…" and test/kit-features-landed.test.ts "every search and file read the entries make is answered as git answers it…": once each in one landing's whole suite; both passed when their files ran apart from it.
+
+Not a fault of any one change: main's own copies fail the same way. Not ruled out: that some of these also do more work than they need. The whole suite passed on an idle Mac the same evening, 2,319 tests in 76 seconds, against 721 and 846 seconds on the busy one. A landing's unit tests go to a free worker Mac once browser-tests-to-workers lands, so these show only when none is free.
+
+To reproduce: run each file alone, named, on the Mac's ordinary busy load, never a load made on purpose on a Mac other sessions use.
+
+Done when: the usage test checks each wrong usage without a process of its own, or is several tests; the others are traced process by process and cut the same way; and each file passes ten runs at a load of 170 or more with the limit unchanged.
+Touches: test/command.test.ts, test/public.test.ts, test/apps.test.ts, test/kit-features-landed.test.ts.
