@@ -1,14 +1,15 @@
 /*
  * The gates' Rust build folder (scripts/rust-build-folder.ts): each checkout builds into a folder of its own, so a build
  * in one checkout always runs that checkout's code even after another checkout built the same crate; and the sweep
- * deletes the folders no gates run needs, never one a checkout still uses.
+ * deletes the folders no gates run needs, never one a checkout still uses. And the gates' settings that keep that folder
+ * small (scripts/gates.sh): what they are, that they are set in time, and what is cleared once the checks pass.
  *
  * The build tests make two checkouts holding a crate of the same name at the same path inside each, as every app-kit
  * checkout holds each plugin, with sources older than any build, and build them in turn with Cargo from rustup's folder,
  * as the gates do.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CHECKOUT_RECORD, IDLE_DAYS, RUST_BUILDS, folderName, quietForADay, rustBuildFolder, whyGone } from '../scripts/rust-build-folder.ts';
@@ -84,6 +85,59 @@ describe('building two checkouts in turn', () => {
     },
     60_000,
   );
+});
+
+describe("a folder filled with Cargo's larger default settings", () => {
+  /** Makes the file `path` in `folder`, with the folders above it. */
+  const put = (folder: string, path: string) => {
+    mkdirSync(join(folder, path, '..'), { recursive: true });
+    writeFileSync(join(folder, path), '');
+  };
+
+  for (const incremental of ['debug/incremental/kit-1/s-1/dep-graph.bin', 'aarch64-apple-ios-sim/debug/incremental/kit-1/s-1/dep-graph.bin']) {
+    test(`is started afresh, again after an older branch refills it: ${incremental}`, () => {
+      const top = checkout('older');
+      const folder = rustBuildFolder({ home, checkout: top });
+      for (const _ of ['filled', 'refilled']) {
+        put(folder, incremental);
+        put(folder, 'debug/deps/libtauri.rlib');
+        put(folder, 'aarch64-apple-ios/debug/deps/libtauri.rlib');
+        const lines: string[] = [];
+        expect(rustBuildFolder({ home, checkout: top, log: (line) => lines.push(line) })).toBe(folder);
+        expect(readdirSync(folder)).toEqual([CHECKOUT_RECORD]);
+        expect(readdirSync(join(home, RUST_BUILDS))).toEqual([folderName(top)]);
+        expect(lines).toEqual(["gates: deleted this checkout's Rust build folder: it was built with Cargo's larger default settings"]);
+      }
+    });
+  }
+
+  test('is moved aside whole before it is deleted, so a run started meanwhile never builds in a folder being emptied', () => {
+    const top = checkout('twice');
+    const folder = rustBuildFolder({ home, checkout: top });
+    const builds = ['debug', 'aarch64-apple-ios-sim/debug'];
+    for (const build of builds) put(folder, `${build}/incremental/kit-1/s-1/dep-graph.bin`);
+    const second = builds.map((build) => `${build}/deps/libsecond.rlib`);
+    // At the first run's first word of a delete, a second run starts and builds, before the first run goes on.
+    let started = false;
+    const log = () => {
+      if (started) return;
+      started = true;
+      const same = rustBuildFolder({ home, checkout: top });
+      for (const path of second) put(same, path);
+    };
+    expect(rustBuildFolder({ home, checkout: top, log })).toBe(folder);
+    expect(second.filter((path) => existsSync(join(folder, path)))).toEqual(second);
+  });
+
+  test("is told from one the gates' settings filled, which is kept", () => {
+    const top = checkout('newer');
+    const folder = rustBuildFolder({ home, checkout: top });
+    put(folder, 'debug/deps/libtauri.rlib');
+    // Cargo makes the folder whatever the settings, and leaves it empty with incremental builds off.
+    mkdirSync(join(folder, 'debug/incremental'));
+    rustBuildFolder({ home, checkout: top });
+    expect(existsSync(join(folder, 'debug/deps/libtauri.rlib'))).toBe(true);
+  });
 });
 
 describe('the sweep', () => {
@@ -183,12 +237,48 @@ describe('the sweep', () => {
   });
 });
 
+/** gates.sh's lines, without its comments. */
+const gatesLines = readFileSync(join(import.meta.dir, '../scripts/gates.sh'), 'utf8')
+  .split('\n')
+  .map((line) => line.trim())
+  .filter((line) => line && !line.startsWith('#'));
+const runsCargo = (line: string) => /\bcargo (build|check|clippy|test)\b/.test(line);
+const PICKS_FOLDER = 'CARGO_TARGET_DIR="$(bun scripts/rust-build-folder.ts)"';
+
 test('the gates take their Rust build folder from the script, and a failed script stops them', () => {
-  const lines = readFileSync(join(import.meta.dir, '../scripts/gates.sh'), 'utf8')
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line && !line.startsWith('#'));
-  const sets = lines.filter((line) => line.includes('CARGO_TARGET_DIR'));
-  expect(sets).toEqual(['CARGO_TARGET_DIR="$(bun scripts/rust-build-folder.ts)"', 'export CARGO_TARGET_DIR']);
-  expect(lines.indexOf(sets[0]!)).toBeLessThan(lines.findIndex((line) => line.includes('cargo build')));
+  const sets = gatesLines.filter((line) => /CARGO_TARGET_DIR(=|$)/.test(line));
+  expect(sets).toEqual([PICKS_FOLDER, 'export CARGO_TARGET_DIR']);
+  expect(gatesLines.indexOf(PICKS_FOLDER)).toBeLessThan(gatesLines.findIndex(runsCargo));
+});
+
+test("the gates' small-build settings are set before the folder is picked and before any Cargo command", () => {
+  // Debugging information is cut to line numbers and never to none, which would make swift-rs build the plugins' Swift
+  // as a release build.
+  const settings = 'export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_PROFILE_DEV_SPLIT_DEBUGINFO=off';
+  expect(gatesLines.filter((line) => /CARGO_(INCREMENTAL|PROFILE)/.test(line))).toEqual([settings]);
+  expect(gatesLines.indexOf(settings)).toBeLessThan(gatesLines.indexOf(PICKS_FOLDER));
+  expect(gatesLines.indexOf(settings)).toBeLessThan(gatesLines.findIndex(runsCargo));
+});
+
+test("the gates clear the Swift builds' module caches after the last Cargo command, and nothing else", () => {
+  const clears = gatesLines.filter((line) => line.startsWith('find "$CARGO_TARGET_DIR"'));
+  expect(clears).toHaveLength(1);
+  expect(gatesLines.indexOf(clears[0]!)).toBeGreaterThan(gatesLines.findLastIndex(runsCargo));
+  const folder = join(place, 'a build folder');
+  // Cargo's layout, and the one from Cargo 1.100, a level deeper.
+  const swift = ['debug/build/calls-1/out/swift-rs/calls', 'aarch64-apple-ios/debug/build/calls/1/out/swift-rs/calls'];
+  const kept = [
+    ...swift.map((at) => `${at}/arm64-apple-macosx/debug/Products/libcalls.a`),
+    'debug/build/other-1/out/ModuleCache.noindex/kept.pcm',
+    'debug/deps/libtauri.rlib',
+  ];
+  const cleared = swift.flatMap((at) => [`${at}/ModuleCache.noindex/A/Foundation.pcm`, `${at}/arm64-apple-macosx/debug/SDKExplicitPrecompiledModules/UIKit.pcm`]);
+  for (const path of [...kept, ...cleared]) {
+    mkdirSync(join(folder, path, '..'), { recursive: true });
+    writeFileSync(join(folder, path), '');
+  }
+  const run = Bun.spawnSync(['bash', '-euc', clears[0]!], { env: { ...process.env, CARGO_TARGET_DIR: folder } });
+  expect(run.exitCode, run.stderr.toString()).toBe(0);
+  expect([...kept, ...cleared].filter((path) => existsSync(join(folder, path)))).toEqual(kept);
+  expect(swift.some((at) => existsSync(join(folder, at, 'ModuleCache.noindex')))).toBe(false);
 });

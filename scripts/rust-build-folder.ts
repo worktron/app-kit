@@ -6,18 +6,25 @@
 // alike in every checkout, and judges that build fresh when it is newer than the sources its dep-info lists, which it
 // reads in the checkout running the build. With one folder for every checkout, a checkout whose sources were older than
 // another checkout's build compiled, linted and tested that other checkout's plugin code, and a second checkout could
-// replace a test program while the first was running it. A full build into an empty folder took 237 seconds and 11 GB on
-// the owner's Mac (2026-12-01), which is what a checkout's first gates run pays now; later runs build only what changed.
+// replace a test program while the first was running it. A full build into an empty folder leaves 7.5 GB, and took 10 and 19
+// minutes in two runs on a busy Mac (2026-12-30), which is what a checkout's first gates run pays; later runs build only
+// what changed, in about a minute with nothing changed and 95 seconds after an edit to two plugins. With Cargo's default
+// settings, on the same Mac when busier, those took 21, 4 and 7 minutes, and the folder held 12 GB.
+//
+// A folder filled before the gates set Cargo's small-build settings (gates.sh), or refilled since by a branch from before
+// them, keeps those larger files beside the new ones, so the run starts its own folder afresh. Files in an `incremental`
+// folder tell: Cargo's defaults always leave some, and the gates' settings never do. The old folder is moved aside in one
+// step and then deleted, so a second run started in the checkout meanwhile finds a new folder, never one being emptied.
 //
 // The sweep keeps the disk bounded. A folder goes once its checkout is gone, meaning no git checkout is at the path it
 // recorded (a folder there is not enough: a stale test program once recreated one at a closed checkout's path), or once
 // no gates run has used it for IDLE_DAYS, since every run marks its own folder before the sweep. So the total is about
-// 11 GB for each checkout whose gates ran in the last IDLE_DAYS, and a run in progress never loses its folder. The one
+// 7.5 GB for each checkout whose gates ran in the last IDLE_DAYS, and a run in progress never loses its folder. The one
 // shared folder the gates used before, and copies of it made by hand beside it, go once nothing in them has changed for
 // a day, so a landing still running on the old gates keeps its folder until it is done.
 
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 
 /** Where each checkout's folder is, under the home folder. */
@@ -53,8 +60,10 @@ export function rustBuildFolder({ home, checkout, now = Date.now(), log = () => 
   const root = join(home, RUST_BUILDS);
   const own = folderName(real);
   const folder = join(root, own);
+  const larger = moveLargerAside(folder);
   mkdirSync(folder, { recursive: true });
   writeFileSync(join(folder, CHECKOUT_RECORD), `${real}\n`);
+  if (larger) remove(larger, "this checkout's Rust build folder: it was built with Cargo's larger default settings", log);
   for (const name of readdirSync(root)) {
     if (name === own) continue;
     const why = whyGone(join(root, name), now);
@@ -66,6 +75,25 @@ export function rustBuildFolder({ home, checkout, now = Date.now(), log = () => 
     if (OLD_SHARED.test(name) && quietForADay(old, now)) remove(old, `the old shared Rust build folder ${name}: nothing in it changed for a day, and each checkout now has its own`, log);
   }
   return folder;
+}
+
+/**
+ * Moves `folder` aside when a build in it, for this Mac (`debug`) or for a target (`<target>/debug`), left incremental
+ * files, and returns where to; null when there is none, or another run in this checkout has just moved it. It goes
+ * without its checkout's name, so the sweep takes it should this run be stopped before deleting it.
+ */
+function moveLargerAside(folder: string): string | null {
+  return unlessDeletedMeanwhile(() => {
+    const larger = ['.', ...readdirSync(folder)].some((name) => {
+      const incremental = join(folder, name, 'debug/incremental');
+      return existsSync(incremental) && readdirSync(incremental).length > 0;
+    });
+    if (!larger) return null;
+    const aside = `${folder}-larger-${process.pid}`;
+    renameSync(folder, aside);
+    rmSync(join(aside, CHECKOUT_RECORD), { force: true });
+    return aside;
+  }, null);
 }
 
 /**

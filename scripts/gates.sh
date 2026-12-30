@@ -97,6 +97,13 @@ rm -rf "$calls_test"
 export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
 command -v cargo >/dev/null || { echo "gates: cargo not found; install Rust from https://rustup.rs" >&2; exit 1; }
 rustup target list --installed | grep -qx aarch64-apple-ios-sim || { echo "gates: no iPhone simulator target; run: rustup target add aarch64-apple-ios-sim" >&2; exit 1; }
+# The checks step through nothing in a debugger and rarely rebuild a plugin twice, so they leave out what Cargo writes for
+# those by default, which took about 12 GB for each checkout. No incremental files. Only file and line numbers as debugging
+# information, which a failed test's message needs, and never none: Cargo tells build scripts whether there is any, and
+# without it swift-rs builds the plugins' Swift as a release build, so the checks would test other code. No split debugging
+# information, which on a Mac keeps loose copies of object files that are already in the libraries. The test profile
+# inherits all three. They are set before the folder is picked, which empties one holding files from before them.
+export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_PROFILE_DEV_SPLIT_DEBUGINFO=off
 CARGO_TARGET_DIR="$(bun scripts/rust-build-folder.ts)"
 export CARGO_TARGET_DIR
 for plugin in tauri/iphone-notifications/plugin tauri/iphone-sign-in/plugin; do
@@ -138,3 +145,5 @@ for plugin in tauri/window/plugin tauri/calls/plugin; do
     && CC_aarch64_linux_android="$android_clang" AR_aarch64_linux_android="$(dirname "$android_clang")/llvm-ar" \
       cargo clippy --locked --quiet --target aarch64-linux-android -- -D warnings)
 done
+# Each Swift build keeps caches of compiled Apple modules, over 1 GB in all, which Xcode makes again when a build needs them.
+find "$CARGO_TARGET_DIR" -type d \( -name SDKExplicitPrecompiledModules -o -name ModuleCache.noindex \) -path '*/out/swift-rs/*' -prune -exec rm -rf {} +
