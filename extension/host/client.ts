@@ -8,6 +8,9 @@ export class NotConnected extends Error {
   }
 }
 
+/** The host went away after the request was sent, which may have been carried out. */
+class BrokePartway extends Error {}
+
 let counter = 0
 
 export type AskOptions = { timeoutMs?: number; notConnected?: string }
@@ -15,7 +18,9 @@ export type AskOptions = { timeoutMs?: number; notConnected?: string }
 /**
  * Sends one line to the host and waits for the answer with the same id.
  * Rejects with NotConnected, carrying `notConnected` as its message, when no
- * host listens. node:net queues the write and decodes UTF-8 across chunks.
+ * host listens, and with another error when the connection breaks before the
+ * answer, since the request may have been carried out. node:net queues the
+ * write and decodes UTF-8 across chunks.
  */
 export function ask<T>(socketPath: string, line: { type: string } & Record<string, unknown>, { timeoutMs = 45_000, notConnected }: AskOptions = {}): Promise<T> {
   const id = `c${process.pid}-${++counter}`
@@ -40,8 +45,11 @@ export function ask<T>(socketPath: string, line: { type: string } & Record<strin
       }
     }
   })
-  socket.on('error', () => reject(connected ? new Error('The connection to the native host broke') : new NotConnected(notConnected)))
-  socket.on('close', () => reject(new NotConnected(notConnected)))
+  // The host may have passed the request on before it went away, so only a caller that never connected hears NotConnected.
+  const lost = () => reject(connected ? new BrokePartway('The connection to the native host broke partway, so the request may already have been carried out: check before asking again.') : new NotConnected(notConnected))
+  socket.on('error', lost)
+  // A host that exits, as when the extension reloads or Chrome quits, closes the connection with no error.
+  socket.on('close', lost)
   const timer = setTimeout(() => reject(new Error('The native host did not answer in time')), timeoutMs)
   return promise.finally(() => {
     clearTimeout(timer)
@@ -52,8 +60,13 @@ export function ask<T>(socketPath: string, line: { type: string } & Record<strin
 /**
  * Whether the extension is connected, since when, and what it says of itself:
  * its build, commit and kept errors. Waits past the host's own wait, so the
- * host's answer about a silent extension arrives.
+ * host's answer about a silent extension arrives. A host that goes away before
+ * it answers is NotConnected too, since asking again changes nothing.
  */
-export function hostStatus(socketPath: string, options: Omit<AskOptions, 'timeoutMs'> = {}): Promise<HostStatus> {
-  return ask<HostStatus>(socketPath, { type: 'status' }, { ...options, timeoutMs: STATUS_TIMEOUT_MS + 2_000 })
+export async function hostStatus(socketPath: string, options: Omit<AskOptions, 'timeoutMs'> = {}): Promise<HostStatus> {
+  try {
+    return await ask<HostStatus>(socketPath, { type: 'status' }, { ...options, timeoutMs: STATUS_TIMEOUT_MS + 2_000 })
+  } catch (error) {
+    throw error instanceof BrokePartway ? new NotConnected(options.notConnected) : error
+  }
 }

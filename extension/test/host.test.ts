@@ -115,6 +115,23 @@ test('with no host listening, a caller hears that Chrome is not connected, in th
   await expect(ask(missing, { type: 'echo' }, { notConnected: 'Open Chrome in the work profile.' })).rejects.toThrow('Open Chrome in the work profile.')
 })
 
+// Chrome ends the host when the extension reloads or Chrome quits, which closes the caller's connection with no error.
+test('a request cut off by the host going away is said to have broken partway, never that Chrome is not running the extension', async () => {
+  const at = join(dir, 'leaving.sock')
+  const leaving = createServer((caller) => void caller.once('data', () => caller.end()))
+  expect(await listenWhereFree(leaving, at)).toBe(true)
+  try {
+    const error = await ask(at, { type: 'add-to-cart' }, { notConnected: 'Open Chrome in the work profile.' }).catch((error: unknown) => error)
+    expect(error).toBeInstanceOf(Error)
+    expect(error).not.toBeInstanceOf(NotConnected)
+    expect((error as Error).message).toContain('broke partway')
+    // A status question changes nothing, so it is safe to ask again.
+    await expect(hostStatus(at)).rejects.toBeInstanceOf(NotConnected)
+  } finally {
+    leaving.close()
+  }
+})
+
 test('a host that exits leaves alone the socket a newer host made', async () => {
   const newer = await start()
   const newerSocket = statSync(socket).ino
