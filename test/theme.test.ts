@@ -94,6 +94,14 @@ test('in the plain theme a Button and a Switch the keyboard is on have an outlin
   expect(lookTheme()).not.toHaveProperty('focusVisible');
 });
 
+test("the plain theme fades a switch that cannot be changed by MUI's own amount, after the rule that draws one that is on in full", () => {
+  const base = lookTheme().components?.MuiSwitch?.styleOverrides?.switchBase as Record<string, unknown>;
+  const faded = '&.Mui-disabled + .MuiSwitch-track';
+  expect(base[faded]).toEqual({ opacity: 'var(--mui-opacity-switchTrackDisabled)' });
+  // The two weigh the same, so the later one is drawn.
+  expect(Object.keys(base).indexOf(faded)).toBeGreaterThan(Object.keys(base).indexOf('&.Mui-checked'));
+});
+
 test("the console theme takes the console look's colors in light and in dark, in JetBrains Mono", () => {
   const theme = lookTheme({ name: 'console' });
   for (const scheme of ['light', 'dark'] as const) {

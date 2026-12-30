@@ -8,7 +8,7 @@ import { UPDATE_FLAG, UPDATED_FLAG, UpdateLine } from '../../../tauri/window';
 // The kit's MUI themes drawn on a settings page, the Plain Look Studies page's General and Profiles tabs as a web page
 // draws them: section labels, rows between hairlines, status in colored words, a switch, a menu that reads as text, a
 // field, actions as words and a removal in the error color, the kit's Appearance and Text size rows, labeled fields of each kind, once
-// empty and once filled, a field in error, one that cannot be changed, a button naming a long account, and the build at the foot.
+// empty and once filled, a field in error, a field and a switch that cannot be changed, a button naming a long account, and the build at the foot.
 // ?look=console draws the console theme. ?fields=never-zoom builds the plain theme as an app that turns on fields that
 // never zoom builds it: the setting spread into its components, then its own outlined field padding after it. Both follow the system's light or dark setting, which the test sets, unless the
 // Appearance row chose one, and the page's text follows the size chosen in the Text size row.
@@ -101,6 +101,7 @@ function Settings() {
       <Box sx={{ display: 'grid', gap: 2, pt: 1.5, justifyItems: 'start' }}>
         <TextField data-field="wrong" error label="Address" defaultValue="pat@example" helperText="This address has no ending." />
         <TextField data-field="not to be changed" disabled label="Account" defaultValue="pat@example.com" />
+        <Switch checked disabled slotProps={{ input: { 'aria-label': 'Managed by your organization' } }} />
       </Box>
       <Typography variant="overline" component="h2" sx={{ display: 'block', mt: 3, mb: 1 }}>
         Account

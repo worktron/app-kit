@@ -115,6 +115,19 @@ for (const scheme of ['light', 'dark'] as const) {
     await expect(box('default filled')).toHaveClass(/Mui-focused/);
     expect(await border('default filled')).toEqual({ color: DEFAULT_ACCENT[scheme], width: '1px' });
   });
+
+  test(`in the plain theme's ${scheme} colors a switch that is on and cannot be changed is faded by MUI's own amount`, async ({ page }, testInfo) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.setViewportSize({ width: 460, height: 1400 });
+    await page.goto('/look.html');
+    const opacity = (name: string) =>
+      page.getByRole('switch', { name }).locator('xpath=../../*[contains(@class, "MuiSwitch-track")]').evaluate((track) => getComputedStyle(track).opacity);
+    await expect(page.getByRole('switch', { name: 'Managed by your organization' })).toBeDisabled();
+    expect(await opacity('Managed by your organization')).toBe(scheme === 'light' ? '0.12' : '0.2');
+    expect(await opacity('Open Beeline when you log in')).toBe('1');
+    await page.getByRole('switch', { name: 'Managed by your organization' }).scrollIntoViewIfNeeded();
+    await page.screenshot({ path: testInfo.outputPath(`switch-not-to-be-changed-${scheme}.png`), animations: 'disabled' });
+  });
 }
 
 /** A labeled field's boxes, as drawn: its outlined box, where its text starts, its label, and the gap cut for the label. */

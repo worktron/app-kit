@@ -193,6 +193,8 @@ function plainOptions(choices: PlainChoices): Options {
               color: 'var(--mui-palette-background-default)',
               '& + .MuiSwitch-track': { backgroundColor: 'var(--mui-palette-primary-main)', borderColor: 'var(--mui-palette-primary-main)', opacity: 1 },
             },
+            // MUI's own fade for a switch that cannot be changed, said again after the full accent above, which weighs the same.
+            '&.Mui-disabled + .MuiSwitch-track': { opacity: 'var(--mui-opacity-switchTrackDisabled)' },
             // Around the whole switch, where the keyboard's own element is the knob's.
             '&.Mui-focusVisible + .MuiSwitch-track': keyboardFocus,
           },
