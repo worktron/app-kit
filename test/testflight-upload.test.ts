@@ -217,6 +217,48 @@ test('a checkout that holds only recent history is refused before anything is bu
   expect((await runUpload(appleFor(shallow, asc.builds), { cwd: shallow })).printed[0]).not.toContain('recent history');
 });
 
+describe("what Tauri writes into the app's Info.plist beside the build number", () => {
+  const INFO_FILE = 'src-tauri/gen/apple/past-the-break_iOS/Info.plist';
+  const config = (version: string) => JSON.stringify({ identifier: 'app.pastthebreak', version, build: { frontendDist: '../dist' } });
+  /** The app at a new version, which its Info.plist, written by the last build, does not say yet. */
+  const raise = (files: Record<string, string> = {}) => {
+    commit(origin, { 'src-tauri/tauri.conf.json': config('0.2.0'), ...files });
+    git(app, 'pull', '-q');
+  };
+
+  test("the app's raised version and the project's own Info.ios.plist are put back, so the next upload starts", async () => {
+    raise({ 'src-tauri/Info.ios.plist': plist('\t<key>ITSAppUsesNonExemptEncryption</key>\n\t<false/>\n') });
+    const stand = apple();
+    expect((await runUpload(stand)).code).toBe(0);
+    // The build itself saw the new version.
+    expect(stand.during.info).toContain('<string>0.2.0</string>');
+    expect(git(app, 'status', '--porcelain')).toBe('');
+    expect((await runUpload(apple())).code).toBe(0);
+  });
+
+  test("a version kept in package.json, or with a tag after it, is known as Tauri writes it", async () => {
+    raise({ 'src-tauri/tauri.conf.json': config('../package.json'), 'package.json': JSON.stringify({ version: '0.3.0-beta.1' }) });
+    const stand = apple();
+    expect((await runUpload(stand)).code).toBe(0);
+    expect(stand.during.info).toContain('<string>0.3.0</string>');
+    expect(git(app, 'status', '--porcelain')).toBe('');
+  });
+
+  test('an edit made during the build survives, and what Tauri wrote around it is still put back', async () => {
+    raise();
+    const stand = apple();
+    const { run } = stand;
+    stand.run = async (command, options) => {
+      const done = await run(command, options);
+      const file = join(app, INFO_FILE);
+      if (command.join(' ').startsWith('bunx tauri ios build')) writeFileSync(file, readFileSync(file, 'utf8').replace('<dict>', '<dict>\n\t<key>CFBundleDisplayName</key>\n\t<string>Edited</string>'));
+      return done;
+    };
+    expect((await runUpload(stand)).code).toBe(0);
+    expect(readFileSync(join(app, INFO_FILE), 'utf8')).toBe(INFO.replace('<dict>', '<dict>\n\t<key>CFBundleDisplayName</key>\n\t<string>Edited</string>'));
+  });
+});
+
 test('a commit main merged from a branch is refused: its count can name another commit of main', async () => {
   git(origin, 'checkout', '-q', '-b', 'side');
   const side = commit(origin, { 'src/side.ts': 'export {};\n' });

@@ -294,11 +294,37 @@ export type Apple = {
   extensionEntitlements?: string;
 };
 
+/** The app's own Info.plist, which Tauri merges into before every iPhone build. */
+const APP_INFO_FILE = 'src-tauri/gen/apple/past-the-break_iOS/Info.plist';
+
+/** Sets a key of a plist's top level to `value`, its XML, adding the key at the end when it is not there. */
+function setPlist(file: string, key: string, value: string) {
+  const text = readFileSync(file, 'utf8');
+  const entry = new RegExp(`(<key>${key}</key>\\s*)<(?:string>[^<]*</string|true/|false/)>`);
+  writeFileSync(file, entry.test(text) ? text.replace(entry, (_, name: string) => `${name}${value}`) : text.replace('</dict>\n</plist>', () => `\t<key>${key}</key>\n\t${value}\n</dict>\n</plist>`));
+}
+
+/**
+ * What `tauri ios build` writes into the app's Info.plist before it builds, read in its CLI's source at 2.12.1 and 2.13.1
+ * (crates/tauri-cli/src/mobile/ios/build.rs and mod.rs): the config's version, cut to three numbers, or the build number's
+ * when the config has none, then every entry of the project's Info.plist and Info.ios.plist.
+ */
+function mergeInfo(cwd: string, buildNumber: string) {
+  const folder = join(cwd, 'src-tauri');
+  const named = (JSON.parse(readFileSync(join(folder, 'tauri.conf.json'), 'utf8')) as { version?: string }).version ?? buildNumber;
+  const version = named.endsWith('.json') ? (JSON.parse(readFileSync(join(folder, named), 'utf8')) as { version: string }).version : named;
+  const [major, minor = '0', patch = '0'] = version.replace(/[-+].*/, '').split('.');
+  setPlist(join(cwd, APP_INFO_FILE), 'CFBundleShortVersionString', `<string>${major}.${minor}.${patch}</string>`);
+  for (const name of ['Info.plist', 'Info.ios.plist'].filter((file) => existsSync(join(folder, file)))) {
+    for (const [, key, value] of readFileSync(join(folder, name), 'utf8').matchAll(/<key>([^<]+)<\/key>\s*(<(?:string>[^<]*<\/string|true\/|false\/)>)/g)) setPlist(join(cwd, APP_INFO_FILE), key!, value!);
+  }
+}
+
 /** Tauri, altool, codesign, the keychain and 1Password as they answered in the first real uploads. */
 export function apple(app: string, builds: StandInBuild[], options: Apple = {}) {
   const keyFolders: string[] = [];
   /** What the build saw: the Xcode project, and the `xcodebuild` first on its PATH, or null when there is none. */
-  const during: { project?: string; xcodebuild?: string | null } = {};
+  const during: { project?: string; xcodebuild?: string | null; info?: string } = {};
   const answer: Answer = (command, runOptions): ReturnType<Answer> => {
     const line = command.join(' ');
     const cwd = runOptions.cwd ?? app;
@@ -350,10 +376,12 @@ export function apple(app: string, builds: StandInBuild[], options: Apple = {}) 
       };
       // Tauri writes the build number and the export method into the tracked plists, then builds.
       const n = JSON.parse(command[command.length - 1]).bundle.iOS.bundleVersion as string;
+      mergeInfo(cwd, n);
       // agvtool new-version -all, in Tauri's archive, writes it into every target's Info.plist.
-      for (const info of [join(cwd, 'src-tauri/gen/apple/past-the-break_iOS/Info.plist'), join(cwd, SHARE_INFO_FILE)].filter((file) => existsSync(file))) {
-        writeFileSync(info, readFileSync(info, 'utf8').replace('<string>0.1.0</string>\n</dict>', `<string>${n}</string>\n</dict>`));
+      for (const info of [join(cwd, APP_INFO_FILE), join(cwd, SHARE_INFO_FILE)].filter((file) => existsSync(file))) {
+        setPlist(info, 'CFBundleVersion', `<string>${n}</string>`);
       }
+      during.info = readFileSync(join(cwd, APP_INFO_FILE), 'utf8');
       const exportOptions = join(cwd, 'src-tauri/gen/apple/ExportOptions.plist');
       writeFileSync(exportOptions, readFileSync(exportOptions, 'utf8').replace('debugging', 'app-store-connect'));
       if (options.hang?.at === 'build') return hang(options.hang.marker, runOptions);

@@ -27,8 +27,8 @@
  * - App Store Connect refuses an App Store icon with a pixel that is not fully opaque (90717), and altool says so only
  *   after the whole build; `tauri icon` writes every iPhone icon with an alpha channel, metamax's with pixels at 254, so
  *   the icon's pixels are read before the build, and the refusal names `app-kit icons render`, which draws them opaque.
- * - Tauri writes the export method and the build number into tracked files; only the values it wrote are put back,
- *   so an edit made to either file during the build survives.
+ * - Tauri writes the export method, the build number, the app's version and the project's own Info.plist entries into
+ *   tracked files; only what it wrote is put back, so an edit made to any of them during the build survives.
  * - Tauri's deep-link plugin before 2.6.3 deletes the sign-in domain from the iPhone entitlements when its build script
  *   runs, as it does in a new clone, so such a build is refused with the update that fixes it (../deep-link-entitlements.ts).
  * - The apps the build made (the archive's, and Xcode's copy) are deleted once the upload is done with them, worked or
@@ -42,6 +42,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { pngOpacities } from './icon-opacity.ts';
 import { AppStoreConnect, AppStoreConnectError, type AppStoreConnectOptions, type AppStorePlatform, type CertificateRecord, type Profile, type ProfileType, type TestFlightKey } from './app-store-connect.ts';
 import { CERTIFICATE_ITEM, lastLine, readCertificate, readKey, VAULT, type Certificate } from './key.ts';
@@ -86,7 +87,7 @@ import { runCommand, STOP_SIGNALS, stopRunningNow, type Run } from '../../comman
 export { buildEnv, pngOpacities, STOP_SIGNALS };
 
 export const EXPORT_OPTIONS = 'src-tauri/gen/apple/ExportOptions.plist';
-/** The app's Info.plist and each extension's, all of which Tauri's archive writes the build number into. */
+/** The app's Info.plist, which Tauri merges its own entries into, and each extension's; its archive writes the build number into all. */
 const INFO_PLIST = /^src-tauri\/gen\/apple\/[^/]+\/Info\.plist$/;
 const XCODE_PROJECT = /^src-tauri\/gen\/apple\/[^/]+\.xcodeproj\/project\.pbxproj$/;
 /** Where the README says how to make the distribution certificate, named by every refusal that needs a new one. */
@@ -283,6 +284,65 @@ export function restoreValue(text: string, key: string, wrote: string, committed
   return text.replace(new RegExp(`(<key>${escape(key)}</key>\\s*<string>)${escape(wrote)}(</string>)`), (_, open: string, close: string) => `${open}${committed}${close}`);
 }
 
+/** A plist's entries, or null when it cannot be read as JSON, as one holding a date cannot. */
+function plistEntries(text: string): Record<string, unknown> | null {
+  const done = Bun.spawnSync(['/usr/bin/plutil', '-convert', 'json', '-o', '-', '-'], { stdin: Buffer.from(text), stdout: 'pipe', stderr: 'ignore' });
+  if (done.exitCode !== 0) return null;
+  try {
+    return JSON.parse(done.stdout.toString()) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * What Tauri's iPhone build merges into the app's own Info.plist before it builds, as its CLI does at 2.12.1 and 2.13.1
+ * (crates/tauri-cli/src/mobile/ios, build.rs and mod.rs): the config's version cut to three numbers, or the build number's
+ * when the config has none, then every entry of the project's Info.plist, its Info.ios.plist and the config's own.
+ */
+export function tauriInfo(cwd: string, buildNumber: number): Record<string, unknown> {
+  const folder = join(cwd, 'src-tauri');
+  type Config = { version?: unknown; bundle?: { iOS?: { infoPlist?: unknown } } };
+  const read = (file: string): Config => {
+    try {
+      return JSON.parse(readFileSync(file, 'utf8')) as Config;
+    } catch {
+      return {};
+    }
+  };
+  const configs = [read(join(folder, 'tauri.ios.conf.json')), read(join(folder, 'tauri.conf.json'))];
+  let version = configs.map((config) => config.version).find((value) => typeof value === 'string') ?? String(buildNumber);
+  // The version may be the path of a package.json that holds it.
+  if (version.endsWith('.json')) version = String(read(join(folder, version)).version ?? '');
+  const numbers = version.replace(/[-+].*$/s, '').split('.');
+  const named = configs.map((config) => config.bundle?.iOS?.infoPlist).find((value) => typeof value === 'string');
+  const merged: Record<string, unknown> = { CFBundleShortVersionString: [0, 1, 2].map((at) => numbers[at] || '0').join('.') };
+  for (const name of ['Info.plist', 'Info.ios.plist', ...(named ? [named] : [])]) {
+    const file = join(folder, name);
+    if (existsSync(file)) Object.assign(merged, plistEntries(readFileSync(file, 'utf8')));
+  }
+  return merged;
+}
+
+/**
+ * An Info.plist's text with what the build wrote put back: the text it had before when the build's own entries, `wrote`,
+ * are all that changed, and else, for a file someone edited during the build, the build number and the version alone.
+ */
+export function infoPlistToPutBack(before: string, after: string, wrote: Record<string, unknown>): string {
+  if (after === before) return after;
+  const [was, is] = [plistEntries(before), plistEntries(after)];
+  if (was && is) {
+    const changed = [...new Set([...Object.keys(was), ...Object.keys(is)])].filter((key) => !isDeepStrictEqual(was[key], is[key]));
+    if (changed.every((key) => key in wrote && isDeepStrictEqual(is[key], wrote[key]))) return before;
+  }
+  let text = after;
+  for (const key of ['CFBundleVersion', 'CFBundleShortVersionString']) {
+    const committed = new RegExp(`<key>${key}</key>\\s*<string>([^<]*)</string>`).exec(before)?.[1];
+    if (committed !== undefined && typeof wrote[key] === 'string') text = restoreValue(text, key, wrote[key], committed);
+  }
+  return text;
+}
+
 export type UploadOptions = {
   /** The app's checkout. */
   cwd: string;
@@ -448,18 +508,19 @@ async function uploadSteps(options: UploadOptions, started: BuildStarted): Promi
   // The committed values of what Tauri writes, to put back after. ls-files names each file from the folder it runs in,
   // and `HEAD:./` reads it from there too, so a Tauri project in a subfolder of its repository is put back as well.
   const tracked = (await git('ls-files', '--', 'src-tauri/gen/apple')).out.split('\n');
-  const restores: { file: string; key: string; wrote: string; committed: string }[] = [];
+  const infoPlists = tracked
+    .filter((file) => INFO_PLIST.test(file))
+    .map((file) => ({
+      file,
+      before: readFileSync(join(cwd, file), 'utf8'),
+      // Tauri merges into the app's own alone; the build number goes into an extension's too.
+      wrote: { ...(file === `src-tauri/gen/apple/${project}_iOS/Info.plist` ? tauriInfo(cwd, buildNumber) : {}), CFBundleVersion: String(buildNumber) },
+    }));
+  const exportMethod = tracked.includes(EXPORT_OPTIONS) ? await plistValue((await git('show', `HEAD:./${EXPORT_OPTIONS}`)).out, 'method') : null;
   const projects = tracked.filter((file) => XCODE_PROJECT.test(file)).map((file) => ({ file, before: readFileSync(join(cwd, file), 'utf8') }));
   // An extension's signing is written into the project for the build, so it must be one put back after.
   if (signing.extensions.length && !projects.some((project) => project.file === projectFile)) {
     return fail(`${projectFile} is not committed, so the signing written into it for the app extensions could not be put back: commit it`);
-  }
-  for (const file of tracked) {
-    const plistKey = file === EXPORT_OPTIONS ? 'method' : INFO_PLIST.test(file) ? 'CFBundleVersion' : null;
-    if (!plistKey) continue;
-    const committed = await plistValue((await git('show', `HEAD:./${file}`)).out, plistKey);
-    const wrote = plistKey === 'method' ? 'app-store-connect' : String(buildNumber);
-    if (committed !== null) restores.push({ file, key: plistKey, wrote, committed });
   }
 
   // One signing build on a Mac at a time: two Tauri builds signing at once drop each other's keychain from the list.
@@ -473,10 +534,12 @@ async function uploadSteps(options: UploadOptions, started: BuildStarted): Promi
   const putBack = cleanupOnStop(() => {
     deleteRecordedKeychains(tools);
     rmSync(tools, { recursive: true, force: true });
-    for (const r of restores) {
-      const path = join(cwd, r.file);
-      if (existsSync(path)) writeFileSync(path, restoreValue(readFileSync(path, 'utf8'), r.key, r.wrote, r.committed));
-    }
+    const putBackText = (file: string, restored: (text: string) => string) => {
+      const path = join(cwd, file);
+      if (existsSync(path)) writeFileSync(path, restored(readFileSync(path, 'utf8')));
+    };
+    if (exportMethod !== null) putBackText(EXPORT_OPTIONS, (text) => restoreValue(text, 'method', 'app-store-connect', exportMethod));
+    for (const info of infoPlists) putBackText(info.file, (text) => infoPlistToPutBack(info.before, text, info.wrote));
     for (const project of projects) {
       const path = join(cwd, project.file);
       if (!existsSync(path)) continue;
