@@ -2025,3 +2025,10 @@ How often: very rare, a gap of milliseconds between the two calls; no count. Not
 To reproduce: in extension/test/show.test.ts, add a window with a tab on another address, have `spyOn(chrome.windows, 'update')` reject once, and call `showLink('https://example.com/inbox')`: it answers "failed" and the stand-in holds a tab on that address.
 
 Done when: a link whose tab opened is answered "new-tab" though its window could not be raised, held by a test that fails on the old code, and the fixture's copy matches.
+
+## shake-to-undo-report · The apps report names an iPhone app that still asks to undo typing on a shake
+Written by: app-kit
+
+Goal: An iPhone or iPad app made with Tauri that leaves iOS's shake to undo on is named in the apps report, so its own thread can turn it off. After someone types, a shake puts Apple's "Undo Typing" alert over the page. The window plugin turns it off (`turn_off_shake_to_undo` in `tauri/window/plugin/src/iphone.rs`, since v0.76.4), but an app that does not take the plugin gets nothing and nothing says so: Caticorn shipped with it on until 2026-12-30, when it made the same call itself (https://github.com/worktron/caticorn/pull/149). No shared piece for apps without the plugin and no switch to keep shake to undo are part of this: the call is a few lines, and no app is known to want it on.
+
+Done when: scripts/kit-features.ts has an entry that applies to an app with a Tauri iPhone shell and counts it as having this when the shell takes the window plugin or its Rust calls `setApplicationSupportsShakeToEdit`, and otherwise says it lacks it; test/kit-features-entries.test.ts holds it with made-up apps that take the plugin, make the call themselves, do neither, and have no iPhone shell; the README's line on shake to undo gives the call for an app without the plugin; and a read-only run over the app checkouts lists the ones it finds, each checked by reading the file.
