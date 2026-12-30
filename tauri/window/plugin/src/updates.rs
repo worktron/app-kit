@@ -569,20 +569,24 @@ fn answered<R: Runtime>(app: &AppHandle<R>, asked: bool, found: tauri_plugin_upd
                 return;
             }
             let version = update.version.clone();
-            {
+            let newly = {
                 let updates = app.state::<Updates>();
                 let mut held = updates.found.lock().unwrap();
-                if !newly_found(held.as_ref().map(|held| held.version.as_str()), &version) {
-                    log::info!("version {version} is still the newest released, already offered");
-                    if asked {
-                        show_update_item(app, UpdateItem::Ready(&version));
-                    }
-                    return;
+                let newly = newly_found(held.as_ref().map(|held| held.version.as_str()), &version);
+                if newly {
+                    log::info!("version {version} is released, running {}, offering Update", update.current_version);
+                    *held = Some(update);
                 }
-                log::info!("version {version} is released, running {}, offering Update", update.current_version);
-                *held = Some(update);
+                newly
+            };
+            // The menu is changed outside the lock, on the main thread, where install_update and menu_event take it.
+            if !newly {
+                log::info!("version {version} is still the newest released, already offered");
+                if asked {
+                    show_update_item(app, UpdateItem::Ready(&version));
+                }
+                return;
             }
-            // Outside the lock, since the menu is changed on the main thread, where install_update takes it.
             show_update_item(app, UpdateItem::Ready(&version));
             tell_page(app, UpdateState::Available);
             // A copy that started hidden installs it at once, not at its next look a minute later.
@@ -986,6 +990,12 @@ pub(crate) fn menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
     } else {
         check_for_update(app.clone(), true);
     }
+}
+
+/// Whether nothing holds the version found, as the main thread needs while the menu changes.
+#[cfg(test)]
+pub(crate) fn found_is_free<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.state::<Updates>().found.try_lock().is_ok()
 }
 
 #[cfg(test)]

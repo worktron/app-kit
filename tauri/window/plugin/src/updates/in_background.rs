@@ -945,6 +945,8 @@ mod tests {
         let found = Update::Found(VERSION.into());
         assert_eq!(menus[..2], [Update::Nothing, found.clone()]);
         assert_eq!(menus.last(), Some(&found));
+        // The first answer names a new version, the second the same one again.
+        assert!(!ran.windows.see(|windows| windows.menu_built_while_found_held));
     }
 
     #[test]
