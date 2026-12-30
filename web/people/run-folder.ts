@@ -11,7 +11,7 @@
 //   <person>/run.jsonl      what their agent printed; report.md, its report in words
 //   designer/               the same for the designer, where the app asks for one
 //   findings.md             everything found, each line waiting for its outcome
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { RecordLine } from './person.ts'
 
@@ -33,6 +33,16 @@ export type Run = {
   /** When the app was ready, and when the run's time is up. */
   began: string
   until: string
+}
+
+/** Keeps what a program prints in a file, up to a size no run of a sound one comes near, so a noisy one can't fill the disk. */
+export function logTo(path: string, most = 100_000_000): (chunk: string) => void {
+  let size = 0
+  return (chunk) => {
+    if (size > most) return
+    size += chunk.length
+    appendFileSync(path, size > most ? '\n[it printed more than is kept here]\n' : chunk)
+  }
 }
 
 /** Writes a file under another name and renames it into place, so nothing reads half of it. */

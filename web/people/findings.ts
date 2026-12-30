@@ -55,7 +55,7 @@ export const tableOf = (findings: Finding[]) =>
   [
     "| # | Effect | Who | Finding | The screen's words | Picture | Outcome |",
     '|---|---|---|---|---|---|---|',
-    ...worstFirst(findings).map(({ effect, who, what, words, picture }, index) => `| ${index + 1} | ${effect} | ${who} | ${oneLine(what)} | ${oneLine(words)} | ${picture} |  |`),
+    ...worstFirst(findings).map(({ effect, who, what, words, picture }, index) => `| ${index + 1} | ${effect} | ${who} | ${oneLine(what)} | ${oneLine(words)} | ${oneLine(picture)} |  |`),
   ].join('\n')
 
 const OUTCOME = /^(ticket [A-Za-z0-9-]+|fixed [0-9a-f]{7,40}|thread [\w./-]+|same as \d+|dropped: .{3,})$/

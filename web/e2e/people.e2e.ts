@@ -137,7 +137,7 @@ const server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: async (request
   // The way in goes through a sign-in on another site.
   if (pathname === '/welcome') return Response.redirect(process.env.PAYMENT_SITE + 'sign-in', 302)
   if (pathname === '/logo') return Response.redirect(process.env.PAYMENT_SITE + 'logo.png', 302)
-  return new Response('<!doctype html><body><img src="/logo"><h1>Shop</h1><button onclick="const buy = new XMLHttpRequest(); buy.open(\\'POST\\', \\'/cart\\', false); buy.send(\\'Green tea\\')">Buy green tea</button><p><a href="/pay">Pay now</a></p>', { headers: { 'content-type': 'text/html' } })
+  return new Response('<!doctype html><body><img src="/logo"><img src="https://pictures.example.com/tea.png"><h1>Shop</h1><button onclick="const buy = new XMLHttpRequest(); buy.open(\\'POST\\', \\'/cart\\', false); buy.send(\\'Green tea\\')">Buy green tea</button><p><a href="/pay">Pay now</a></p>', { headers: { 'content-type': 'text/html' } })
 } })
 console.log('ready http://127.0.0.1:' + server.port)
 `;
@@ -149,7 +149,9 @@ export default {
   minutes: 30,
   pictureAfter: [50, 100],
   designer: true,
-  outside: async (url, { address }) => (url.pathname === '/sign-in' ? '<a href="' + address + '">Go to the shop</a>' : null),
+  // A mistake in either costs that page or picture alone.
+  outside: async (url, { address }) => { if (url.pathname !== '/sign-in') throw new Error('no such page'); return '<a href="' + address + '">Go to the shop</a>' },
+  picture: () => { throw new Error('no such picture') },
   truth: async ({ address }) => {
     const cart = await (await fetch(address + '/cart')).json()
     if (cart.length > 0 && !failed) { failed = true; throw new Error('the cart could not be read') }
@@ -400,7 +402,7 @@ test('a redirect never leaves the app, nothing is bought unasked, and an act who
       { do: 'finish', failed: false },
       { do: 'report', failed: false },
     ]);
-    expect([...new Set(lines.flatMap(({ refusedRequests }) => refusedRequests ?? []))]).toEqual([`http://127.0.0.1:${port}/logo.png`]);
+    expect([...new Set(lines.flatMap(({ refusedRequests }) => refusedRequests ?? []))].toSorted()).toEqual([`http://127.0.0.1:${port}/logo.png`, 'https://pictures.example.com/tea.png']);
     expect((await people('findings', made.run)).out).toContain('2 findings in ');
     expect(readFileSync(join(made.run, 'findings.md'), 'utf8')).toContain('| hesitated | the designer | Nothing says what tea costs. |');
   } finally {

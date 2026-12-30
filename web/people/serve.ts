@@ -1,7 +1,7 @@
 // `app-kit people serve`: the project's seeded app, and in front of it one hidden browser for each of its people, all on
 // one address and in one shared day, open until the run ends. Nothing is started, and so nothing is spent, before the
 // checkout is known to be one whose run can count.
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import type { Browser } from '@playwright/test'
 import { runCommand, STOP_SIGNALS } from '../../command-line/run.ts'
@@ -11,7 +11,10 @@ import { Day } from './day.ts'
 import { briefFor, howToAct } from './instructions.ts'
 import { loadPeopleFile, MINUTES, peopleOf, type PeopleFile, type Person } from './people-file.ts'
 import { onlyTheApp, SimulatedPerson } from './person.ts'
-import { writeWhole, type Run, type Serving } from './run-folder.ts'
+import { logTo, writeWhole, type Run, type Serving } from './run-folder.ts'
+
+/** How long the project's serve command may take to be ready, in minutes, where the whole run may not take less. */
+const READY_MINUTES = 10
 
 const COMMAND = join(import.meta.dir, '../../bin/app-kit.ts')
 
@@ -28,12 +31,13 @@ export type ServeOptions = {
 export async function newFolder(folder: string): Promise<string> {
   const asked = resolve(folder)
   if (existsSync(asked) && readdirSync(asked).length > 0) throw new Error(`${asked} already holds something: a run is never carried on, so name a new folder`)
-  let above = dirname(asked)
+  let above = asked
   while (!existsSync(above)) above = dirname(above)
-  // An agent started inside a checkout is shown its instructions and its latest commits, which can hold the very words being tested.
-  const checkout = await checkoutOf(above)
-  if (checkout) throw new Error(`${asked} is inside the checkout ${checkout}: name a folder outside every checkout, so the people can learn nothing of the app`)
+  // By its real place, since a link can lead into a checkout.
   const path = join(realpathSync(above), asked.slice(above.length))
+  // An agent started inside a checkout is shown its instructions and its latest commits, which can hold the very words being tested.
+  const checkout = await checkoutOf(realpathSync(above))
+  if (checkout) throw new Error(`${asked} is inside the checkout ${checkout}: name a folder outside every checkout, so the people can learn nothing of the app`)
   // It is part of the one command each agent is allowed, which is matched letter by letter.
   if (!/^[\w./@+-]+$/.test(path)) throw new Error(`${path} has a space or a mark in it that a shell would read: name a plainer folder`)
   return path
@@ -94,8 +98,15 @@ export async function serve(options: ServeOptions, print: (line: string) => void
   }
   try {
     const minutes = file.minutes ?? MINUTES
+    const readyWithin = Math.min(READY_MINUTES, minutes)
+    const late = setTimeout(() => {
+      print(`[people] "${file.serve.join(' ')}" printed no "ready <address>" line in ${readyWithin} minutes, so nobody was played; what it printed is in ${join(folder, 'serve.log')}`)
+      finish(1)
+    }, readyWithin * 60_000)
+    closing.push(() => clearTimeout(late))
     const setUp = (async () => {
       const address = await serveApp({ root, folder, command: file.serve, closing, ended: () => finish(1), print })
+      clearTimeout(late)
       const { chromium } = await import('@playwright/test')
       // Its signals are this command's to handle, so the browser closes with everything else.
       const browser = await chromium.launch({ headless: true, args: onlyTheApp(address), handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false })
@@ -151,6 +162,7 @@ type ServeApp = { root: string; folder: string; command: string[]; closing: (() 
 /** Starts the project's own serve command, its output kept in serve.log, and gives the address it says it is ready at. */
 async function serveApp({ root, folder, command, closing, ended, print }: ServeApp): Promise<string> {
   const log = join(folder, 'serve.log')
+  const keep = logTo(log)
   const stop = new AbortController()
   let said = ''
   let found = (_address: string) => {}
@@ -159,7 +171,7 @@ async function serveApp({ root, folder, command, closing, ended, print }: ServeA
     cwd: root,
     stop: stop.signal,
     output: (chunk, stream) => {
-      appendFileSync(log, chunk)
+      keep(chunk)
       if (stream !== 'stdout') return
       said = (said + chunk).slice(-10_000)
       const at = /^ready (https?:\/\/\S+)\s*$/m.exec(said)?.[1]

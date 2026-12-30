@@ -568,7 +568,7 @@ For AI testers who see pictures only and share one day, see [AI testers](#ai-tes
 
 `app-kit people` has AI testers play an app's made-up people: each one is an agent that sees pictures of the screen and nothing else, never the page's text, taps and types as that person would, and says after every act what they think it did. The app stays open between two acts, so what is misread builds up as it does for a person, and several people share one served app and one day, so one can wait for what another does. What each of them thought is kept beside what the app really held. At the end their problems are one list, every line of which needs an outcome, and a whole run on the app's main becomes a section of the project's `.claude/plans/ai-tester-runs.md`. Use `app-kit web drive` for a store's screenshots; use this to learn where people stumble.
 
-A project supplies four things: its persona files, its command that serves the seeded app (it prints `ready <address>` on a line of its own and stops on SIGTERM), a people file, and a script in its `package.json` that names the command, such as `"people": "app-kit people"`. The people file, in the checkout:
+A project supplies four things: its persona files, its command that serves the seeded app (it prints `ready <address>` on a line of its own within 10 minutes, and stops on SIGTERM), a people file, and a script in its `package.json` that names the command, such as `"people": "app-kit people"`. The people file, in the checkout:
 
 ```ts
 // .claude/personas/people.ts

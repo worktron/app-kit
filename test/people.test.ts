@@ -2,7 +2,7 @@
 // may wait for which, what a run found, when its record is written and what it says, and which commit may be served for one.
 // The run itself, in a browser with two people, is web/e2e/people.e2e.ts.
 import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test'
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { readAct } from '../web/people/acts.ts'
@@ -10,14 +10,14 @@ import { commitOf, gitEnvironment } from '../web/people/checkout.ts'
 import { people, peopleArguments } from '../web/people/command.ts'
 import { Day } from '../web/people/day.ts'
 import { picturesFor } from '../web/people/designer.ts'
-import { countDecisions, foundIn, rowsOf, unsettled, unsettledIn, writeFindings } from '../web/people/findings.ts'
+import { countDecisions, foundIn, rowsOf, tableOf, unsettled, unsettledIn, writeFindings } from '../web/people/findings.ts'
 import { briefFor, howToAct } from '../web/people/instructions.ts'
 import { checkOrder, peopleOf, readPersona, type PeopleFile } from '../web/people/people-file.ts'
 import { sameThing, type Decided, type RecordLine } from '../web/people/person.ts'
 import { localTime, RECORD, writeRecord } from '../web/people/record.ts'
-import type { Run } from '../web/people/run-folder.ts'
+import { logTo, type Run } from '../web/people/run-folder.ts'
 import { newFolder, serve } from '../web/people/serve.ts'
-import { agentCommand, agentEnv, replyIn } from '../web/people/start.ts'
+import { agentCommand, agentEnv, replyIn, withoutPictures } from '../web/people/start.ts'
 
 const scratch = mkdtempSync(join(tmpdir(), 'people-'))
 afterAll(() => rmSync(scratch, { recursive: true, force: true }))
@@ -192,6 +192,11 @@ test('every problem, task given up and screen that confused someone is a finding
   const path = join(run, 'findings.md')
   writeFileSync(path, readFileSync(path, 'utf8').replace(/^\| 3 \|.*\n/m, ''))
   expect(unsettledIn(run)).toBe('findings.md no longer holds each finding once: look at 3')
+})
+
+test('a mark that parts the table\'s cells is kept out of every cell, so any finding can be settled', () => {
+  const [row] = rowsOf(tableOf([{ effect: 'stopped', who: 'the designer', what: 'One | two', words: 'a | b', picture: 'a-001.png | a-002.png' }]))
+  expect(row).toMatchObject({ what: 'One / two', outcome: '' })
 })
 
 test('an outcome is one of the five, and two lines never answer for each other', () => {
@@ -407,7 +412,33 @@ test("a run's folder is new, outside every checkout and plainly named", async ()
   setUp()
   await expect(newFolder(run)).rejects.toThrow('already holds something')
   await expect(newFolder(join(project, 'runs/one'))).rejects.toThrow('is inside the checkout')
+  const link = join(scratch, 'link')
+  mkdirSync(join(project, 'empty'))
+  symlinkSync(join(project, 'empty'), link)
+  await expect(newFolder(link)).rejects.toThrow('is inside the checkout')
+  rmSync(link)
+  rmSync(join(project, 'empty'), { recursive: true })
   await expect(newFolder(join(scratch, 'my run'))).rejects.toThrow('name a plainer folder')
+})
+
+test('an app that never says it is ready is stopped, and nobody is played', async () => {
+  const pid = join(scratch, 'silent.pid')
+  Bun.spawnSync(['git', 'clone', '-q', origin, join(scratch, 'silent')], { env: gitEnvironment() })
+  writeFileSync(join(scratch, 'silent/people.ts'), `export default { app: 'Clinic', minutes: 0.01, serve: ['sh', '-c', 'echo $$ > ${pid}; exec sleep 600'], people: { doctor: { persona: '.claude/personas/doctor.md' } } }\n`)
+  const said: string[] = []
+  expect(await serve({ peopleFile: join(scratch, 'silent/people.ts'), folder: join(scratch, 'silent-run'), noRecord: true }, (line) => said.push(line))).toBe(1)
+  expect(said[0]).toContain('printed no "ready <address>" line in 0.01 minutes, so nobody was played')
+  // On a busy machine it can be stopped before it wrote its number down.
+  if (existsSync(pid)) expect(() => process.kill(Number(readFileSync(pid, 'utf8')), 0)).toThrow()
+})
+
+test('what a program prints is kept up to a size, and an agent\'s without the pictures it opened', () => {
+  const log = join(scratch, 'noisy.log')
+  const keep = logTo(log, 10)
+  for (let line = 0; line < 100; line += 1) keep('12345\n')
+  expect(readFileSync(log, 'utf8')).toBe('12345\n\n[it printed more than is kept here]\n')
+  const opening = { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'one', content: [{ type: 'image', source: { data: 'iVBORw0KGgo'.repeat(400) } }] }] } }
+  expect(JSON.parse(withoutPictures(JSON.stringify(opening)))).toEqual({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'one', content: [{ type: 'image', source: { data: '(not kept here)' } }] }] } })
 })
 
 test('nobody is played without whom their tasks wait for', async () => {

@@ -1,13 +1,13 @@
 // `app-kit people start`: an agent for each of a run's people, on the owner's Claude subscription through Claude Code,
 // locked in a folder that holds who they are and how to act and nothing of the project. Each is started once their first
 // task can come. When one ends without handing in their report the run is over for all, since it could never count.
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { runCommand, STOP_SIGNALS } from '../../command-line/run.ts'
 import { SIGN_IN_ENV } from '../../server/ask-model/sign-in.ts'
 import { ON_THE_APP } from './acts.ts'
 import { writeDesigner } from './designer.ts'
-import { linesOf, picturesOpened, readRun, readServing } from './run-folder.ts'
+import { linesOf, logTo, picturesOpened, readRun, readServing } from './run-folder.ts'
 
 /** An agent's command: none of the owner's own instructions, only its folder to read and write, and only these tools. */
 export function agentCommand({ model, act }: { model: string; act: string | null }): string[] {
@@ -57,26 +57,35 @@ export function replyIn(printed: string): { reply: string } | { why: string } {
   return { why: 'it ended with no reply' }
 }
 
+/** A line an agent printed, without the pictures it opened, which are files beside it and are most of what it prints. */
+export const withoutPictures = (line: string) => line.replace(/"[A-Za-z0-9+/=]{2000,}"/g, '"(not kept here)"')
+
 type Agent = { folder: string; model: string; act: string | null; until: number; stop: AbortSignal }
 
 /** Runs one agent to its end and keeps what it printed and its reply. */
 async function runAgent({ folder, model, act, until, stop }: Agent): Promise<{ reply: string } | { why: string }> {
   const printed = join(folder, 'run.jsonl')
   writeFileSync(printed, '')
+  const keep = logTo(printed)
+  let rest = ''
   const left = until - Date.now()
-  const { timedOut, code, stderr } = await runCommand(agentCommand({ model, act }), {
+  const { timedOut, code, stdout, stderr } = await runCommand(agentCommand({ model, act }), {
     cwd: join(folder, 'agent'),
     env: agentEnv(process.env, left),
     input: readFileSync(join(folder, 'brief.md'), 'utf8'),
     timeoutMs: Math.max(1, left),
     stop,
     output: (chunk, stream) => {
-      if (stream === 'stdout') appendFileSync(printed, chunk)
+      if (stream !== 'stdout') return
+      const lines = (rest + chunk).split('\n')
+      rest = lines.pop()!
+      for (const line of lines) keep(`${withoutPictures(line)}\n`)
     },
   })
+  if (rest) keep(withoutPictures(rest))
   if (timedOut) return { why: "the run's time was up" }
   if (stop.aborted) return { why: 'the run was stopped' }
-  const end = replyIn(readFileSync(printed, 'utf8'))
+  const end = replyIn(stdout)
   if ('why' in end) return { why: `${end.why}${code === 0 ? '' : ` (exit code ${code})`}${stderr.trim() ? `: ${stderr.trim().split('\n').at(-1)}` : ''}` }
   writeFileSync(join(folder, 'report.md'), `${end.reply}\n`)
   return end

@@ -313,12 +313,21 @@ export class SimulatedPerson<Truth = unknown> {
     const own = new URL(address)
     const context = await this.browser.newContext({ ...screen, userAgent: devices[like]!.userAgent })
     await offlineAudio(context)
+    // The people file's own code: a mistake in it costs one page or picture, and never the run.
+    const made = async (make: () => string | null | undefined | Promise<string | null>) => {
+      try {
+        return (await make()) ?? null
+      } catch (error) {
+        console.error(`[people] the people file could not say what ${this.setup.name} sees in place of another site`, error)
+        return null
+      }
+    }
     await context.route('**/*', async (route) => {
       const request = route.request()
       const url = new URL(request.url())
       if (url.origin === own.origin) return route.continue()
-      if (isWholePage(request)) return route.fulfill({ contentType: 'text/html; charset=utf-8', body: (await outside?.(url, device)) ?? plainPage(url.host) })
-      const drawn = request.resourceType() === 'image' ? (picture?.(url) ?? null) : null
+      if (isWholePage(request)) return route.fulfill({ contentType: 'text/html; charset=utf-8', body: (await made(() => outside?.(url, device))) ?? plainPage(url.host) })
+      const drawn = request.resourceType() === 'image' ? await made(() => picture?.(url)) : null
       if (drawn !== null) return route.fulfill({ contentType: 'image/svg+xml', body: drawn })
       this.refusedRequests.push(`${url.origin}${url.pathname}`)
       if (request.resourceType() === 'image') return route.fulfill({ contentType: 'image/svg+xml', body: GREY })
