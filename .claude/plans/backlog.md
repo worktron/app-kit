@@ -2000,3 +2000,17 @@ Related: `drive-pick-option` is the same gap in `app-kit web drive`, and Collide
 
 Goal: a person played by `app-kit people` sees a drop-down's choices in their picture and picks one by tapping it, with nothing added by the project.
 Done when: web/e2e/people.e2e.ts has a person pick a choice from a native drop-down by tapping what the picture shows, a tap by the words a closed drop-down shows opens it, and Icarus's `drawListsInPage` can be deleted.
+
+## people-acts-left-rushes · Fault: an AI tester told how few acts are left rushes through the task
+Written by: practices/ai-people-test-apps, from what icarus/ai-testers-clinic-day reported
+
+What fails: after every act `app-kit people` tells the person how many acts they have left on the task: "You would try 7 more things on this task before giving up." (`left` in web/people/person.ts), from a budget of 20 unless the people file gives another (`acts`). On a long task the count works as a deadline. In Icarus's rehearsal of 2026-12-30 (v0.116.0, eleven people) testers said the count made them sign letters unread, which a person at that desk would not do. A run then says a task was finished where a careful person would have read first, and what the reading would have found is never reported.
+
+How often: unknown. Testers said so in one rehearsal of eleven people; how many of the eleven is not known to this thread. By the code, every person on every task is told the count after every act.
+
+Ruled out: nothing yet. The budget itself has a reason: agents finish tasks people fail, so a person who spends it gives up and says where.
+
+To reproduce: a people file with a task that takes a whole visit, such as reading and signing several letters, at the default of 20 acts; read the person's acts and what they say near the end of the count.
+
+Goal: the budget still ends a task that is going nowhere, without making a person hurry one that is going well.
+Done when: the worker's plan says which it is, a count the person is not shown until the last few acts, a larger default, or a budget counted from acts that changed nothing, and a test in test/people.test.ts holds what the person is told; the README's line on `acts` says how to size it for a long task.
