@@ -1901,3 +1901,24 @@ To reproduce: save a window larger than the screen, start the app, and read the 
 Fix: `show_once_placed` shows the window through `fit::fit_then`, as those two do. It is on main once mac-windows-close-and-update-right has landed.
 
 Done when: a test records the frame as the window is first shown at launch and finds it inside the screen, and it fails on today's code.
+
+## windows-second-popup-blank · Fault: on Windows, a popup opened right after another was closed sometimes stays blank
+
+Written by: app-kit/mac-windows-close-and-update-right
+
+Status: found on 2026-12-30 in GitHub's Windows run of the window plugin's tests. Cause unknown. Not started.
+
+Goal: on Windows, a page's popup always loads its page, one opened just after an earlier popup of the same name was closed included.
+
+What happens: tests/opened_window.rs closes the first popup, waits until the app no longer lists it, then has the main page call window.open again with the same name. The plugin logs that it opened `opened-2`, but the window never finishes loading any page, and the test gives up after 30 seconds:
+
+failed: no opened window reported /films?image=4&storage=from-main&opener=%2F&app=answered; opened windows ["opened-2"]
+failed: the windows were on ["opened-2 on ", "main on /?app=answered"]
+
+How often: 2 of the last 81 runs of the workflow "Window plugin on Windows", read from GitHub's list of runs on 2026-12-30: https://github.com/worktron/app-kit/actions/runs/51851931387 (v0.107.3, 2026-12-25) and https://github.com/worktron/app-kit/actions/runs/52701033887 (2026-12-30). The three runs of v0.115.1 passed. It has not been seen on the Mac.
+
+Ruled out: making a popup fit its screen (v0.115.1), since the first failure is older and the second run logged no window made to fit. The main page still reached the app both times.
+
+Not proven: a likely place to look is WebView2 still holding the closed window under its name when the page opens the next one, as `opened` in the test reads Tauri's list of windows, which can drop a window before WebView2 has let go of it.
+
+To reproduce: run `cargo test --locked --test opened_window` in tauri/window/plugin on Windows, repeating the close and the second window.open in a loop, with and without a new name.
