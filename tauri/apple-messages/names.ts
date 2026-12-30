@@ -65,8 +65,14 @@ export function readFromFor(days: number | null, now: number): number {
   return days === null ? 0 : now - days * DAY_MS;
 }
 
-/** How many reads a row seen before its chat link is held back before it is skipped with a log line. */
+/**
+ * How many reads a row seen before its chat link is held back before it is skipped with a log line. Only a text that may
+ * still be being written is held: one dated within HOLD_WITHIN_MS, or one no later text has a chat after.
+ */
 export const HOLD_READS = 20;
+
+/** How old a text with no chat may be, by its own date, and still be held back: five minutes. */
+export const HOLD_WITHIN_MS = 300_000;
 
 /*
  * Messages Service: the Mac app that holds the one Full Disk Access grant and pushes texts to the server of each app

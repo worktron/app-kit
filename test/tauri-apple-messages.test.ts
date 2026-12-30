@@ -12,6 +12,7 @@ import {
   COMMANDS,
   FULL_DISK_ACCESS_PANE,
   HOLD_READS,
+  HOLD_WITHIN_MS,
   HOW_FAR_BACK,
   HOW_FAR_BACK_DEFAULT_DAYS,
   LOG_PREFIX,
@@ -75,6 +76,7 @@ describe('the names the page and the plugin share', () => {
     expect(numberConstant(reader, 'MAX_GUID_UNITS')).toBe(MAX_GUID_UNITS);
     expect(numberConstant(reader, 'MAX_SERVICE_UNITS')).toBe(MAX_SERVICE_UNITS);
     expect(numberConstant(reader, 'HOLD_READS')).toBe(HOLD_READS);
+    expect(numberConstant(reader, 'HOLD_WITHIN_MS')).toBe(HOLD_WITHIN_MS);
     expect(numberConstant(lib, 'BATCH_SIZE')).toBe(BATCH_SIZE);
     expect(server.MAX_TEXT_UNITS).toBe(MAX_TEXT_UNITS);
     expect(server.BATCH_SIZE).toBe(BATCH_SIZE);

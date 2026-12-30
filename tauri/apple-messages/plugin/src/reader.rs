@@ -32,7 +32,14 @@ const APPLE_EPOCH_UNIX_MS: i64 = 978_307_200_000;
 
 /// A row seen before its chat link is held back this many reads, then
 /// skipped with a log line, so one broken row never stalls the reader.
+/// Only a text that may still be being written is held (see `read_since`).
 pub const HOLD_READS: u32 = 20;
+
+/// How old a text with no chat may be, by its own date, and still be held.
+/// Messages writes a text and its chat link within a moment of each other,
+/// and dates a text when it was sent, so five minutes covers a slow delivery
+/// and a sender's clock that is a little off.
+pub const HOLD_WITHIN_MS: i64 = 300_000;
 
 /// What the setup page shows about access.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -340,6 +347,11 @@ struct Row {
 /// Up to `limit` texts after `after_rowid` (or, when None, from the first
 /// sent at or after `since_ms`). `held` counts the reads each row has been
 /// seen without its chat link; it lives across calls.
+///
+/// A row with no chat link stops the read below it, up to HOLD_READS times,
+/// only while it may still be being written: its own date is within
+/// HOLD_WITHIN_MS, or no later row has a link yet, as when a Mac that was
+/// off takes in older texts. Any other is skipped at once.
 pub fn read_since(
     db: &Path,
     contacts: Result<&Contacts, &str>,
@@ -347,6 +359,20 @@ pub fn read_since(
     since_ms: i64,
     limit: usize,
     held: &mut HashMap<i64, u32>,
+) -> rusqlite::Result<Batch> {
+    let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+    read_since_at(db, contacts, after_rowid, since_ms, limit, held, now_ms)
+}
+
+/// `read_since` with the clock passed in, for tests.
+fn read_since_at(
+    db: &Path,
+    contacts: Result<&Contacts, &str>,
+    after_rowid: Option<i64>,
+    since_ms: i64,
+    limit: usize,
+    held: &mut HashMap<i64, u32>,
+    now_ms: i64,
 ) -> rusqlite::Result<Batch> {
     let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
     let table = |name: &str| -> rusqlite::Result<bool> {
@@ -366,6 +392,10 @@ pub fn read_since(
     // Where Messages keeps a deleted text's chat for 30 days (Recently Deleted, macOS 13 and later).
     let recoverable = table("chat_recoverable_message_join")?;
     let since_apple_ns = (since_ms - APPLE_EPOCH_UNIX_MS).saturating_mul(1_000_000);
+    let recent_apple_ns = (now_ms - HOLD_WITHIN_MS - APPLE_EPOCH_UNIX_MS).saturating_mul(1_000_000);
+    // The newest row with a chat link, asked before the rows are read, so a row read below it without one was already
+    // passed over.
+    let last_linked: i64 = conn.query_row("SELECT COALESCE(MAX(message_id), 0) FROM chat_message_join", [], |r| r.get(0))?;
     let start = match after_rowid {
         Some(r) => r,
         None => {
@@ -422,6 +452,12 @@ pub fn read_since(
             if recoverable && deleted(&conn, row.rowid)? {
                 // Deleted by the person: its chat link moved to Recently Deleted, and none is coming.
                 log::info!("[apple-messages] skipped row {}: deleted, in Recently Deleted", row.rowid);
+                held.remove(&row.rowid);
+                scanned_to = row.rowid;
+                continue;
+            }
+            if row.date < recent_apple_ns && row.rowid < last_linked {
+                log::info!("[apple-messages] skipped row {}: no chat, and too old to be one still being written", row.rowid);
                 held.remove(&row.rowid);
                 scanned_to = row.rowid;
                 continue;
@@ -921,26 +957,76 @@ mod tests {
         let orphan = add(&conn, "b", Some("no chat yet"), None, 1, false, None, 0, NOV_2_9AM_MS + 1);
         add(&conn, "c", Some("after it"), None, 1, false, Some(1), 0, NOV_2_9AM_MS + 2);
         let mut held = HashMap::new();
-        let first = read_since(&db, Err("none"), Some(0), 0, 500, &mut held).unwrap();
+        let first = read_since_at(&db, Err("none"), Some(0), 0, 500, &mut held, NOV_2_9AM_MS + 10).unwrap();
         assert_eq!(first.texts.iter().map(|x| x.guid.as_str()).collect::<Vec<_>>(), vec!["a"]);
         assert_eq!(first.scanned_to, 1, "the mark stays below the row with no chat");
 
         // Its link arrives: the next read takes it and what follows.
         conn.execute("INSERT INTO chat_message_join VALUES (1, ?1)", params![orphan]).unwrap();
-        let second = read_since(&db, Err("none"), Some(first.scanned_to), 0, 500, &mut held).unwrap();
+        let second = read_since_at(&db, Err("none"), Some(first.scanned_to), 0, 500, &mut held, NOV_2_9AM_MS + 10).unwrap();
         assert_eq!(second.texts.iter().map(|x| x.guid.as_str()).collect::<Vec<_>>(), vec!["b", "c"]);
         assert!(held.is_empty());
 
         // A row that never gets one is skipped after HOLD_READS reads.
         let never = add(&conn, "d", Some("lost"), None, 1, false, None, 0, NOV_2_9AM_MS + 3);
+        add(&conn, "e", Some("after the lost one"), None, 1, false, Some(1), 0, NOV_2_9AM_MS + 4);
         let mut mark = second.scanned_to;
         for _ in 1..HOLD_READS {
-            mark = read_since(&db, Err("none"), Some(mark), 0, 500, &mut held).unwrap().scanned_to;
+            mark = read_since_at(&db, Err("none"), Some(mark), 0, 500, &mut held, NOV_2_9AM_MS + 10).unwrap().scanned_to;
             assert_eq!(mark, never - 1);
         }
-        let last = read_since(&db, Err("none"), Some(mark), 0, 500, &mut held).unwrap();
-        assert_eq!(last.scanned_to, never);
-        assert!(last.texts.is_empty());
+        let last = read_since_at(&db, Err("none"), Some(mark), 0, 500, &mut held, NOV_2_9AM_MS + 10).unwrap();
+        assert_eq!(last.scanned_to, never + 1);
+        assert_eq!(last.texts.iter().map(|x| x.guid.as_str()).collect::<Vec<_>>(), vec!["e"]);
+    }
+
+    #[test]
+    fn a_text_with_no_chat_is_held_for_five_minutes_of_its_own_date_and_no_longer() {
+        let dir = tempdir("five-minutes");
+        let (db, conn) = messages_fixture(&dir);
+        add(&conn, "a", Some("no chat yet"), None, 1, false, None, 0, NOV_2_9AM_MS);
+        add(&conn, "b", Some("after it"), None, 1, false, Some(1), 0, NOV_2_9AM_MS + 1);
+        let mut held = HashMap::new();
+        let at_five = read_since_at(&db, Err("none"), Some(0), 0, 500, &mut held, NOV_2_9AM_MS + HOLD_WITHIN_MS).unwrap();
+        assert_eq!((at_five.texts.len(), at_five.scanned_to), (0, 0));
+        let past_five = read_since_at(&db, Err("none"), Some(0), 0, 500, &mut held, NOV_2_9AM_MS + HOLD_WITHIN_MS + 1).unwrap();
+        assert_eq!(past_five.texts.iter().map(|x| x.guid.as_str()).collect::<Vec<_>>(), vec!["b"]);
+        assert_eq!(past_five.scanned_to, 2);
+        assert!(held.is_empty());
+    }
+
+    #[test]
+    fn an_older_text_still_being_written_as_a_mac_catches_up_is_not_lost() {
+        let dir = tempdir("catching-up");
+        let (db, conn) = messages_fixture(&dir);
+        let morning = NOV_2_9AM_MS;
+        let last_night = morning - 10 * 60 * 60 * 1000;
+        add(&conn, "a", Some("sent last night"), None, 1, false, Some(1), 0, last_night);
+        let writing = add(&conn, "b", Some("sent last night too"), None, 1, false, None, 0, last_night + 1);
+        let mut held = HashMap::new();
+        let first = read_since_at(&db, Err("none"), Some(0), 0, 500, &mut held, morning).unwrap();
+        assert_eq!(first.scanned_to, writing - 1, "nothing after it has a chat yet, so it may still be being written");
+        conn.execute("INSERT INTO chat_message_join VALUES (1, ?1)", params![writing]).unwrap();
+        let second = read_since_at(&db, Err("none"), Some(first.scanned_to), 0, 500, &mut held, morning).unwrap();
+        assert_eq!(second.texts.iter().map(|x| x.guid.as_str()).collect::<Vec<_>>(), vec!["b"]);
+    }
+
+    #[test]
+    fn an_old_text_with_no_chat_is_skipped_on_the_first_read() {
+        let dir = tempdir("old-no-chat");
+        let (db, conn) = messages_fixture(&dir);
+        // Three years of history with two texts that have no chat, then today's.
+        let year = 365 * 24 * 60 * 60 * 1000;
+        add(&conn, "a", Some("first"), None, 1, false, Some(1), 0, NOV_2_9AM_MS - 3 * year);
+        add(&conn, "lost-1", Some("no chat"), None, 1, false, None, 0, NOV_2_9AM_MS - 2 * year);
+        add(&conn, "b", Some("between them"), None, 1, false, Some(1), 0, NOV_2_9AM_MS - year);
+        add(&conn, "lost-2", Some("no chat either"), None, 1, false, None, 0, NOV_2_9AM_MS - year + 1);
+        let new = add(&conn, "c", Some("today"), None, 1, false, Some(1), 0, NOV_2_9AM_MS);
+        let mut held = HashMap::new();
+        let batch = read_since(&db, Err("none"), Some(0), 0, 500, &mut held).unwrap();
+        assert_eq!(batch.texts.iter().map(|x| x.guid.as_str()).collect::<Vec<_>>(), vec!["a", "b", "c"]);
+        assert_eq!(batch.scanned_to, new);
+        assert!(held.is_empty());
     }
 
     #[test]
