@@ -414,6 +414,17 @@ test('the Android half is registered by the package and class its Kotlin declare
   expect(kotlin).toMatch(/if \(before === frame\) return\s*if \(before != null\) \{\s*frame\.background = before\.background/);
 });
 
+// Before Android 11 the bars' icons are flags of the window's view (src/bar_icons.rs, whose own tests hold the rule for
+// each version). The Kotlin copies them to a recreated window, so its mask is the Rust's two flags.
+test('before Android 11 the bars\' icons are painted too, and a recreated window keeps them', () => {
+  const rust = read('src/bar_icons.rs');
+  const flag = (name: string) => Number(new RegExp(`const ${name}: i32 = (0x[0-9a-f]+);`).exec(rust)?.[1]);
+  const mask = /const val OLDER_LIGHT_BARS = (0x[0-9a-f]+) or (0x[0-9a-f]+)/.exec(read('android/src/main/java/WindowPlugin.kt'));
+  expect([Number(mask?.[1]), Number(mask?.[2])]).toEqual([flag('LIGHT_STATUS_BAR'), flag('LIGHT_NAVIGATION_BAR')]);
+  expect(read('src/android.rs')).toMatch(/\} else \{[\s\S]*?bar_icons::view_flags\(flags, is_light\(color\), sdk\)[\s\S]*?"setSystemUiVisibility"/);
+  expect(read('android/src/main/java/WindowPlugin.kt')).toMatch(/\} else if \(painted != null\) \{\s*keepOlderBars\(painted, activity\.window\)/);
+});
+
 test('a sign-in that comes back while the start page waits is kept, and handed to the site once its page loads', () => {
   const lib = read('src/lib.rs');
   // Kept, not loaded straight away, when the window is missing or not on the site yet.

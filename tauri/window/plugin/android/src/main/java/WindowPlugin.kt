@@ -5,6 +5,7 @@ import android.os.Build
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
+import android.view.Window
 import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
@@ -59,9 +60,12 @@ class WindowPlugin(activity: Activity) : Plugin(activity) {
         if (before === frame) return
         if (before != null) {
             frame.background = before.background
+            val painted = (before.context as? Activity)?.window
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val icons = (before.context as? Activity)?.window?.insetsController?.systemBarsAppearance ?: 0
+                val icons = painted?.insetsController?.systemBarsAppearance ?: 0
                 activity.window?.insetsController?.setSystemBarsAppearance(icons and LIGHT_BARS, LIGHT_BARS)
+            } else if (painted != null) {
+                keepOlderBars(painted, activity.window)
             }
             Log.i(TAG, "the recreated window keeps the strips behind Android's bars as they were")
         }
@@ -81,6 +85,14 @@ class WindowPlugin(activity: Activity) : Plugin(activity) {
             WindowInsetsCompat.CONSUMED
         }
         ViewCompat.requestApplyInsets(frame)
+    }
+
+    /** The bar icons and the navigation bar's colour before Android 11, as src/bar_icons.rs chose them for the first window. */
+    @Suppress("DEPRECATION")
+    private fun keepOlderBars(painted: Window, window: Window) {
+        val icons = painted.decorView.systemUiVisibility and OLDER_LIGHT_BARS
+        window.decorView.systemUiVisibility = (window.decorView.systemUiVisibility and OLDER_LIGHT_BARS.inv()) or icons
+        window.navigationBarColor = painted.navigationBarColor
     }
 
     /**
@@ -117,5 +129,7 @@ class WindowPlugin(activity: Activity) : Plugin(activity) {
         const val TAG = "app_kit_window"
         /** APPEARANCE_LIGHT_STATUS_BARS and APPEARANCE_LIGHT_NAVIGATION_BARS: dark icons, as src/android.rs sets them. */
         const val LIGHT_BARS = 0x8 or 0x10
+        /** SYSTEM_UI_FLAG_LIGHT_STATUS_BAR and SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR, the same before Android 11, as src/bar_icons.rs sets them. */
+        const val OLDER_LIGHT_BARS = 0x2000 or 0x10
     }
 }

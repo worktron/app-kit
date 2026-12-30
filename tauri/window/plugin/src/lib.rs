@@ -45,6 +45,8 @@ mod background;
 
 #[cfg(target_os = "android")]
 mod android;
+#[cfg(any(target_os = "android", test))]
+mod bar_icons;
 #[cfg(any(target_os = "ios", target_os = "android"))]
 mod iphone;
 #[cfg(target_os = "macos")]

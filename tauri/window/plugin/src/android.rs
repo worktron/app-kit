@@ -9,13 +9,15 @@ use jni::JNIEnv;
 use tauri::window::Color;
 use tauri::{Manager, Runtime, Webview};
 
+use crate::bar_icons;
+
 /// The Kotlin half's package, which its build.gradle.kts names as its namespace.
 pub(crate) const IDENTIFIER: &str = "app.kit.window";
 
 /// The start page's background, which the strips behind the bars take, kept by `start_page_window`.
 pub(crate) struct BarColor(pub(crate) Color);
 
-/// Android 11, from which a window says whether its bars' icons are dark.
+/// Android 11, from which a window's insets controller says whether its bars' icons are dark; before it, bar_icons.rs.
 const ANDROID_11: i32 = 30;
 /// WindowInsetsController's APPEARANCE_LIGHT_STATUS_BARS and APPEARANCE_LIGHT_NAVIGATION_BARS: dark icons.
 const LIGHT_BARS: i32 = 0x8 | 0x10;
@@ -43,12 +45,20 @@ fn paint(env: &mut JNIEnv, activity: &JObject, view: &JObject, color: Color) -> 
         env.call_method(&frame, "setBackgroundColor", "(I)V", &[JValue::Int(argb(color))])?;
     }
     let sdk = env.get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?.i()?;
+    let window = env.call_method(activity, "getWindow", "()Landroid/view/Window;", &[])?.l()?;
     if sdk >= ANDROID_11 {
-        let window = env.call_method(activity, "getWindow", "()Landroid/view/Window;", &[])?.l()?;
         let bars = env.call_method(&window, "getInsetsController", "()Landroid/view/WindowInsetsController;", &[])?.l()?;
         if !bars.is_null() {
             let appearance = if is_light(color) { LIGHT_BARS } else { 0 };
             env.call_method(&bars, "setSystemBarsAppearance", "(II)V", &[JValue::Int(appearance), JValue::Int(LIGHT_BARS)])?;
+        }
+    } else {
+        let decor = env.call_method(&window, "getDecorView", "()Landroid/view/View;", &[])?.l()?;
+        let flags = env.call_method(&decor, "getSystemUiVisibility", "()I", &[])?.i()?;
+        let flags = bar_icons::view_flags(flags, is_light(color), sdk);
+        env.call_method(&decor, "setSystemUiVisibility", "(I)V", &[JValue::Int(flags)])?;
+        if bar_icons::clears_navigation_bar(sdk) {
+            env.call_method(&window, "setNavigationBarColor", "(I)V", &[JValue::Int(0)])?;
         }
     }
     Ok(())
