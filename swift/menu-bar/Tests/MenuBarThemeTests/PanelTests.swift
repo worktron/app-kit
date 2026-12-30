@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import SwiftUI
 import Testing
 @testable import MenuBarTheme
@@ -17,9 +18,32 @@ import Testing
     static let icon = NSRect(x: 1200, y: 1000, width: 24, height: 24)
     static let screen = NSRect(x: 0, y: 0, width: 1440, height: 1000)
 
-    func key(_ characters: String, code: UInt16, command: Bool = false) -> NSEvent {
-        NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: command ? .command : [], timestamp: 0, windowNumber: 0, context: nil,
-                         characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
+    func key(_ characters: String, ignoringModifiers: String? = nil, code: UInt16, command: Bool = false, option: Bool = false) -> NSEvent {
+        var modifiers: NSEvent.ModifierFlags = []
+        if command { modifiers.insert(.command) }
+        if option { modifiers.insert(.option) }
+        return NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: 0, context: nil,
+                                characters: characters, charactersIgnoringModifiers: ignoringModifiers ?? characters, isARepeat: false, keyCode: code)!
+    }
+
+    /// The key `code` pressed with Command on the Mac's own keyboard layout `layout`, with the two readings AppKit gives
+    /// of it: what the layout types with Command held, and what it types without.
+    func commandKey(code: UInt16, on layout: String) throws -> NSEvent {
+        let named = [kTISPropertyInputSourceID as String: "com.apple.keylayout.\(layout)"] as CFDictionary
+        let source = try #require((TISCreateInputSourceList(named, true)?.takeRetainedValue() as? [TISInputSource])?.first)
+        let property = try #require(TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData))
+        let data = Unmanaged<CFData>.fromOpaque(property).takeUnretainedValue() as Data
+        func typed(_ modifiers: Int) -> String {
+            data.withUnsafeBytes { bytes in
+                var dead: UInt32 = 0
+                var length = 0
+                var characters = [UniChar](repeating: 0, count: 4)
+                UCKeyTranslate(bytes.bindMemory(to: UCKeyboardLayout.self).baseAddress!, code, UInt16(kUCKeyActionDown), UInt32(modifiers >> 8),
+                               UInt32(LMGetKbdType()), OptionBits(kUCKeyTranslateNoDeadKeysMask), &dead, characters.count, &length, &characters)
+                return String(utf16CodeUnits: characters, count: length)
+            }
+        }
+        return key(typed(cmdKey), ignoringModifiers: typed(0), code: code, command: true)
     }
 
     static let up = String(UnicodeScalar(UInt16(NSUpArrowFunctionKey))!)
@@ -166,6 +190,30 @@ import Testing
         panel.sendEvent(key(",", code: 43, command: true))
         panel.sendEvent(key("q", code: 12, command: true))
         #expect(acted == ["settings", "quit"])
+    }
+
+    @Test(arguments: ["Russian", "Greek", "Hebrew", "US", "French"])
+    func commandAndAFooterItemsKeyRunItOnEveryKeyboardLayout(_ layout: String) throws {
+        var acted: [String] = []
+        let panel = panel { acted.append($0) }
+        // The key that types q with Command held: the French layout has it where a US keyboard has a.
+        let event = try commandKey(code: layout == "French" ? 0 : 12, on: layout)
+        #expect(event.characters == "q")
+        panel.sendEvent(event)
+        #expect(acted == ["quit"], "\(layout) types \(event.charactersIgnoringModifiers ?? "nothing") without Command")
+    }
+
+    @Test func aLayoutThatMovesItsKeysUnderCommandRunsWhatItSelectsAndNothingElse() throws {
+        var acted: [String] = []
+        let panel = panel { acted.append($0) }
+        // Dvorak with QWERTY under Command: this key types a comma alone, and is W with Command.
+        let event = try commandKey(code: 13, on: "DVORAK-QWERTYCMD")
+        #expect(event.charactersIgnoringModifiers == "," && event.characters == "w")
+        panel.sendEvent(event)
+        #expect(acted == [])
+        // With Option held too the characters are Option's own, so the letter under them counts, as it always has.
+        panel.sendEvent(key("œ", ignoringModifiers: "q", code: 12, command: true, option: true))
+        #expect(acted == ["quit"])
     }
 
     @Test func commandAndACompactRowsKeyRunIt() {

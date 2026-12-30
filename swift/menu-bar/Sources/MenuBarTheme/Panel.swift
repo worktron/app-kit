@@ -191,7 +191,11 @@ public final class MenuBarPanel: NSPanel {
     func handle(key event: NSEvent) -> Bool {
         let characters = event.charactersIgnoringModifiers ?? ""
         if event.modifierFlags.contains(.command) {
-            return characters.first.map { state.shortcut(Character($0.lowercased())) } ?? false
+            // What the layout types with Command held, as the Mac's own menus read it: a Russian, Greek or Hebrew layout
+            // types its own letter alone and the Latin one with Command. Option and Control change that character, so
+            // with either held it is the key's own.
+            let selected = event.modifierFlags.isDisjoint(with: [.option, .control]) ? event.characters ?? "" : characters
+            return selected.first.map { state.shortcut(Character($0.lowercased())) } ?? false
         }
         switch characters.unicodeScalars.first.map({ Int($0.value) }) {
         case 0x1b:
