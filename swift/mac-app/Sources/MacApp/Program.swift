@@ -2,7 +2,7 @@ import Foundation
 
 /// Running another program from the app (a status command, a script) with a time limit, off the main thread. The
 /// program runs in a process group of its own, and at the limit the whole group is asked to stop and, a moment later,
-/// made to, so a script's own children end with it rather than keep its output open and the app
+/// made to, whatever is left of it, so a script's own children end with it rather than keep its output open and the app
 /// waiting. A service the script started in a group of its own is out of reach, and the app is answered without it. The
 /// program inherits nothing of the app's but the three it is given: input from /dev/null, its output and its error
 /// output, which are read at once so a full pipe never stalls it.
@@ -90,9 +90,9 @@ public enum Program {
         let run = Running()
         let group = pid
         later.after(limit) {
-            guard run.whileRunning(expiring: true, { kill(-group, SIGTERM) }) else { return }
+            guard run.whileRunning(marking: .asked, { kill(-group, SIGTERM) }) else { return }
             later.after(grace) {
-                run.whileRunning {
+                run.whileRunning(marking: .made) {
                     kill(-group, SIGKILL)
                     _ = write(stopped[1], [1], 1)
                 }
@@ -104,12 +104,16 @@ public enum Program {
         // timer can no longer act; then reaps it.
         var ended = siginfo_t()
         while waitid(P_PID, id_t(pid), &ended, WEXITED | WNOWAIT) == -1 && errno == EINTR {}
-        let timedOut = run.finish()
+        // Asked to stop, it can end before a child of its that ignores the request: that child is still made to stop.
+        while !run.finish(unlessLeft: { isRunning(group: group) }) {
+            var made = pollfd(fd: stopped[0], events: Int16(POLLIN), revents: 0)
+            poll(&made, 1, 10)
+        }
         var status: Int32 = 0
         while waitpid(pid, &status, 0) == -1 && errno == EINTR {}
         let exited = status & 0x7f == 0
         return Outcome(exitCode: exited ? (status >> 8) & 0xff : nil, signal: exited ? nil : status & 0x7f,
-                       output: read[0], errorOutput: read[1], timedOut: timedOut)
+                       output: read[0], errorOutput: read[1], timedOut: run.timedOut)
     }
 
     /// The same, awaited: it runs on a global queue.
@@ -163,29 +167,52 @@ public enum Program {
         return data
     }
 
-    /// Whether the run has ended, and whether the limit ended it, shared with the timer.
+    /// Whether a program of `group` is still running: one ending, or ended and waiting to be reaped, is not. True when
+    /// macOS will not say, so what may be left is still made to stop.
+    private static func isRunning(group: pid_t) -> Bool {
+        var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PGRP, group]
+        var size = 0
+        guard sysctl(&name, 4, nil, &size, nil, 0) == 0 else { return true }
+        // Room for a few more than it counted, which a program started since would take.
+        var programs = [kinfo_proc](repeating: kinfo_proc(), count: size / MemoryLayout<kinfo_proc>.stride + 8)
+        size = programs.count * MemoryLayout<kinfo_proc>.stride
+        guard sysctl(&name, 4, &programs, &size, nil, 0) == 0 else { return true }
+        return programs.prefix(size / MemoryLayout<kinfo_proc>.stride).contains {
+            Int32($0.kp_proc.p_stat) != SZOMB && $0.kp_proc.p_flag & P_WEXIT == 0
+        }
+    }
+
+    /// Whether the run has ended, and how far the limit has gone, shared with the timer.
     private final class Running: @unchecked Sendable {
+        /// The limit's two steps: the group asked to stop, then made to.
+        enum Step { case asked, made }
+
         private let lock = NSLock()
         private var finished = false
-        private var expired = false
+        private var step: Step?
+
+        /// Whether the limit was reached before the run ended.
+        var timedOut: Bool { lock.withLock { step != nil } }
 
         /// Runs `act` (a signal to the group) only while the run has not ended, under the lock `finish` takes, so the
-        /// group's id is still this run's when it acts; `expiring` marks the limit reached. False when it had ended.
+        /// group's id is still this run's when it acts, and marks the limit's `step` taken. False when it had ended.
         @discardableResult
-        func whileRunning(expiring: Bool = false, _ act: () -> Void) -> Bool {
+        func whileRunning(marking step: Step, _ act: () -> Void) -> Bool {
             lock.withLock {
                 guard !finished else { return false }
-                if expiring { expired = true }
+                self.step = step
                 act()
                 return true
             }
         }
 
-        /// Marks the run ended; answers whether the limit was reached first.
-        func finish() -> Bool {
+        /// Marks the run ended, unless the limit has asked its group to stop and not yet made it, and some of it is
+        /// `left`. False when it is not ended yet.
+        func finish(unlessLeft left: () -> Bool) -> Bool {
             lock.withLock {
+                if step == .asked, left() { return false }
                 finished = true
-                return expired
+                return true
             }
         }
     }

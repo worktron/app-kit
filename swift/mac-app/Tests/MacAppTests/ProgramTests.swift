@@ -42,6 +42,16 @@ func isRunning(_ pid: pid_t) -> Bool {
     return info.kp_proc.p_stat != SZOMB && info.kp_proc.p_flag & P_WEXIT == 0
 }
 
+/// Waits for `pid` to end, which a signal sent to it brings a moment later.
+func waitForEnd(of pid: pid_t, within seconds: TimeInterval = 20) -> Bool {
+    let end = Date().addingTimeInterval(seconds)
+    while isRunning(pid) {
+        if Date() > end { return false }
+        usleep(10_000)
+    }
+    return true
+}
+
 @Suite struct ProgramTests {
     let folder = TestFolder.make()
 
@@ -92,6 +102,28 @@ func isRunning(_ pid: pid_t) -> Bool {
         let outcome = try #require(try run.outcome())
         #expect(outcome.timedOut)
         #expect(outcome.signal == SIGKILL)
+    }
+
+    /// A child that ignores the request and holds none of the output: the script ends at the request, and what it left is
+    /// still made to stop, before the app gets its answer.
+    @Test func aChildThatIgnoresTheRequestIsMadeToStopThoughTheScriptHasEnded() throws {
+        let child = folder.appendingPathComponent("child")
+        let later = HandLater()
+        let run = BackgroundRun("/bin/sh", ["-c", "sh -c 'trap \"\" TERM; echo $$ > \"$0.part\"; mv \"$0.part\" \"$0\"; exec sleep 600' '\(child.path)' >/dev/null 2>&1 & wait"], later: later)
+        #expect(later.waitForNext())
+        #expect(waitForFile(child))
+        let pid = try #require(pid_t(String(contentsOf: child, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
+        defer { kill(pid, SIGKILL) }
+        later.runNext()
+        #expect(later.waitForNext())
+        // The script has ended and its output is closed; a second is room for an answer that does not wait for the child.
+        let early = try run.outcome(within: 1)
+        #expect(early == nil, "the app was answered with the child still running")
+        later.runNext()
+        let outcome = try #require(try early ?? run.outcome())
+        #expect(outcome.timedOut)
+        #expect(outcome.signal == SIGTERM)
+        #expect(waitForEnd(of: pid))
     }
 
     /// A service the script starts in a process group of its own, with the script's output, is out of the limit's reach:
