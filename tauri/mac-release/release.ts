@@ -93,7 +93,7 @@ export type ReleaseOptions = {
   fail?: (line: string) => void;
   /** The build's own output as it comes. */
   output?: (chunk: string) => void;
-  /** Waits between asks for a free worker Mac for the menu check, and for GitHub to list the Windows run; tests pass one that moves a clock. */
+  /** Waits between asks for a free worker Mac for the menu check, for GitHub to list the Windows run, and before a run whose watch broke off is watched again; tests pass one that moves a clock. */
   wait?: (ms: number) => Promise<void>;
 };
 

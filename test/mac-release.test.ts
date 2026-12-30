@@ -36,6 +36,7 @@ import {
   tauriConfig,
   type MacWorld,
 } from './mac-release-stand-in.ts';
+import type { RunResult } from '../command-line/run.ts';
 import { commit, exit, git, GIT_IDENTITY_ENV, ok, pathWithGitItself, scratch } from './testflight-stand-in.ts';
 
 // Each test runs real git a dozen times, so it is held to the fifteen seconds a test may take, not Bun's five.
@@ -835,7 +836,7 @@ test.each([
   ['the artifact holds two installers', { installers: { 'a-setup.exe': INSTALLER, 'b-setup.exe': INSTALLER } }, /holds 2 installers ending in -setup.exe, not one/],
   ['the update signature names another version', { signerVersion: '0.1.8' }, /the installer's update signature names version 0.1.8, not 0.1.9/],
   ['the run failed', { watch: exit(1, "Run Windows release (4242) completed with 'Failure'\n") }, /the Windows run 4242 failed: GitHub says it completed with failure \(https:\/\/github.com\/example\/example-app\/actions\/runs\/4242\)/],
-  ['the run was not done 40 minutes after it was started', { watch: { ...exit(-1, ''), timedOut: true } }, /the Windows run 4242 was not done 40 minutes after it was started/],
+  ['the run was not done 40 minutes after it was started', { watch: { ...exit(-1, ''), timedOut: true }, view: ok('in_progress \n') }, /the Windows run 4242 was not done 40 minutes after it was started/],
   ['GitHub never lists the run', { listed: false }, /windows-release.yml was started in example\/example-app, but no run titled/],
   ['the workflow could not be started', { dispatch: exit(1, 'HTTP 403: Resource not accessible by integration\n') }, /gh could not start windows-release.yml in example\/example-app: HTTP 403/],
   ["the report is JSON but not an object", { reportText: 'null' }, /the Windows run's signature.json is not an object/],
@@ -854,9 +855,40 @@ test('the run is given until 40 minutes after it was started, counted on the rel
   expect(result.code).toBe(0);
   expect(result.named('run watch')[0]!.options.timeoutMs).toBe(10 * 60_000);
 
-  const late = await windowsRelease({}, { workerRun: () => ((clock += 45 * 60_000), CHECK_PASSED) }, { now: () => new Date(clock) }, join(place.folder, 'late'));
-  expect(late.named('run watch')).toEqual([]);
-  expectMacOnly(late, /the Windows run 4242 was not done 40 minutes after it was started/);
+});
+
+/** A release whose Mac half is ready only 45 minutes after its Windows run was started. */
+function lateRelease(view: RunResult) {
+  let clock = DATE.getTime();
+  return windowsRelease({ view }, { workerRun: () => ((clock += 45 * 60_000), CHECK_PASSED) }, { now: () => new Date(clock) });
+}
+
+test('a Mac half that took over 40 minutes still releases the installer of a run that finished well meanwhile', async () => {
+  const result = await lateRelease(ok('completed success\n'));
+  expect(result.failed).toEqual([]);
+  expect(result.files[INSTALLER_NAME]).toBe(INSTALLER);
+  expect(Object.keys(result.latest!.platforms)).toEqual(['darwin-aarch64', 'windows-x86_64']);
+  expect(result.named('run view')).toHaveLength(1);
+  expect(result.named('run watch')).toEqual([]);
+  expect(result.named('run cancel')).toEqual([]);
+});
+
+test.each([
+  ['is still going', ok('in_progress \n'), /the Windows run 4242 was not done 40 minutes after it was started/],
+  ['failed', ok('completed failure\n'), /the Windows run 4242 failed: GitHub says it completed with failure/],
+  ['cannot be asked about', UNREACHED, /GitHub could not say how the Windows run 4242 stands 40 minutes after it was started: error connecting/],
+] as const)('a run that %s when the Mac half is ready after its 40 minutes is asked about once, left out and cancelled', async (_case, view, why) => {
+  const result = await lateRelease(view);
+  expectMacOnly(result, why);
+  expect(result.named('run view')).toHaveLength(1);
+  expect(result.named('run watch')).toEqual([]);
+  expect(result.named('run cancel').map((call) => call.command[3])).toEqual([String(WINDOWS_RUN_ID)]);
+});
+
+test('a run that finished well as its 40 minutes ran out, before the watch saw it, is released', async () => {
+  const result = await windowsRelease({ watch: { ...exit(-1, ''), timedOut: true }, view: ok('completed success\n') });
+  expect(result.files[INSTALLER_NAME]).toBe(INSTALLER);
+  expect(result.named('run cancel')).toEqual([]);
 });
 
 /** Gives each answer once, in turn, then the last one for good. */
@@ -971,7 +1003,7 @@ test('an app that ships only on Windows is released by the same command: its che
 
 test.each([
   ['the run failed', { watch: exit(1, 'completed with failure\n') }, 3, /the Windows run 4242 failed/],
-  ['the run was not done in its time', { watch: { ...exit(-1, ''), timedOut: true } }, 3, /not done 40 minutes after/],
+  ['the run was not done in its time', { watch: { ...exit(-1, ''), timedOut: true }, view: ok('in_progress \n') }, 3, /not done 40 minutes after/],
   ['Windows does not call the signature valid', { report: { status: 'NotSigned' } }, 3, /"NotSigned", not Valid/],
   ['the run kept no installer', { download: exit(1, 'no artifact matches any of the names or patterns provided\n') }, 3, /could not download/],
   ['the workflow names its run otherwise', { listed: false }, 3, /but no run titled/],

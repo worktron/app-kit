@@ -14,7 +14,7 @@
  * release's, which prove the installer holds the release's code, not what main held when the run began. The update's
  * own signature must name the release's version too. The run is started as soon as the version is known, so it works
  * while the Mac app builds and is tried, and is given until 40 minutes after it was started, over a connection that
- * breaks too, since GitHub is asked how the run stands before it counts as failed; a release that stops or fails cancels it. Each step answers `{ ok }` or `{ failed: why, sameCodeFails }`. A failed Windows step never stops a Mac
+ * breaks too, since GitHub is asked how the run stands before it counts as failed or late; a release that stops or fails cancels it. Each step answers `{ ok }` or `{ failed: why, sameCodeFails }`. A failed Windows step never stops a Mac
  * release. An app that ships only on Windows publishes nothing without it, and `sameCodeFails` is what its release tells
  * the watcher by: a run that failed or an installer refused fails again from the same code, and GitHub out of reach does not.
  */
@@ -155,25 +155,29 @@ async function askRun(context: Context, { repository, id }: WindowsRun): Promise
  * Waits until the run has completed with success, which is null, or gives why its installer is not to be had: the run
  * ended otherwise, or its 40 minutes are over. gh's watch exits 1 for a run that failed and for a connection lost while
  * watching, so GitHub is asked which it was, and a run still going, or one GitHub cannot be asked about, is watched again.
+ * GitHub is asked once more when the time is up, since a Mac half that took longer than that leaves a run that finished
+ * long before.
  */
 async function waitForRun(context: Context, windows: WindowsRun): Promise<WindowsFailure | null> {
   const { repository, id, startedAt } = windows;
-  const notDone = refused(`the Windows run ${id} was not done 40 minutes after it was started`);
   const left = () => startedAt + WINDOWS_RUN_MS - context.now().getTime();
-  let unknown: string | null = null;
-  while (left() > 0) {
-    const watched = await context.run(['gh', 'run', 'watch', String(id), '--repo', repository, '--exit-status', '--interval', '30'], { env: context.env, timeoutMs: left() });
-    if (watched.code === 0) return null;
-    if (watched.timedOut) return notDone;
+  for (;;) {
+    const time = left();
+    const watched = time > 0 ? await context.run(['gh', 'run', 'watch', String(id), '--repo', repository, '--exit-status', '--interval', '30'], { env: context.env, timeoutMs: time }) : null;
+    if (watched?.code === 0) return null;
     const stands = await askRun(context, windows);
     if ('conclusion' in stands) {
       if (stands.conclusion === 'success') return null;
       return refused(`the Windows run ${id} failed: GitHub says it completed with ${stands.conclusion} (https://github.com/${repository}/actions/runs/${id})`);
     }
-    unknown = 'unknown' in stands ? stands.unknown : null;
-    await context.wait(Math.max(0, Math.min(WATCH_AGAIN_MS, left())));
+    const rest = watched?.timedOut ? 0 : left();
+    if (rest <= 0) {
+      return 'unknown' in stands
+        ? outOfReach(`GitHub could not say how the Windows run ${id} stands 40 minutes after it was started: ${stands.unknown}`)
+        : refused(`the Windows run ${id} was not done 40 minutes after it was started`);
+    }
+    await context.wait(Math.min(WATCH_AGAIN_MS, rest));
   }
-  return unknown === null ? notDone : outOfReach(`GitHub could not say how the Windows run ${id} stands 40 minutes after it was started: ${unknown}`);
 }
 
 /** What the Windows run says of the installer it signed. */

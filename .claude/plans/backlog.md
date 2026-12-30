@@ -1647,18 +1647,6 @@ Done when: tests in test/fetch.test.ts hold that another origin's 503 and failed
 
 Touches: web/fetch.ts, test/fetch.test.ts.
 
-## windows-installer-finished-left-out · Fault: a slow Mac build leaves a finished Windows installer out of the release
-Written by: app-kit/apps-catch-up
-
-Goal: a Mac and Windows app's release includes the Windows installer whenever its GitHub run has already finished well by the time the Mac half is ready, however long the Mac build took.
-What happened: on December 25, 2026, Icarus Labs 0.1.16 published for the Mac only at 4:23 PM Eastern, with "Windows left out: the Windows run 51842932173 was not done 40 minutes after it was started" (line 147 of the release's build-5551.log). GitHub says that run started at 3:22 PM and succeeded at 3:29 PM: https://github.com/worktron/icarus/actions/runs/51842932173. So Windows users stay on 0.1.15 until a later release. Found by icarus's thread app-kit-v0-106-2.
-Cause: `collectWindowsRun` in tauri/mac-release/windows-step.ts works out the time left from when the run was started, and at zero or less returns "was not done" without asking GitHub. It is called only once the Mac build, its check and notarization are done, so any Mac half that takes over 40 minutes loses an installer that was ready. Asking GitHub for the run's state once before giving up keeps it.
-How often: once seen, in 1 of 1 Icarus releases whose Mac half took over 40 minutes and published. v0.107.2 and fleet's thread release-build-priority make such slow builds rarer, and do not fix this.
-Ruled out: a failed run (it succeeded), and icarus's ticket windows-signing-late-sign-in (here the signing worked).
-Reproduce: call `collectWindowsRun` with `startedAt` 41 minutes before `now` and a stand-in `gh` that says the run is completed with success: it answers "was not done", and never runs `gh`. No failing test exists yet.
-Done when: a test with a run that finished well and a start over 40 minutes ago takes the installer; one whose run is still going past the limit is still left out, with the line saying so, and is still cancelled; and one whose run failed says it failed.
-Do not touch: the 40-minute limit on a run that is still going, and the checks of the installer's report and signature.
-
 ## rust-build-folder-outlives-checkout · Fault: a closed checkout's 11 GB Rust build folder stays until another checkout runs the gates
 
 Goal: the Rust build folder of a checkout that is gone does not wait for the next gates run to go. `scripts/rust-build-folder.ts` keeps one folder of about 11 GB per checkout in `~/Library/Caches/app-kit/rust-build`, and sweeps the others only from inside a gates run, so when no app-kit gates run follows, a closed checkout's folder stays for as long as that takes. On 2026-12-26 the owner's Mac was down to 34 GB free, and clearing these folders and the uv cache by hand together gave back about 26 GB; how much of it was folders of closed checkouts was not measured. To reproduce: run the gates in a worktree, close it, and look for its folder a day later with no other gates run. The sweep's own rule (gone once no git checkout is at the recorded path, or after IDLE_DAYS unused) is right; only when it runs is not. Found by metamax's low-disk-frees-space thread, 2026-12-26.
