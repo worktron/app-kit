@@ -317,6 +317,66 @@ test('any other failure is tried again after an hour, and not before', async () 
   ]);
 });
 
+describe('a build Apple refused after its upload', () => {
+  const refusal = (state: string) => () => {
+    asc.builds.push({ number: String(countOf(head())), states: [state] });
+    return exit(1, `[testflight] uploading build 2 (abc1234)\n[testflight] Apple's processing of build 2 ended ${state}\n`);
+  };
+
+  test.each(['INVALID', 'FAILED'])('%s, it stays failed until main moves, is not uploaded again, and what it carried goes up with the next landing', async (state) => {
+    uploaded(firstCommit);
+    const refused = commit(origin, { 'src/app.ts': 'export const coast = true;\n' });
+    uploadAnswer = refusal(state);
+    await pass();
+    expect(failures).toBe(1);
+    expect(logLines()[1]).toBe(
+      `${at(START)} held: Apple refused build ${countOf(refused)} (${shortOf(refused)}): Apple's processing of build 2 ended ${state}; held until main moves (build-${countOf(refused)}.log)`,
+    );
+    const failure = { commit: refused, step: 'processing', time: new Date(START).toISOString(), held: true };
+    expect(record().failure).toEqual(failure);
+    clock += 61 * MINUTE;
+    expect((await pass()).named('testflight upload')).toEqual([]);
+    expect(logLines()).toHaveLength(2);
+    expect(record().failure).toEqual(failure);
+    // The next landing changes only a document, and the refused build's change still goes up.
+    const docs = commit(origin, { 'README.md': 'docs\n' });
+    uploadAnswer = () => ok('[testflight] done\n');
+    await pass();
+    expect(logLines().slice(2)).toEqual([
+      `${at(clock)} uploading build ${countOf(docs)} (${shortOf(docs)}): app files changed since build ${countOf(firstCommit)} (src/app.ts)`,
+      `${at(clock)} uploaded build ${countOf(docs)} (${shortOf(docs)}), processed`,
+    ]);
+    expect(record().failure).toBeNull();
+  });
+
+  test("found refused in App Store Connect, as after an upload by hand, main's head is held and not uploaded", async () => {
+    uploaded(firstCommit);
+    const refused = commit(origin, { 'src/app.ts': 'export const coast = true;\n' });
+    asc.builds.push({ number: String(countOf(refused)), states: ['INVALID'] });
+    const stand = await pass();
+    expect(logLines()).toEqual([`${at(START)} held: Apple refused build ${countOf(refused)} (${shortOf(refused)}): its processing ended INVALID; held until main moves`]);
+    expect(failures).toBe(1);
+    expect(stand.named('testflight upload')).toEqual([]);
+    expect(record().failure).toMatchObject({ commit: refused, held: true });
+  });
+
+  test('an app whose every build was refused uploads its next landing, saying so', async () => {
+    asc.builds.push({ number: '1', states: ['INVALID'] });
+    const next = commit(origin, { 'README.md': 'docs\n' });
+    await pass();
+    expect(logLines()[0]).toBe(`${at(START)} uploading build ${countOf(next)} (${shortOf(next)}): Apple refused every build App Store Connect has`);
+  });
+
+  test('a build still processing counts as delivered', async () => {
+    uploaded(firstCommit);
+    const change = commit(origin, { 'src/app.ts': 'export const coast = true;\n' });
+    asc.builds.push({ number: String(countOf(change)), states: ['PROCESSING'] });
+    const stand = await pass();
+    expect(logLines()).toEqual([`${at(START)} skipped: build ${countOf(change)} (${shortOf(change)}) is already in App Store Connect`]);
+    expect(stand.named('testflight upload')).toEqual([]);
+  });
+});
+
 test('without the token in the keychain it waits, reads no key, and checks again after an hour', async () => {
   token = false;
   const stand = await pass();

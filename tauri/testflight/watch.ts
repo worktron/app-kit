@@ -35,7 +35,7 @@ import { join } from 'node:path';
 import { AppStoreConnect, type AppStoreConnectOptions, type AppStorePlatform } from './app-store-connect.ts';
 import { lastLine, readKey } from './key.ts';
 import { runCommand, type Run } from '../../command-line/run.ts';
-import { UPLOADING } from './upload.ts';
+import { REFUSED, refusedByApple, UPLOADING } from './upload.ts';
 import { isNativeFolder, nativeProject, PROJECT_YML } from './native.ts';
 import { appendLog, stateFolder } from '../state.ts';
 import {
@@ -80,8 +80,8 @@ export type Head = { commit: string; count: number };
 export type Decision = { upload: boolean; reason: string };
 
 /**
- * Whether main's head goes up. `newest` is the largest build number App Store Connect holds, compared as a number,
- * never by the server's order; `newestCommit` the commit on main's first-parent line whose count it is, or null; and
+ * Whether main's head goes up. `newest` is the largest build number App Store Connect holds that Apple did not refuse,
+ * compared as a number, never by the server's order; `newestCommit` the commit on main's first-parent line whose count it is, or null; and
  * `changed` the files changed from that commit to main's head, so landings since the last build are judged together.
  * `newestExpires` is when Apple expires the newest build: from RENEW_BEFORE_EXPIRY_MS before it, and after it, main's
  * head goes up with no app file changed, since testers cannot open an expired build.
@@ -98,6 +98,8 @@ export function decide(input: {
   /** Folders outside the app's own, from the repository's root, that it is built from. */
   shared?: string[];
   newestExpires?: string | null;
+  /** Whether App Store Connect holds builds and Apple refused every one, so `newest` is null. */
+  allRefused?: boolean;
   now?: number;
 }): Decision {
   const { newest, newestCommit, head, kind } = input;
@@ -105,7 +107,7 @@ export function decide(input: {
   const expiresMs = input.newestExpires ? Date.parse(input.newestExpires) : NaN;
   const now = input.now ?? Date.now();
   const expiring = now >= expiresMs - RENEW_BEFORE_EXPIRY_MS ? `${now >= expiresMs ? 'expired' : 'expires'} on ${new Date(expiresMs).toISOString().slice(0, 10)}` : null;
-  if (newest === null) return { upload: true, reason: `uploading ${at}: App Store Connect has no build yet` };
+  if (newest === null) return { upload: true, reason: `uploading ${at}: ${input.allRefused ? 'Apple refused every build App Store Connect has' : 'App Store Connect has no build yet'}` };
   if (newest > head.count) {
     return { upload: false, reason: `skipped: App Store Connect's newest build ${newest} is above main's count ${head.count}; uploads resume when main passes it` };
   }
@@ -304,7 +306,7 @@ async function watchApp(url: string, state: string, options: WatchOptions): Prom
     platform = project.platform.appStorePlatform;
     excluded = ['check', ...project.testFolders];
   }
-  let builds: { number: number; expires: string | null }[];
+  let listed: { number: number; expires: string | null; processingState: string }[];
   try {
     if (!native) {
       const tauriConfig = readFileSync(join(checkout, tauriConfigName), 'utf8');
@@ -317,21 +319,26 @@ async function watchApp(url: string, state: string, options: WatchOptions): Prom
     const appId = await appStoreConnect.appId(bundleId);
     if (!appId) return failed('app store connect', `failed: no app in App Store Connect has the bundle id ${bundleId}; ${retry}`);
     // Build numbers are compared as numbers: the server's order puts 99 above 100.
-    builds = (await appStoreConnect.builds(appId, platform)).map((build) => ({ number: Number(build.number), expires: build.expires })).filter((b) => Number.isInteger(b.number));
+    listed = (await appStoreConnect.builds(appId, platform)).map((build) => ({ ...build, number: Number(build.number) })).filter((b) => Number.isInteger(b.number));
   } catch (error) {
     return failed('app store connect', `failed: ${error instanceof Error ? error.message : String(error)}; ${retry}`);
   }
+  // A build Apple refused after its upload reached nobody, so what it carried still counts as new.
+  const builds = listed.filter((b) => !refusedByApple(b.processingState));
   const newest = builds.length ? Math.max(...builds.map((b) => b.number)) : null;
   const newestExpires = builds.find((b) => b.number === newest)?.expires ?? null;
   const renewFrom = newestExpires ? Date.parse(newestExpires) - RENEW_BEFORE_EXPIRY_MS : NaN;
   if (renewFrom > now()) expiryCheckAt = new Date(renewFrom).toISOString();
+  // Its number is spent, so main's head cannot go up again under it: only a landing, which has the next number, can.
+  const refused = newest === count ? undefined : listed.find((b) => b.number === count);
+  if (refused) return failed('processing', `held: Apple refused ${at}: its processing ended ${refused.processingState}; held until main moves`, true);
   const mainLine = (await git(['rev-list', '--first-parent', head])).out.split('\n');
   const newestCommit =
     newest !== null && newest <= count
       ? await commitForNumber(newest, mainLine, async (commit) => Number((await git(['rev-list', '--count', commit])).out))
       : null;
   const changed = newestCommit && newestCommit !== head ? (await git(['diff', '--name-only', '--no-renames', newestCommit, head])).out.split('\n').filter(Boolean) : [];
-  const decision = decide({ newest, newestCommit, head: { commit: head, count }, changed, kind, folder: address.folder, excluded, shared: address.shared, newestExpires, now: now() });
+  const decision = decide({ newest, newestCommit, head: { commit: head, count }, changed, kind, folder: address.folder, excluded, shared: address.shared, newestExpires, allRefused: listed.length > 0 && newest === null, now: now() });
   line(decision.reason);
   if (!decision.upload) return judged();
   startBuildLog(installed.out);
@@ -366,6 +373,7 @@ async function watchApp(url: string, state: string, options: WatchOptions): Prom
     return failed(step, `failed: the ${step} of ${at} did not finish in ${minutes(limit)} and was stopped; ${retry} (${logName})`);
   }
   if (uploaded.code === 3) return failed('build', `held: ${at} did not compile: ${said}; held until main moves (${logName})`, true);
+  if (REFUSED.test(said)) return failed('processing', `held: Apple refused ${at}: ${said}; held until main moves (${logName})`, true);
   return failed('upload', `failed: the upload of ${at} exited ${uploaded.code}: ${said}; ${retry} (${logName})`);
 }
 

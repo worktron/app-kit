@@ -93,6 +93,10 @@ const MAKE_CERTIFICATE = `make it as app-kit's README, TestFlight, "The distribu
 const IPA_FOLDER = 'src-tauri/gen/apple/build/arm64';
 export const PROCESSING_LIMIT_MS = 30 * 60 * 1000;
 const POLL_MS = 30_000;
+/** The states Apple's processing ends in when it refuses a build: testers never get it, and its number is spent. */
+export const refusedByApple = (processingState: string) => processingState === 'FAILED' || processingState === 'INVALID';
+/** What the upload says when Apple refused the build after it went up, which the watcher reads as one only a landing clears. */
+export const REFUSED = /^Apple's processing of build \d+ ended (?:FAILED|INVALID)$/;
 /** The line the watcher reads as the end of the build: its time limit for the upload starts there. */
 export const UPLOADING = /^\[testflight\] uploading build \d+/m;
 
@@ -712,7 +716,7 @@ async function uploadAndWait(
         print(`build ${buildNumber} (${short}) processed; TestFlight: ${build.internalState ?? 'unknown'}`);
         return 0;
       }
-      if (build && (build.processingState === 'FAILED' || build.processingState === 'INVALID')) {
+      if (build && refusedByApple(build.processingState)) {
         return fail(`Apple's processing of build ${buildNumber} ended ${build.processingState}`);
       }
     } catch (error) {
