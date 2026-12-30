@@ -2,9 +2,10 @@ import Foundation
 
 /// Running another program from the app (a status command, a script) with a time limit, off the main thread. The
 /// program runs in a process group of its own, and at the limit the whole group is asked to stop and, a moment later,
-/// made to, so a script's own children end with it rather than keep its output open and the app waiting. It inherits
-/// nothing of the app's but the three it is given: input from /dev/null, its output and its error output, which are
-/// read at once so a full pipe never stalls it.
+/// made to, so a script's own children end with it rather than keep its output open and the app
+/// waiting. A service the script started in a group of its own is out of reach, and the app is answered without it. The
+/// program inherits nothing of the app's but the three it is given: input from /dev/null, its output and its error
+/// output, which are read at once so a full pipe never stalls it.
 public enum Program {
     public struct Outcome: Equatable, Sendable {
         /// Its exit status, or nil when a signal ended it.
@@ -30,15 +31,21 @@ public enum Program {
     /// from Finder has launchd's short PATH, which `searchPath(adding:)` lengthens. Call it off the main thread.
     public static func run(_ executable: String, arguments: [String] = [], directory: URL? = nil, environment: [String: String]? = nil,
                            limit: TimeInterval, grace: TimeInterval = 1, later: any Later = QueueLater(.global())) throws -> Outcome {
-        var output: [Int32] = [-1, -1]
-        var errors: [Int32] = [-1, -1]
-        guard pipe(&output) == 0 else { throw Problem.couldNotStart(executable, String(cString: strerror(errno))) }
-        guard pipe(&errors) == 0 else {
-            output.forEach { close($0) }
-            throw Problem.couldNotStart(executable, String(cString: strerror(errno)))
+        var pipes: [[Int32]] = []
+        for _ in 0..<3 {
+            var ends: [Int32] = [-1, -1]
+            guard pipe(&ends) == 0 else {
+                let reason = String(cString: strerror(errno))
+                pipes.joined().forEach { close($0) }
+                throw Problem.couldNotStart(executable, reason)
+            }
+            pipes.append(ends)
         }
+        // Its two outputs, and the app's own word that the limit has made the group stop.
+        let (output, errors, stopped) = (pipes[0], pipes[1], pipes[2])
+        defer { [output[0], errors[0], stopped[0], stopped[1]].forEach { close($0) } }
         // Marked so no program the app starts some other way inherits them.
-        for fd in output + errors { _ = fcntl(fd, F_SETFD, FD_CLOEXEC) }
+        for fd in pipes.joined() { _ = fcntl(fd, F_SETFD, FD_CLOEXEC) }
 
         var actions: posix_spawn_file_actions_t?
         posix_spawn_file_actions_init(&actions)
@@ -77,8 +84,6 @@ public enum Program {
         close(output[1])
         close(errors[1])
         guard started == 0 else {
-            close(output[0])
-            close(errors[0])
             throw Problem.couldNotStart(executable, String(cString: strerror(started)))
         }
 
@@ -86,18 +91,15 @@ public enum Program {
         let group = pid
         later.after(limit) {
             guard run.whileRunning(expiring: true, { kill(-group, SIGTERM) }) else { return }
-            later.after(grace) { run.whileRunning { kill(-group, SIGKILL) } }
-        }
-
-        let reads = DispatchGroup()
-        let read = (output: Box(), errors: Box())
-        for (fd, box) in [(output[0], read.output), (errors[0], read.errors)] {
-            DispatchQueue.global().async(group: reads) {
-                box.data = readAll(fd)
-                close(fd)
+            later.after(grace) {
+                run.whileRunning {
+                    kill(-group, SIGKILL)
+                    _ = write(stopped[1], [1], 1)
+                }
             }
         }
-        reads.wait()
+
+        let read = readAll([output[0], errors[0]], until: stopped[0])
         // Waits for it to end without reaping it, so its pid, and with it the group's, stays this run's until the
         // timer can no longer act; then reaps it.
         var ended = siginfo_t()
@@ -107,7 +109,7 @@ public enum Program {
         while waitpid(pid, &status, 0) == -1 && errno == EINTR {}
         let exited = status & 0x7f == 0
         return Outcome(exitCode: exited ? (status >> 8) & 0xff : nil, signal: exited ? nil : status & 0x7f,
-                       output: read.output.data, errorOutput: read.errors.data, timedOut: timedOut)
+                       output: read[0], errorOutput: read[1], timedOut: timedOut)
     }
 
     /// The same, awaited: it runs on a global queue.
@@ -135,17 +137,30 @@ public enum Program {
         [home + "/.bun/bin", "/opt/homebrew/bin", "/usr/local/bin"]
     }
 
-    private static func readAll(_ fd: Int32) -> Data {
-        var data = Data()
+    /// What each of `fds` holds to its end, read as it comes, or once `stop` can be read, what has been written so far: a
+    /// program the limit cannot reach, as a service the script started in a group of its own, can hold them open for good.
+    private static func readAll(_ fds: [Int32], until stop: Int32) -> [Data] {
+        var data = fds.map { _ in Data() }
+        // As much as a pipe holds, so one read takes everything waiting in it.
         var buffer = [UInt8](repeating: 0, count: 65536)
-        while true {
-            let count = buffer.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
-            if count > 0 {
-                data.append(contentsOf: buffer[0..<count])
-            } else if count == 0 || errno != EINTR {
-                return data
+        var watched = (fds + [stop]).map { pollfd(fd: $0, events: Int16(POLLIN), revents: 0) }
+        while watched.dropLast().contains(where: { $0.fd >= 0 }) {
+            guard poll(&watched, nfds_t(watched.count), -1) > 0 else {
+                if errno == EINTR { continue }
+                break
             }
+            for index in fds.indices where watched[index].fd >= 0 && watched[index].revents != 0 {
+                let count = buffer.withUnsafeMutableBytes { Darwin.read(fds[index], $0.baseAddress, $0.count) }
+                if count > 0 {
+                    data[index].append(contentsOf: buffer[0..<count])
+                } else if count == 0 || errno != EINTR {
+                    // Ended: poll passes over a descriptor below zero.
+                    watched[index].fd = -1
+                }
+            }
+            if watched[fds.count].revents != 0 { break }
         }
+        return data
     }
 
     /// Whether the run has ended, and whether the limit ended it, shared with the timer.
@@ -173,9 +188,5 @@ public enum Program {
                 return expired
             }
         }
-    }
-
-    private final class Box: @unchecked Sendable {
-        var data = Data()
     }
 }

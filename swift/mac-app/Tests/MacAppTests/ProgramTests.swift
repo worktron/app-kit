@@ -94,6 +94,26 @@ func isRunning(_ pid: pid_t) -> Bool {
         #expect(outcome.signal == SIGKILL)
     }
 
+    /// A service the script starts in a process group of its own, with the script's output, is out of the limit's reach:
+    /// the app is answered all the same, with what was read.
+    @Test func aServiceThatKeepsTheOutputOpenDoesNotKeepTheAppWaiting() throws {
+        let service = folder.appendingPathComponent("service")
+        let later = HandLater()
+        let run = BackgroundRun("/bin/sh", ["-c", "set -m; echo read so far; echo and this >&2; sleep 600 & echo $! > '\(service.path).part'; mv '\(service.path).part' '\(service.path)'"], later: later)
+        #expect(later.waitForNext())
+        #expect(waitForFile(service))
+        let pid = try #require(pid_t(String(contentsOf: service, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
+        defer { kill(pid, SIGKILL) }
+        #expect(getpgid(pid) == pid, "the service is in a group of its own")
+        later.runNext()
+        #expect(later.waitForNext())
+        later.runNext()
+        let outcome = try #require(try run.outcome(within: 20), "the app is still waiting past the limit")
+        #expect(outcome.timedOut)
+        #expect(outcome.outputText == "read so far\n")
+        #expect(outcome.errorText == "and this\n")
+    }
+
     /// A pipe of the app's that is not marked close-on-exec is not passed on: another run's output held open by
     /// this program would keep that run waiting.
     @Test func itInheritsOnlyItsThreeDescriptors() throws {
