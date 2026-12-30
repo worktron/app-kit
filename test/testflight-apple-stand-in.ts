@@ -307,15 +307,19 @@ function setPlist(file: string, key: string, value: string) {
 /**
  * What `tauri ios build` writes into the app's Info.plist before it builds, read in its CLI's source at 2.12.1 and 2.13.1
  * (crates/tauri-cli/src/mobile/ios/build.rs and mod.rs): the config's version, cut to three numbers, or the build number's
- * when the config has none, then every entry of the project's Info.plist and Info.ios.plist.
+ * when the config has none, then every entry of the project's Info.plist, its Info.ios.plist and the one the config names,
+ * with tauri.ios.conf.json over tauri.conf.json.
  */
 function mergeInfo(cwd: string, buildNumber: string) {
   const folder = join(cwd, 'src-tauri');
-  const named = (JSON.parse(readFileSync(join(folder, 'tauri.conf.json'), 'utf8')) as { version?: string }).version ?? buildNumber;
+  type Config = { version?: string; bundle?: { iOS?: { infoPlist?: string } } };
+  const configs = ['tauri.ios.conf.json', 'tauri.conf.json'].filter((name) => existsSync(join(folder, name))).map((name) => JSON.parse(readFileSync(join(folder, name), 'utf8')) as Config);
+  const named = configs.find((config) => config.version)?.version ?? buildNumber;
+  const plists = ['Info.plist', 'Info.ios.plist', ...configs.flatMap((config) => config.bundle?.iOS?.infoPlist ?? []).slice(0, 1)];
   const version = named.endsWith('.json') ? (JSON.parse(readFileSync(join(folder, named), 'utf8')) as { version: string }).version : named;
   const [major, minor = '0', patch = '0'] = version.replace(/[-+].*/, '').split('.');
   setPlist(join(cwd, APP_INFO_FILE), 'CFBundleShortVersionString', `<string>${major}.${minor}.${patch}</string>`);
-  for (const name of ['Info.plist', 'Info.ios.plist'].filter((file) => existsSync(join(folder, file)))) {
+  for (const name of plists.filter((file) => existsSync(join(folder, file)))) {
     for (const [, key, value] of readFileSync(join(folder, name), 'utf8').matchAll(/<key>([^<]+)<\/key>\s*(<(?:string>[^<]*<\/string|true\/|false\/)>)/g)) setPlist(join(cwd, APP_INFO_FILE), key!, value!);
   }
 }

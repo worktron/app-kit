@@ -244,6 +244,18 @@ describe("what Tauri writes into the app's Info.plist beside the build number", 
     expect(git(app, 'status', '--porcelain')).toBe('');
   });
 
+  test("the iPhone config's own version, and the plist it names, are put back too", async () => {
+    raise({
+      'src-tauri/tauri.ios.conf.json': JSON.stringify({ version: '0.4.0', bundle: { iOS: { infoPlist: 'phone.plist' } } }),
+      'src-tauri/phone.plist': plist('\t<key>CFBundleDisplayName</key>\n\t<string>On the phone</string>\n'),
+    });
+    const stand = apple();
+    expect((await runUpload(stand)).code).toBe(0);
+    expect(stand.during.info).toContain('<string>0.4.0</string>');
+    expect(stand.during.info).toContain('<string>On the phone</string>');
+    expect(git(app, 'status', '--porcelain')).toBe('');
+  });
+
   test('an edit made during the build survives, and what Tauri wrote around it is still put back', async () => {
     raise();
     const stand = apple();

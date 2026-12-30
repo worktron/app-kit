@@ -331,7 +331,7 @@ async function watchApp(url: string, state: string, options: WatchOptions): Prom
   const renewFrom = newestExpires ? Date.parse(newestExpires) - RENEW_BEFORE_EXPIRY_MS : NaN;
   if (renewFrom > now()) expiryCheckAt = new Date(renewFrom).toISOString();
   // Its number is spent, so main's head cannot go up again under it: only a landing, which has the next number, can.
-  const refused = newest === count ? undefined : listed.find((b) => b.number === count);
+  const refused = newest === count ? undefined : listed.find((b) => b.number === count && refusedByApple(b.processingState));
   if (refused) return failed('processing', `held: Apple refused ${at}: its processing ended ${refused.processingState}; held until main moves`, true);
   const mainLine = (await git(['rev-list', '--first-parent', head])).out.split('\n');
   const newestCommit =

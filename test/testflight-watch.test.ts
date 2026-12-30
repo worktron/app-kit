@@ -360,6 +360,13 @@ describe('a build Apple refused after its upload', () => {
     expect(record().failure).toMatchObject({ commit: refused, held: true });
   });
 
+  test("main's own build that Apple took is never called refused, though a higher build stands beside it", async () => {
+    asc.builds.push({ number: '1', states: ['VALID'] }, { number: '40', states: ['VALID'] });
+    await pass();
+    expect(logLines()).toEqual([`${at(START)} skipped: App Store Connect's newest build 40 is above main's count 1; uploads resume when main passes it`]);
+    expect(failures).toBe(0);
+  });
+
   test('an app whose every build was refused uploads its next landing, saying so', async () => {
     asc.builds.push({ number: '1', states: ['INVALID'] });
     const next = commit(origin, { 'README.md': 'docs\n' });
