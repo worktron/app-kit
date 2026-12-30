@@ -10,8 +10,8 @@
 //! been on screen for five minutes (`Timing`): it downloads and puts the newer version in place, then asks the page
 //! whether a restart would lose anything (`__APP_KIT_MAY_RESTART__`, which the kit's update line installs: no hold from
 //! holdNewBuild, nothing entered), and restarts into it in the background with the window still closed, so the next
-//! time the person opens it the update line says the app updated (relaunch.rs). A window on screen, a page that holds
-//! it or says nothing, waits; the log names each decision, and each wait once, then once an hour.
+//! time the person opens it the update line says the app updated (relaunch.rs). A window on screen, a popup window of a
+//! page's still open, a page that holds it or says nothing, waits; the log names each decision, and each wait once, then once an hour.
 //!
 //! An app turns this on with `plugins.updater` in its tauri.conf.json, the public key and the releases' address that
 //! `app-kit mac key` prints, and nothing in its shell: the window registers Tauri's updater itself. A build that is not
@@ -268,6 +268,9 @@ pub(crate) enum Wait {
     Entered,
     /// The page did not say it may restart: a page built before it, one reloading, or one stuck.
     NoAnswer,
+    /// A window one of the app's pages opened is still open, hidden or minimized. A restart would close it with anything
+    /// typed in it, and only the main window's page is asked what would be lost.
+    PopupOpen,
     /// The app itself is at work on something (`Site::may_restart`).
     #[cfg(any(target_os = "windows", test))]
     App,
@@ -290,12 +293,14 @@ pub(crate) enum Step {
 
 /// What the window sees when it looks: how long no window has been on screen (none while one is), whether a newer
 /// version is found or already installed by itself, whether something is under way (an install, a question to the
-/// page, a restart, or an install Update started), and how long ago installing by itself last failed.
+/// page, a restart, or an install Update started), whether a window one of its pages opened is open, on the Mac alone,
+/// and how long ago installing by itself last failed.
 pub(crate) struct Look {
     pub(crate) away_for: Option<Duration>,
     pub(crate) found: bool,
     pub(crate) installed: bool,
     pub(crate) busy: bool,
+    pub(crate) popup_open: bool,
     pub(crate) failed_ago: Option<Duration>,
 }
 
@@ -309,7 +314,7 @@ pub(crate) fn next_step(look: &Look, timing: &Timing) -> Step {
         return Step::Wait(Wait::AwayBriefly);
     }
     if look.installed {
-        return Step::AskPage;
+        return if look.popup_open { Step::Wait(Wait::PopupOpen) } else { Step::AskPage };
     }
     if look.failed_ago.is_some_and(|ago| ago < timing.ask_every) {
         return Step::Wait(Wait::Failed);
@@ -359,6 +364,7 @@ pub(crate) fn wait_line(wait: Wait, waits: &str, timing: &Timing) -> String {
         Wait::Held => format!("{waits}: the page holds it (holdNewBuild, or reloadsItself false)"),
         Wait::Entered => format!("{waits}: the page holds something the person entered"),
         Wait::NoAnswer => format!("{waits}: the page did not say it may, as a page on a kit before this never does, so it waits for Update"),
+        Wait::PopupOpen => format!("{waits}: a popup window of the app is still open"),
         #[cfg(any(target_os = "windows", test))]
         Wait::App => format!("{waits}: the app is at work on something that must not be cut short"),
         #[cfg(any(target_os = "windows", test))]
@@ -828,6 +834,12 @@ fn on_screen<R: Runtime>(app: &AppHandle<R>) -> bool {
     app.webview_windows().values().any(|window| window.is_visible().unwrap_or(true) && !window.is_minimized().unwrap_or(false))
 }
 
+/// Whether a window one of the app's pages opened is open, on screen or not.
+#[cfg(target_os = "macos")]
+fn popup_open<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.webview_windows().keys().any(|label| crate::is_opened(label))
+}
+
 /// One look: asks the releases once an hour, notes since when no window has been on screen, and takes the next step
 /// toward installing by itself, logging what it waits on.
 #[cfg(target_os = "macos")]
@@ -851,6 +863,7 @@ pub(crate) fn look<R: Runtime>(app: &AppHandle<R>) {
             found: found.is_some(),
             installed: by_itself.installed.is_some(),
             busy: by_itself.installing || by_itself.asking_page || by_itself.restarting || by_itself.pressed_install,
+            popup_open: popup_open(app),
             failed_ago: by_itself.failed_at.map(|at| now.duration_since(at)),
         };
         let step = next_step(&look, &updates.timing);
@@ -1003,7 +1016,7 @@ fn ask_page<R: Runtime>(app: &AppHandle<R>) {
     std::thread::spawn(move || page_answered(&app, page_answer(&app).as_deref()));
 }
 
-/// Restarts quietly on the page's "yes" with no window on screen, or logs what it waits on.
+/// Restarts quietly on the page's "yes" with no window on screen and no popup window open, or logs what it waits on.
 #[cfg(target_os = "macos")]
 fn page_answered<R: Runtime>(app: &AppHandle<R>, answer: Option<&str>) {
     let now = Instant::now();
@@ -1015,7 +1028,9 @@ fn page_answered<R: Runtime>(app: &AppHandle<R>, answer: Option<&str>) {
     if by_itself.restarting {
         return;
     }
-    match page_allows(answer, on_screen) {
+    // Looked at again, since the page may have opened one while it was asked.
+    let allowed = page_allows(answer, on_screen).and_then(|()| if popup_open(app) { Err(Wait::PopupOpen) } else { Ok(()) });
+    match allowed {
         Ok(()) => {
             by_itself.restarting = true;
             drop(by_itself);
@@ -1134,9 +1149,21 @@ mod tests {
     fn look(away_for: Option<u64>, found: bool, installed: bool, busy: bool, failed_ago: Option<u64>) -> Step {
         let minutes = |m: u64| Duration::from_secs(m * 60);
         next_step(
-            &Look { away_for: away_for.map(minutes), found, installed, busy, failed_ago: failed_ago.map(minutes) },
+            &Look { away_for: away_for.map(minutes), found, installed, busy, popup_open: false, failed_ago: failed_ago.map(minutes) },
             &TIMING,
         )
+    }
+
+    // A popup that is hidden or minimized: the release still goes in place, and only the restart waits.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_release_in_place_waits_to_restart_while_a_popup_window_is_open() {
+        let away = Some(TIMING.away_for);
+        let look = |installed: bool, popup_open: bool| next_step(&Look { away_for: away, found: !installed, installed, busy: false, popup_open, failed_ago: None }, &TIMING);
+        assert_eq!(look(true, true), Step::Wait(Wait::PopupOpen));
+        assert_eq!(look(true, false), Step::AskPage);
+        assert_eq!(look(false, true), Step::Install);
+        assert_eq!(wait_line(Wait::PopupOpen, &mac_waits("0.2.0", true), &TIMING), "version 0.2.0 is installed and waits to restart: a popup window of the app is still open");
     }
 
     #[cfg(target_os = "macos")]

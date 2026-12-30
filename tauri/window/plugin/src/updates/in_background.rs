@@ -328,6 +328,7 @@ pub(super) fn look<R: Runtime>(app: &AppHandle<R>) {
             found: found.is_some(),
             installed: held.downloaded.is_some(),
             busy: held.working() || held.pressed,
+            popup_open: false,
             failed_ago: held.failed_at.map(|at| now.duration_since(at)),
         };
         let step = step(&look, held.off, held.tried.is_some() && held.tried == found, &timing);

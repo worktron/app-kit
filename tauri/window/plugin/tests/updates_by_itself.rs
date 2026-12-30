@@ -2,7 +2,8 @@
 // app bundle: published while the app runs, it is found when the window comes forward, waits while the window is on
 // screen, is offered no more while it is withdrawn, starts installing once the window has been closed for the time `Site::update_test` gives, waits again when
 // the window is opened while it downloads, installs once the window is closed again, waits while the page holds the
-// restart, and restarts quietly once the page says it may, through a stand-in for macOS's opener that records what it
+// restart, waits on while a popup window of the page's is open though the page says it may, and restarts quietly once
+// that is closed, through a stand-in for macOS's opener that records what it
 // was asked. Then the app as the restart opens it, with the arguments the stand-in recorded, keeps its window closed and
 // tells the page it updated. Last, from the old version again, the page's Update pressed before any newer version was
 // found asks the releases, installs the release published meanwhile and restarts into it in front.
@@ -31,7 +32,7 @@ mod mac {
 
     use base64::Engine;
     use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSApplication, NSScreen, NSWindowStyleMask};
+    use objc2_app_kit::{NSApplication, NSScreen, NSWindow, NSWindowStyleMask};
     use objc2_foundation::{NSPoint, NSRect};
     use tauri::webview::PageLoadEvent;
     use tauri::{ActivationPolicy, Manager, Url, WebviewUrl, Wry};
@@ -132,15 +133,25 @@ mod mac {
         a.origin.x < b.origin.x + b.size.width && b.origin.x < a.origin.x + a.size.width && a.origin.y < b.origin.y + b.size.height && b.origin.y < a.origin.y + a.size.height
     }
 
+    fn hide(window: &NSWindow) {
+        window.setStyleMask(NSWindowStyleMask::Borderless);
+        window.setFrameOrigin(NSPoint::new(OFF_SCREEN, OFF_SCREEN));
+        window.setAlphaValue(0.0);
+        window.setIgnoresMouseEvents(true);
+    }
+
     fn put_off_screen() {
         on_main(|mtm| {
             for window in NSApplication::sharedApplication(mtm).windows().iter() {
-                window.setStyleMask(NSWindowStyleMask::Borderless);
-                window.setFrameOrigin(NSPoint::new(OFF_SCREEN, OFF_SCREEN));
-                window.setAlphaValue(0.0);
-                window.setIgnoresMouseEvents(true);
+                hide(&window);
             }
         });
+    }
+
+    /// The plugin calls this with a popup's window while it is still hidden, on the main thread.
+    fn hide_from_every_screen(ns_window: *mut std::ffi::c_void) {
+        // SAFETY: the plugin hands over the NSWindow Tauri built, alive for this call, on the main thread.
+        hide(unsafe { &*(ns_window as *const NSWindow) });
     }
 
     /// Stops the test when a window of the test's is on any screen, or would be once shown.
@@ -195,6 +206,12 @@ mod mac {
             let body = "<!doctype html><title>Updates by itself</title><script>window.__APP_KIT_MAY_RESTART__ = () => window.answer || 'held';</script><p>The app's page</p>";
             ("text/html; charset=utf-8", body.as_bytes().to_vec())
         })
+    }
+
+    /// The site's scheme and host, as the log names it.
+    fn address(window: &tauri::WebviewWindow<Wry>) -> String {
+        let url = window.url().unwrap();
+        format!("{}://{}", url.scheme(), url.host_str().unwrap())
     }
 
     /// What the page answers to `script`, as JSON.
@@ -254,7 +271,7 @@ mod mac {
                 }
             })
             .build();
-        let site = Site::new(address.clone()).scheme(SCHEME).update_test(UpdateTest {
+        let site = Site::new(address.clone()).scheme(SCHEME).on_window_opened(hide_from_every_screen).update_test(UpdateTest {
             program: program(),
             opener: opener(),
             look_every: Duration::from_millis(100),
@@ -408,8 +425,33 @@ mod mac {
             }
             println!("ok: the installed release waits to restart while the page holds it");
 
-            QUITS.store(true, Ordering::SeqCst);
+            // A popup window of the page's, hidden with the app as ⌘H hides it. Then the page says yes.
+            // wry stops the app when the window a page's window.open comes from is on no screen, so the main window, hidden
+            // all the while, is on one until the popup is open.
+            if window.is_visible().ok() != Some(false) {
+                finish(1, "failed: the main window was not hidden before the popup opened");
+            }
+            on_main(|mtm| {
+                for window in NSApplication::sharedApplication(mtm).windows().iter() {
+                    window.setFrameOrigin(NSPoint::new(100.0, 100.0));
+                }
+            });
+            window.eval("window.open('/popup', 'popup', 'popup,width=300,height=200')").unwrap();
+            wait_for_line(&format!("opened a window of the app's own, opened-1, for a popup of {}", address(&window)));
+            put_off_screen();
+            let popup = app.get_webview_window("opened-1").unwrap();
+            wait_until("the popup never showed", || popup.is_visible().ok() == Some(true));
+            hold_off_screen("once the popup opened");
+            popup.hide().unwrap();
             window.eval("window.answer = 'yes'").unwrap();
+            wait_for_line(&format!("version {AFTER} is installed and waits to restart: a popup window of the app is still open"));
+            if record().exists() {
+                finish(1, "failed: the app restarted with a popup window open");
+            }
+            println!("ok: the installed release waits to restart while a popup window is open, though the page says it may");
+
+            QUITS.store(true, Ordering::SeqCst);
+            popup.close().unwrap();
             wait_for_line(&restart_line);
             hold_off_screen("as the app restarted");
             // The app quits now; the test reads what the restart asked of the opener.
