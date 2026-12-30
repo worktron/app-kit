@@ -397,6 +397,20 @@ import Testing
         #expect(copies == 2)
     }
 
+    @Test func aWindowClosedAndOpenedAgainSaysCopyAndLightsNothing() {
+        let window = AppWindow(size: CGSize(width: 600, height: 400), minimum: CGSize(width: 400, height: 300), name: nil, title: "test") { Color.clear }
+        // What a click on a copy box leaves, without the general pasteboard, which is the person's.
+        window.panelState.copied = "bun install"
+        window.panelState.pointerOver = "box"
+        window.pointer.moved(to: .zero)
+        window.pointer.moved(to: CGPoint(x: 0, y: PointerIntent.travel))
+        #expect(window.panelState.selected == AnyHashable("box"))
+        // The window's own close button.
+        window.performClose(nil)
+        #expect(window.panelState.copied == nil)
+        #expect(window.panelState.selected == nil)
+        #expect(!window.pointer.travelled)
+    }
 
     @Test func aPointerThatHasNotTravelledLightsNothing() {
         let pointer = WindowPointer()

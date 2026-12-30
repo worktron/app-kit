@@ -76,6 +76,14 @@ public final class AppWindow: NSWindow {
     /// The key AppKit saves a named window's place under.
     static func savedKey(_ name: String) -> String { "NSWindow Frame \(name)" }
 
+    /// Closed and kept, for an app that opens it again: nothing stays lit, every copy box says "copy" again, and the pointer's
+    /// next report is where it rests.
+    public override func close() {
+        super.close()
+        pointer.reset()
+        panelState.reset()
+    }
+
     public override func sendEvent(_ event: NSEvent) {
         if event.type == .keyDown {
             pointer.reset()
