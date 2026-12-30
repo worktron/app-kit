@@ -209,6 +209,24 @@ test('an error from the plugin comes in the web’s words, then the end', async 
   expect(l.ends()).toBe(1);
 });
 
+test('a microphone that stopped partway hands over the words it heard, then the reason, then one end', async () => {
+  const p = plugin();
+  const order: string[] = [];
+  const r = new AppRecognition({ invoke: p.invoke, every: p.every });
+  r.onresult = (e) => order.push(`${e.results[0].isFinal ? 'final' : 'partial'}: ${e.results[0][0].transcript}`);
+  r.onerror = (e) => order.push(`error: ${e.error}`);
+  r.onend = () => order.push('end');
+  r.start();
+  await p.letStart(11);
+  p.heard.words = 'call the school about';
+  await p.ask();
+  Object.assign(p.heard, { words: 'Call the school about Friday.', ended: true, error: 'audio-capture' });
+  await p.ask();
+  expect(order).toEqual(['partial: call the school about', 'final: Call the school about Friday.', 'error: audio-capture', 'end']);
+  expect(p.polling()).toBe(false);
+  expect(p.named('start_dictation').length).toBe(1);
+});
+
 test('a start the plugin refuses, as anywhere but an iPhone, is an error and an end', async () => {
   const l = listen(plugin());
   const r = new AppRecognition({ invoke: () => Promise.reject(new Error('dictation through Apple’s speech recognizer is on the iPhone only')) });

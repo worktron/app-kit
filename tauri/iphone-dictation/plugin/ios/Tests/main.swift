@@ -112,6 +112,113 @@ do {
     check("an error is read with the end", state.heard(token), Heard(words: "", ended: true, error: "not-allowed"))
 }
 
+// The microphone stopped by something other than the person: a call, Siri, a headset.
+
+check("a call or Siri taking the microphone stops the dictation", microphoneStop(.interrupted), "a call, Siri or another app took the microphone")
+check("the microphone given back starts nothing", microphoneStop(.interruptionOver), nil as String?)
+check("a headset change that stops the engine stops the dictation", microphoneStop(.deviceChanged(engineRunning: false)), "the microphone changed, as when a headset connects or comes off")
+check("a device change the engine runs on through changes nothing", microphoneStop(.deviceChanged(engineRunning: true)), nil as String?)
+
+do {
+    let state = DictationState()
+    let token = state.start()
+    _ = state.running(token)
+    state.take(partial("call the school about"), for: token)
+    check("a microphone that stopped ends the audio, as a stop does", state.microphoneStopped(token), true)
+    check("and is not started again", state.mayRun(token), false)
+    check("a second notice of it does nothing", state.microphoneStopped(token), false)
+    check("the words still being worked out count, until the last", state.live(token), true)
+    state.take(final("Call the school about Friday."), for: token)
+    state.finish(token, error: nil)
+    check("the words are kept, with the web's name for a microphone that failed as the reason",
+          state.heard(token), Heard(words: "Call the school about Friday.", ended: true, error: "audio-capture"))
+}
+
+do {
+    let state = DictationState()
+    let token = state.start()
+    _ = state.running(token)
+    state.take(partial("half a sentence"), for: token)
+    _ = state.microphoneStopped(token)
+    state.finish(token, error: "no-speech")
+    check("Apple's own error after it keeps the words and the reason the microphone gave",
+          state.heard(token), Heard(words: "half a sentence", ended: true, error: "audio-capture"))
+    let next = state.start()
+    _ = state.running(next)
+    state.finish(next, error: nil)
+    check("the next dictation starts with no reason left over", state.heard(next), Heard(words: "", ended: true, error: nil))
+}
+
+do {
+    let state = DictationState()
+    let token = state.start()
+    _ = state.running(token)
+    // iOS's notice of a call names no dictation, and Apple's task can end right behind it.
+    check("a call's notice is for the dictation in force", state.interruptionCame(), token)
+    check("which ends when the notice reaches the queue", state.interruptionReached(token, listening: token), true)
+    state.finish(token, error: "no-speech")
+    check("with the reason though Apple's task ended right behind it", state.heard(token).error, "audio-capture")
+}
+
+do {
+    let state = DictationState()
+    let token = state.start()
+    let noticed = state.interruptionCame()
+    check("a call as the microphone is being turned on leaves it coming on", state.running(token), true)
+    check("and ends it when the notice reaches it", state.interruptionReached(noticed, listening: token), true)
+    state.finish(token, error: nil)
+    check("with the reason too", state.heard(token), Heard(words: "", ended: true, error: "audio-capture"))
+}
+
+do {
+    let state = DictationState()
+    // One notice with the microphone still being turned on, one with it on, each reaching the queue after a newer start.
+    for on in [false, true] {
+        let older = state.start()
+        if on { _ = state.running(older) }
+        let noticed = state.interruptionCame()
+        let newer = state.start()
+        _ = state.running(newer)
+        check("a call's notice never ends a newer dictation (\(on ? "microphone on" : "being turned on"))", state.interruptionReached(noticed, listening: newer), false)
+        check("which goes on (\(on ? "microphone on" : "being turned on"))", state.mayRun(newer), true)
+    }
+}
+
+do {
+    let state = DictationState()
+    let token = state.start()
+    _ = state.running(token)
+    // Dictation is off in Settings, so the first try is refused and a second turns the microphone on again.
+    _ = state.interruptionCame()
+    check("a call during the second try keeps its microphone off", state.running(token), false)
+    state.finish(token, error: nil)
+    check("and the end the plugin then gives it has the reason", state.heard(token), Heard(words: "", ended: true, error: "audio-capture"))
+}
+
+do {
+    let state = DictationState()
+    let token = state.start()
+    _ = state.running(token)
+    state.take(partial("half a sentence"), for: token)
+    _ = state.microphoneStopped(token)
+    // Answering the call covers the app before the last words come.
+    check("the app going to the background after a call took the microphone turns off what is left", state.cancel(nil), true)
+    check("and keeps the words and the reason", state.heard(token), Heard(words: "half a sentence", ended: true, error: "audio-capture"))
+}
+
+do {
+    let state = DictationState()
+    let token = state.start()
+    _ = state.running(token)
+    _ = state.stop(token)
+    check("a call after the person stopped changes nothing", state.microphoneStopped(token), false)
+    state.finish(token, error: nil)
+    check("so their stop ends with no error", state.heard(token).error, nil as String?)
+    let waiting = state.start()
+    check("nor does one before the microphone is on", state.microphoneStopped(waiting), false)
+    check("which still may start", state.mayRun(waiting), true)
+}
+
 // Errors, as the web names them.
 
 check("dictation off in Settings", dictationErrorName(domain: speechErrorDomain, code: 201, message: "x"), "service-not-allowed")

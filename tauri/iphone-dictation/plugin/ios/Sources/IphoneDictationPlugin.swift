@@ -130,6 +130,48 @@ private func tearDown(_ why: String) {
     log("start \(l.token): microphone off (\(why))")
 }
 
+/// The microphone of `l` stopped by itself, which `state` already holds: the dictation ends as a stop does. The audio ends,
+/// the task gives its last words, and the page reads them with the reason. Queue only.
+private func endWithLastWords(_ l: Listening, _ why: String) {
+    log("start \(l.token): \(why), so it ends with the last words")
+    stopAudio(l)
+    queue.asyncAfter(deadline: .now() + lastWordsWait) {
+        guard listening === l else { return }
+        log("start \(l.token): no last words came, so it ends with those it has")
+        state.finish(l.token, error: nil)
+        tearDown("the last words did not come")
+    }
+}
+
+/// Hear from iOS when the microphone is taken or changes. Once, for the app's life.
+private func watchMicrophone() {
+    let center = NotificationCenter.default
+    center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: nil) { note in
+        guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+        guard let why = microphoneStop(type == .began ? .interrupted : .interruptionOver) else {
+            log("what took the microphone gave it back; nothing starts by itself")
+            return
+        }
+        let noticed = state.interruptionCame()
+        queue.async {
+            if let l = listening, state.interruptionReached(noticed, listening: l.token) { endWithLastWords(l, why) }
+        }
+    }
+    // Posted on the engine's own thread, where it must not be let go of, so the queue does the rest.
+    center.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: nil) { note in
+        let changed = note.object as? AVAudioEngine
+        queue.async {
+            guard let l = listening, l.engine === changed else { return }
+            guard let why = microphoneStop(.deviceChanged(engineRunning: l.engine.isRunning)) else {
+                log("start \(l.token): the microphone changed and is still on, so it goes on")
+                return
+            }
+            if state.microphoneStopped(l.token) { endWithLastWords(l, why) }
+        }
+    }
+}
+
 private func fail(_ token: Int64, _ error: String) {
     log("start \(token): failed: \(error)")
     state.finish(token, error: error)
@@ -233,6 +275,8 @@ private func listen(_ token: Int64, lang: String?, plain: Bool) {
         return
     }
     guard state.running(token) else {
+        // Ends one stopped during the retry below, whose first try had the microphone on, so no end is still to come.
+        state.finish(token, error: nil)
         tearDown("stopped while it started")
         return
     }
@@ -246,6 +290,10 @@ private func listen(_ token: Int64, lang: String?, plain: Bool) {
 private func recognized(_ l: Listening, lang: String?, result: SFSpeechRecognitionResult?, error: Error?) {
     // A task torn down or replaced, such as the first try before the retry, says nothing more.
     guard listening === l else { return }
+    // Apple's task can end before iOS's notice of the call or headset that stopped the engine comes: the engine says it.
+    if error != nil || result?.isFinal == true, !l.engine.isRunning, state.microphoneStopped(l.token) {
+        log("start \(l.token): the microphone had stopped by itself when Apple's recognizer ended")
+    }
     if let result = result {
         var paused = false
         if #available(iOS 18.0, *), !result.isFinal {
@@ -357,6 +405,9 @@ public class IphoneDictationPlugin: Plugin {
 @_cdecl("init_plugin_iphone_dictation")
 func initPlugin() -> Plugin {
     if backgroundObserver == nil {
+        #if !targetEnvironment(simulator)
+        watchMicrophone()
+        #endif
         backgroundObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil
         ) { _ in

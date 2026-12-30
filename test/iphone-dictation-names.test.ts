@@ -6,6 +6,7 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'fs';
 import { join } from 'path';
+import { STOP_WAIT } from '../tauri/iphone-dictation';
 import { COMMANDS, LOG_PREFIX, PLUGIN } from '../tauri/iphone-dictation/names';
 
 const plugin = join(import.meta.dir, '../tauri/iphone-dictation/plugin');
@@ -64,6 +65,18 @@ test('the Simulator’s stand-in is only in a Simulator build', () => {
   expect(standIn).toBeGreaterThan(simulatorOnly);
   expect(standIn).toBeLessThan(otherwise);
   expect(rules).not.toContain('standIn');
+});
+
+test('a microphone taken by a call or Siri, or stopped by a headset change, is watched for and ends the dictation', () => {
+  expect(swift).toContain('forName: AVAudioSession.interruptionNotification');
+  expect(swift).toContain('forName: .AVAudioEngineConfigurationChange');
+  expect(swift.match(/func initPlugin\(\)[\s\S]*/)![0]).toContain('watchMicrophone()');
+  // Held on the thread that heard the notice, before the queue, and one stopped as it turns on is given its end.
+  expect(swift).toMatch(/let noticed = state\.interruptionCame\(\)\s+queue\.async \{\s+if let l = listening, state\.interruptionReached\(noticed, listening: l\.token\)/);
+  expect(swift).toMatch(/guard state\.running\(token\) else \{[^}]*state\.finish\(token, error: nil\)/);
+  // The reason is a name the page's onerror documents, and the wait for the last words is the page's own.
+  expect(rules).toContain('microphoneError = "audio-capture"');
+  expect(Number(rules.match(/let lastWordsWait: TimeInterval = (\d+)/)![1]) * 1000).toBe(STOP_WAIT);
 });
 
 test('the app going to the background and a page starting to load turn the microphone off', () => {

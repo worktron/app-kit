@@ -58,6 +58,31 @@ enum StopAction: Equatable {
     case ended
 }
 
+/// What iOS says happened to the microphone while a dictation listens.
+enum MicrophoneNotice: Equatable {
+    /// A call, Siri or another app took the audio.
+    case interrupted
+    /// What took it gave it back.
+    case interruptionOver
+    /// The microphone's hardware changed, as when a headset connects or comes off. iOS stops the engine for a change
+    /// of sample rate or channels, and leaves it running through one it can take.
+    case deviceChanged(engineRunning: Bool)
+}
+
+/// Why the microphone stopped, for the log, or nil when the dictation goes on. It is never turned on again by itself:
+/// a microphone that comes back after a call is the person's to start.
+func microphoneStop(_ notice: MicrophoneNotice) -> String? {
+    switch notice {
+    case .interrupted: return "a call, Siri or another app took the microphone"
+    case .deviceChanged(engineRunning: false): return "the microphone changed, as when a headset connects or comes off"
+    case .interruptionOver, .deviceChanged(engineRunning: true): return nil
+    }
+}
+
+/// How long a dictation whose microphone stopped waits for the last words before it ends with those it has, the same
+/// wait a page gives its own stop (STOP_WAIT in index.ts). The page did not ask for this end, so it times nothing.
+let lastWordsWait: TimeInterval = 3
+
 /// One dictation at a time, each start with its token. Stop, cancel, the app going to the background, a page load and
 /// a newer start each make the token stale, and a stale token turns nothing on: a permission answer that comes back
 /// after the person left starts no microphone. Every method takes the lock, so any thread may call it.
@@ -69,6 +94,8 @@ final class DictationState {
     private var running = false
     private var ended = true
     private var error: String?
+    /// The reason a microphone that stopped by itself gave, which the end reports over whatever Apple's task ends with.
+    private var microphoneError: String?
 
     private func locked<T>(_ body: () -> T) -> T {
         lock.lock()
@@ -85,6 +112,7 @@ final class DictationState {
             running = false
             ended = false
             error = nil
+            microphoneError = nil
             return token
         }
     }
@@ -118,11 +146,45 @@ final class DictationState {
         }
     }
 
+    /// The microphone of the dictation `token` stopped, and not because anyone asked: it ends as a stop does, waiting for
+    /// the last words, and then says `audio-capture`, the web's name for a microphone that failed. True when its
+    /// microphone was on, and the caller turns it off and ends the audio.
+    func microphoneStopped(_ token: Int64) -> Bool {
+        locked { holdMicrophoneStopped(token) }
+    }
+
+    private func holdMicrophoneStopped(_ token: Int64) -> Bool {
+        guard token == self.token, running, !ended, !stopped else { return false }
+        stopped = true
+        microphoneError = "audio-capture"
+        return true
+    }
+
+    /// iOS's notice of an interruption came, which names no dictation: the one in force has lost its microphone. Held at
+    /// once, since the end of Apple's task may already wait on the queue and would end it with no reason. Returns the
+    /// token in force, for `interruptionReached`.
+    func interruptionCame() -> Int64 {
+        locked {
+            _ = holdMicrophoneStopped(token)
+            return token
+        }
+    }
+
+    /// That notice reaches the queue, where the dictation `listening` holds the microphone: whether it ends. Only the one
+    /// in force when the notice came does, which may have been turning its microphone on still and is asked again.
+    func interruptionReached(_ noticed: Int64, listening: Int64) -> Bool {
+        locked {
+            guard noticed == listening, listening == token else { return false }
+            return holdMicrophoneStopped(listening) || microphoneError != nil
+        }
+    }
+
     /// End the dictation `token`, or whichever is in force when `token` is nil (the app going to the background, a page
     /// load). Returns whether one was in force, and so needs its microphone turned off.
     func cancel(_ token: Int64?) -> Bool {
         locked {
             guard token == nil || token == self.token, !ended || running else { return false }
+            if !ended { error = microphoneError }
             stopped = true
             ended = true
             running = false
@@ -141,7 +203,7 @@ final class DictationState {
     func finish(_ token: Int64, error: String?) {
         locked {
             guard token == self.token, !ended || running else { return }
-            if !ended { self.error = error }
+            if !ended { self.error = microphoneError ?? error }
             ended = true
             running = false
             stopped = true

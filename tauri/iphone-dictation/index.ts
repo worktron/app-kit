@@ -46,6 +46,8 @@ export interface AppRecognitionResultEvent {
 /**
  * What `onerror` gets. `error` is the web's name where there is one (`not-allowed`, `service-not-allowed`,
  * `audio-capture`, `language-not-supported`, `no-speech`, `network`, `aborted`), or the system's own words.
+ * `audio-capture` also ends a dictation whose microphone stopped partway, for a call, Siri or a headset connected or
+ * taken off, after a last `onresult` with the words it heard.
  */
 export interface AppRecognitionErrorEvent {
   error: string;
