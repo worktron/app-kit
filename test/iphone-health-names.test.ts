@@ -119,8 +119,11 @@ test('the send refuses redirects and asks iOS for time to finish', () => {
 });
 
 test('Health’s watcher answers every call, its errors included', () => {
-  const watcher = swift.match(/HKObserverQuery\(sampleType[\s\S]*?healthStore\.execute\(query\)/)![0];
+  const watcher = swift.match(/HKObserverQuery\(sampleType[\s\S]*?start: healthStore\.execute/)![0];
   expect(watcher.match(/completionHandler\(\)/g)!.length).toBe(2);
+  // Each of iOS's two refusals, the query's error and the wakes', is told to the send rules, which register again.
+  expect(watcher).toContain('if watching.fail(query) { failed() }');
+  expect(swift).toMatch(/will not wake the app for new[^\n]*\n\s*failed\(\)/);
 });
 
 test('the phone is marked as unlocked since it started whenever iOS says its data is readable', () => {

@@ -292,9 +292,44 @@ protocol HealthKeeping: AnyObject {
 }
 
 protocol HealthWatcher {
-    /// Register Health's watcher and ask iOS to wake the app for new samples. Called once per process, and again when an
-    /// address is given after one was cleared, which turned the wakes off.
-    func register()
+    /// Register Health's watcher and ask iOS to wake the app for new samples. Called once per process, again when an
+    /// address is given after one was cleared, which turned the wakes off, and again after `failed`, which it calls, on
+    /// any thread, each time iOS refuses either.
+    func register(failed: @escaping () -> Void)
+}
+
+/// The one query that watches Health for a kind, kept for the life of the process unless iOS fails it: then the next
+/// start puts a new one in its place. The failed one is stopped only then, since iOS never says whether a query it gave
+/// one error still runs.
+final class WatchingQuery<Query: AnyObject> {
+    private let lock = NSLock()
+    private var query: Query?
+    private var failed = false
+
+    /// Start a query when none runs or the last one failed, which is stopped first. `start` and `stop` are Health's.
+    func startIfNeeded(make: () -> Query, start: (Query) -> Void, stop: (Query) -> Void) {
+        lock.lock()
+        if query != nil, !failed {
+            lock.unlock()
+            return
+        }
+        let old = query
+        let new = make()
+        query = new
+        failed = false
+        lock.unlock()
+        if let old = old { stop(old) }
+        start(new)
+    }
+
+    /// Mark `query` failed. False for one already replaced, whose error says nothing about the one that runs now.
+    func fail(_ query: Query) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard self.query === query else { return false }
+        failed = true
+        return true
+    }
 }
 
 /// What a sync's log lines call its kind and its samples.
@@ -402,7 +437,8 @@ final class HealthSync<Store: HealthStore> {
 
     /// Register the watcher once an address is saved, the saved state can be read and Health's question has been answered:
     /// at plugin start, after the page's start, at the first unlock after a restart and as the app comes to the front.
-    /// A watcher registered before the answer fails and never runs again in that process, so `answered` false waits.
+    /// A watcher registered before the answer fails, so `answered` false waits; one iOS refuses all the same is registered
+    /// again the next time this is asked.
     func watchIfReady(dataAvailable: Bool, answered: Bool) {
         queue.async { self.watchOnQueue(dataAvailable: dataAvailable, answered: answered) }
     }
@@ -411,7 +447,13 @@ final class HealthSync<Store: HealthStore> {
         guard !watching, dataAvailable, answered, keeping.address != nil else { return }
         watching = true
         log("watching Health for new \(words.kind)")
-        watcher.register()
+        watcher.register {
+            self.queue.async {
+                guard self.watching else { return }
+                self.watching = false
+                self.log("iOS refused the watch on Health's \(self.words.kind), so it starts again at the next return to the front")
+            }
+        }
     }
 
     /// Whether an address is saved. Answers on the coordinator's queue.

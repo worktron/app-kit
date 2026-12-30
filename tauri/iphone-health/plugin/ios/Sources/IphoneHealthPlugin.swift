@@ -224,14 +224,15 @@ private final class SavedState: HealthKeeping {
 
 /// Health calls the watcher when new samples of its type reach the phone, waking the app in the background for them at
 /// most as often as `frequency`, and also once at every launch. Each call is answered when its sync ends, failures
-/// included. Registered again after its kind's address was cleared, it keeps its one query and turns the wakes back on.
+/// included. Registered again after its kind's address was cleared, it keeps its one query and turns the wakes back on;
+/// registered again after iOS failed that query, it starts a new one.
 private final class TypeWatcher: HealthWatcher {
     private let type: HKSampleType
     private let frequency: HKUpdateFrequency
     private let words: HealthWords
     private let log: (String) -> Void
     private let wake: (@escaping () -> Void) -> Void
-    private var query: HKObserverQuery?
+    private let query = WatchingQuery<HKObserverQuery>()
 
     init(type: HKSampleType, frequency: HKUpdateFrequency, words: HealthWords, log: @escaping (String) -> Void, wake: @escaping (@escaping () -> Void) -> Void) {
         self.type = type
@@ -241,27 +242,28 @@ private final class TypeWatcher: HealthWatcher {
         self.wake = wake
     }
 
-    func register() {
+    func register(failed: @escaping () -> Void) {
         let log = self.log
         let words = self.words
         let wake = self.wake
-        if query == nil {
-            let query = HKObserverQuery(sampleType: type, predicate: nil) { _, completionHandler, error in
+        let watching = self.query
+        watching.startIfNeeded(make: {
+            HKObserverQuery(sampleType: type, predicate: nil) { query, completionHandler, error in
                 if let error = error {
                     log("Health's watcher failed: \(error.localizedDescription)")
+                    if watching.fail(query) { failed() }
                     completionHandler()
                     return
                 }
                 wake { completionHandler() }
             }
-            self.query = query
-            healthStore.execute(query)
-        }
+        }, start: healthStore.execute, stop: healthStore.stop)
         healthStore.enableBackgroundDelivery(for: type, frequency: frequency) { ok, error in
             if ok {
                 log("iOS will wake the app for new \(words.kind)")
             } else {
                 log("iOS will not wake the app for new \(words.kind): \(error?.localizedDescription ?? "no reason given"); the app sends when it opens")
+                failed()
             }
         }
     }

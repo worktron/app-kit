@@ -165,7 +165,12 @@ final class FakeKeeping: HealthKeeping {
 
 final class FakeWatcher: HealthWatcher {
     var registered = 0
-    func register() { registered += 1 }
+    /// Says iOS refused the newest registration.
+    var fail: () -> Void = {}
+    func register(failed: @escaping () -> Void) {
+        registered += 1
+        fail = failed
+    }
 }
 
 struct Rig<Store: HealthStore> {
@@ -429,6 +434,39 @@ do {
     rig.sync.setAddress("https://hub.example.com/sleep", dataAvailable: true)
     rig.settle()
     check("the page's start after the answer registers the watcher", rig.watcher.registered == 1)
+}
+
+do {
+    let rig = Rig()
+    rig.sync.watchIfReady(dataAvailable: true, answered: true)
+    rig.settle()
+    rig.watcher.fail()
+    rig.settle()
+    check("a refused watcher is not registered again by itself", rig.watcher.registered == 1)
+    rig.sync.watchIfReady(dataAvailable: true, answered: true)
+    rig.settle()
+    check("the next return to the front registers a refused watcher again", rig.watcher.registered == 2, "\(rig.watcher.registered)")
+    rig.sync.watchIfReady(dataAvailable: true, answered: true)
+    rig.settle()
+    check("and only once while it is not refused again", rig.watcher.registered == 2, "\(rig.watcher.registered)")
+}
+
+do {
+    final class Query {}
+    let watching = WatchingQuery<Query>()
+    var started: [Query] = []
+    var stopped: [Query] = []
+    let start = { watching.startIfNeeded(make: { Query() }, start: { started.append($0) }, stop: { stopped.append($0) }) }
+    start()
+    start()
+    check("a watching query that runs is kept", started.count == 1 && stopped.isEmpty)
+    check("a watching query that fails is known for the one that runs", watching.fail(started[0]))
+    check("a failed watching query is left alone until the next start", started.count == 1 && stopped.isEmpty)
+    start()
+    check("the next start puts a new watching query in the failed one's place", started.count == 2 && stopped.count == 1 && stopped.first === started.first)
+    check("a replaced query's late error does not fail the one that runs", !watching.fail(started[0]))
+    start()
+    check("so the one that runs is kept", started.count == 2)
 }
 
 do {
