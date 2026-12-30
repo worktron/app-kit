@@ -69,6 +69,32 @@ export function stopRunning(signal: NodeJS.Signals): void {
   }
 }
 
+/**
+ * Stops every program this process started, for a command that is itself being stopped: the polite signal, up to
+ * `graceMs` for them to end, then the forced one to any still running, and gives back once none is. It holds this process
+ * until then, so nothing else of the command goes on meanwhile, such as its next step starting another program.
+ */
+export function stopRunningNow(graceMs: number): void {
+  const groups = [...running].flatMap((child) => child.pid ?? []);
+  const gone = (pid: number) => {
+    try {
+      return !process.kill(-pid, 0);
+    } catch {
+      // No such group, or only its ended programs, which this process has yet to be told of.
+      return true;
+    }
+  };
+  const wait = (ms: number) => {
+    const until = performance.now() + ms;
+    while (!groups.every(gone) && performance.now() < until) Bun.sleepSync(20);
+  };
+  stopRunning('SIGTERM');
+  wait(graceMs);
+  stopRunning('SIGKILL');
+  // The forced signal cannot be ignored; it takes a moment to land.
+  wait(1_000);
+}
+
 export const runCommand: Run = ([program = '', ...args], options = {}) =>
   new Promise((resolve) => {
     const kept = { out: '', stdout: '', stderr: '' };

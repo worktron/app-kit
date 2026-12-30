@@ -4,7 +4,7 @@
 // of its folder's files the watcher counts. Stand-ins for XcodeGen, xcodebuild, the keychain, 1Password, codesign,
 // altool and App Store Connect, in a real git repository reached over file://.
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runCommand } from '../command-line/run.ts';
 import { lock } from '../tauri/state.ts';
@@ -280,14 +280,38 @@ test('once the build is exported and checked, another upload can sign while this
   expect(existsSync(join(stand.named('/usr/bin/security create-keychain')[0]!.command.at(-1)!, '..'))).toBe(false);
 });
 
-test("stopped by the watcher's time limit mid-archive, the native upload stops the build and deletes its keychain and folder", async () => {
+/** Stops the native upload mid-archive as the watcher's time limit does; `how` is how the archive takes it. */
+async function stoppedMidArchive(how: string[] = []) {
   const marker = join(place.folder, 'hang-archive');
   const temporary = join(place.folder, 'tmp');
   mkdirSync(temporary);
-  const stopped = await runCommand(['caffeinate', '-i', 'bun', join(import.meta.dir, 'testflight-native-child.ts'), app, place.folder, marker], {
+  const stopped = await runCommand(['caffeinate', '-i', 'bun', join(import.meta.dir, 'testflight-native-child.ts'), app, place.folder, marker, ...how], {
     env: { ...process.env, TMPDIR: temporary, ...GIT_IDENTITY_ENV },
     output: (chunk) => (chunk.includes(`hanging ${marker}`) ? 0 : undefined),
   });
+  return { stopped, marker, temporary };
+}
+
+test('stopped while the build is still writing, the build ends first, and then everything it made is removed', async () => {
+  const { marker, temporary } = await stoppedMidArchive(['finishes']);
+  // It had its moment to end on the polite signal, and what it wrote then is gone with the rest.
+  expect(existsSync(`${marker}.ended`)).toBe(true);
+  expect(readdirSync(temporary).filter((name) => name.startsWith('app-kit-testflight-native-'))).toEqual([]);
+  expect(existsSync(signingLock())).toBe(false);
+});
+
+test('stopped with a folder that cannot be deleted, it says which, and still removes the rest', async () => {
+  const { stopped, temporary } = await stoppedMidArchive(['leaves a locked folder']);
+  const [left] = readdirSync(temporary).filter((name) => name.startsWith('app-kit-testflight-native-'));
+  const folder = join(temporary, left!);
+  chmodSync(join(folder, `${TV_TARGET}.xcarchive/locked`), 0o700);
+  expect(stopped.out).toContain(`[testflight] could not remove ${folder}: `);
+  expect(existsSync(join(folder, 'signing.keychain-db'))).toBe(false);
+  expect(existsSync(signingLock())).toBe(false);
+});
+
+test("stopped by the watcher's time limit mid-archive, the native upload stops the build and deletes its keychain and folder", async () => {
+  const { stopped, marker, temporary } = await stoppedMidArchive();
   expect(stopped.timedOut).toBe(true);
   expect(stopped.out).toContain('[testflight] stopped by SIGTERM; stopping the programs it started and removing the key');
   expect(Bun.spawnSync(['pgrep', '-f', marker]).stdout.toString()).toBe('');

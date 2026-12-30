@@ -188,6 +188,11 @@ export type Tv = Apple & {
   bundleId?: string;
   /** The archive hangs, printing a line with the marker, which also names the hanging process. */
   hangArchive?: string;
+  /**
+   * How the hanging archive takes being stopped: it goes on writing for a moment and then ends, saying so in
+   * `<marker>.ended`, or it leaves a folder no one can delete from in the archive. Ends at once when left out.
+   */
+  stopped?: 'finishes' | 'leaves a locked folder';
 };
 
 /** XcodeGen, xcodebuild and the keychain as the native upload meets them, beside the Tauri path's 1Password, codesign and altool. */
@@ -231,7 +236,12 @@ export function tv(app: string, builds: StandInBuild[], options: Tv = {}) {
       during.tools = Object.fromEntries(readdirSync(tools).map((name) => [name, readlinkSync(join(tools, name))]));
       const archive = command[command.indexOf('-archivePath') + 1]!;
       const derived = command[command.indexOf('-derivedDataPath') + 1]!;
-      if (options.hangArchive) return runCommand(['sh', '-c', `echo "[stand-in] hanging ${options.hangArchive}"; while :; do sleep 1; done # ${options.hangArchive}`], runOptions);
+      const stopped = {
+        none: '',
+        finishes: `trap 'sleep 0.3; mkdir -p "${archive}" && echo late > "${archive}/late"; echo ended > "${options.hangArchive}.ended"; exit 1' TERM; `,
+        'leaves a locked folder': `mkdir -p "${archive}/locked"; echo built > "${archive}/locked/file"; chmod 500 "${archive}/locked"; `,
+      }[options.stopped ?? 'none'];
+      if (options.hangArchive) return runCommand(['sh', '-c', `${stopped}echo "[stand-in] hanging ${options.hangArchive}"; while :; do sleep 1; done # ${options.hangArchive}`], runOptions);
       if (options.build === 'compile') return answer(exit(65, `${cwd}/${TV_TARGET}/Home.swift:3:5: error: cannot find 'x' in scope\n** ARCHIVE FAILED **\n`));
       const number = command.find((argument) => argument.startsWith('CURRENT_PROJECT_VERSION='))!.split('=')[1]!;
       for (const where of [join(archive, 'Products/Applications'), join(derived, 'Build/Intermediates.noindex/ArchiveIntermediates/Couch/InstallationBuildProductsLocation/Applications')]) {

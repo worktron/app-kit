@@ -80,7 +80,7 @@ import {
   nativeSigningSettings,
   PROJECT_YML,
 } from './native.ts';
-import { runCommand, STOP_SIGNALS, stopRunning, type Run } from '../../command-line/run.ts';
+import { runCommand, STOP_SIGNALS, stopRunningNow, type Run } from '../../command-line/run.ts';
 
 export { buildEnv, pngOpacities, STOP_SIGNALS };
 
@@ -93,6 +93,11 @@ const MAKE_CERTIFICATE = `make it as app-kit's README, TestFlight, "The distribu
 const IPA_FOLDER = 'src-tauri/gen/apple/build/arm64';
 export const PROCESSING_LIMIT_MS = 30 * 60 * 1000;
 const POLL_MS = 30_000;
+/**
+ * How long the build has to end by itself when the upload is stopped. Shorter than the five seconds the watcher gives the
+ * upload before it ends it by force (command-line/run.ts), so the removals after it have the rest.
+ */
+const STOPPED_BUILD_GRACE_MS = 2_000;
 /** The states Apple's processing ends in when it refuses a build: testers never get it, and its number is spent. */
 export const refusedByApple = (processingState: string) => processingState === 'FAILED' || processingState === 'INVALID';
 /** What the upload says when Apple refused the build after it went up, which the watcher reads as one only a landing clears. */
@@ -120,9 +125,23 @@ const cleanups = new Set<() => void>();
 /** Keeps `cleanup` for a stop by signal, and gives the function that runs it once and forgets it. */
 function cleanupOnStop(cleanup: () => void): () => void {
   cleanups.add(cleanup);
-  return () => {
-    if (cleanups.delete(cleanup)) cleanup();
-  };
+  return cleanupNow(cleanup);
+}
+
+/** The kept `cleanup`, run once and forgotten. */
+const cleanupNow = (cleanup: () => void) => () => {
+  if (cleanups.delete(cleanup)) cleanup();
+};
+
+/** Runs each removal, saying one that fails, so it never stops the ones after it. */
+function removeEach(say: (line: string) => void, removals: { what: string; remove: () => void }[]): void {
+  for (const { what, remove } of removals) {
+    try {
+      remove();
+    } catch (error) {
+      say(`could not remove ${what}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
 }
 
 /** Whether altool refused the upload because App Store Connect already holds this build number. */
@@ -285,8 +304,8 @@ export type UploadOptions = {
 
 /**
  * Uploads, as the module's comment says. Stopped by a signal, as the watcher's time limit stops it, it stops the
- * programs it started, each in a process group of its own that the watcher's signal does not reach, removes its
- * temporary folders and puts the plists back, then exits 1.
+ * programs it started, each in a process group of its own that the watcher's signal does not reach, waits until they have
+ * ended, removes its temporary folders and puts the plists back, then exits 1.
  */
 export async function upload(options: UploadOptions): Promise<0 | 1 | 3> {
   const say = options.fail ?? ((line: string) => console.error(`[testflight] ${line}`));
@@ -296,13 +315,9 @@ export async function upload(options: UploadOptions): Promise<0 | 1 | 3> {
   const build: BuildStarted = { started: false };
   const onSignal = (signal: NodeJS.Signals) => {
     say(`stopped by ${signal}; stopping the programs it started and removing the key`);
-    stopRunning('SIGTERM');
-    for (const cleanup of cleanups) {
-      cleanups.delete(cleanup);
-      cleanup();
-    }
-    stopRunning('SIGKILL');
-    // After the build is stopped for good, so it cannot write the app again.
+    // Before anything is removed, so nothing it is still writing is left behind.
+    stopRunningNow(STOPPED_BUILD_GRACE_MS);
+    removeEach(say, [...cleanups].map((cleanup) => ({ what: 'everything the upload made', remove: cleanupNow(cleanup) })));
     if (build.started) removeAppsNow(iphoneApps(options.cwd, home));
     process.exit(1);
   };
@@ -600,19 +615,35 @@ async function nativeUploadSteps(options: UploadOptions, started: BuildStarted):
   const keychain = join(folder, 'signing.keychain-db');
   let keychainMade = false;
   // What another signing build on this Mac waits for, let go as soon as this one has signed.
-  const letGo = cleanupOnStop(() => {
-    if (keychainMade) {
-      const left = deleteKeychain(keychain);
-      if (left) say(left);
-    }
-    if (existsSync(signingLock) && readFileSync(signingLock, 'utf8') === String(process.pid)) rmSync(signingLock, { force: true });
-  });
+  const letGo = cleanupOnStop(() =>
+    removeEach(say, [
+      {
+        what: `the build's keychain ${keychain}`,
+        remove: () => {
+          const left = keychainMade ? deleteKeychain(keychain) : null;
+          if (left) say(left);
+        },
+      },
+      {
+        what: `the signing lock ${signingLock}`,
+        remove: () => {
+          if (existsSync(signingLock) && readFileSync(signingLock, 'utf8') === String(process.pid)) rmSync(signingLock, { force: true });
+        },
+      },
+    ]),
+  );
   // The folder holds the .ipa, so it stays until the upload ends.
-  const removeFolder = cleanupOnStop(() => {
-    // After the build is stopped for good, so it cannot write the app again.
-    if (started.started) removeAppsNow(appsBelow(folder));
-    rmSync(folder, { recursive: true, force: true });
-  });
+  const removeFolder = cleanupOnStop(() =>
+    removeEach(say, [
+      {
+        what: folder,
+        remove: () => {
+          if (started.started) removeAppsNow(appsBelow(folder));
+          rmSync(folder, { recursive: true, force: true });
+        },
+      },
+    ]),
+  );
   let ipa: string;
   try {
     const security = async (...args: string[]) => {
