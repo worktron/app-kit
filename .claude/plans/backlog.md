@@ -2014,3 +2014,14 @@ To reproduce: a people file with a task that takes a whole visit, such as readin
 
 Goal: the budget still ends a task that is going nowhere, without making a person hurry one that is going well.
 Done when: the worker's plan says which it is, a count the person is not shown until the last few acts, a larger default, or a budget counted from acts that changed nothing, and a test in test/people.test.ts holds what the person is told; the README's line on `acts` says how to size it for a long task.
+
+## show-opened-but-failed · Fault: showLink answers "failed" for a link it did open, when the window cannot be raised
+Written by: app-kit/extension-links-and-icons-recover
+
+A fault, not an idea, read in the code and not seen happen. In `show()` in extension/worker/show.js, a link that no tab shows opens with `chrome.tabs.create`, and then `raise(windowId)` brings its window forward inside the same `try`. When Chrome refuses the raise (`windows.get` or `windows.update` rejects, as for a window that closes or changes at that moment), the `catch` answers `{ how: "failed" }` though the tab is already open. A caller that takes "failed" as a sign to open the link another way, as Beeline does by starting Chrome with it, then opens it a second time.
+
+How often: very rare, a gap of milliseconds between the two calls; no count. Not the same as the fault fixed in the extension-links-and-icons-recover thread, where the tab already showing the link could not be brought forward and nothing opened.
+
+To reproduce: in extension/test/show.test.ts, add a window with a tab on another address, have `spyOn(chrome.windows, 'update')` reject once, and call `showLink('https://example.com/inbox')`: it answers "failed" and the stand-in holds a tab on that address.
+
+Done when: a link whose tab opened is answered "new-tab" though its window could not be raised, held by a test that fails on the old code, and the fixture's copy matches.
