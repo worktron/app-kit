@@ -10,7 +10,8 @@
 // makes the key that signs it. The icons part draws every icon an app ships from
 // its drawings. The Android part builds a Tauri app and starts it on a headless
 // emulator, and the Play part uploads an Android build to Google Play's internal
-// testing. The google part sets a demo Google account's inbox and calendar
+// testing. The people part has AI testers play an app's made-up people and
+// writes the run's record. The google part sets a demo Google account's inbox and calendar
 // for an app's verification and demo videos. The Apple TV part runs an Apple TV
 // app's tests on a silent Simulator and installs it on the paired Apple TV.
 
@@ -21,8 +22,8 @@ import packageJson from '../package.json'
 
 // Each part loads only when its command is asked for, after its arguments are checked here, so help, --version and
 // wrong usage start in the time Bun itself takes, and one part's dependencies never slow another's command.
-// test/command.test.ts runs wrong usage from a kit that holds no other part. extension dashboard and google are the
-// commands whose parts read their own arguments, so they load those parts first.
+// test/command.test.ts runs wrong usage from a kit that holds no other part. extension dashboard, google and people are
+// the commands whose parts read their own arguments, so they load those parts first.
 
 const USAGE = `app-kit <part> <command>
 
@@ -192,6 +193,32 @@ const USAGE = `app-kit <part> <command>
                               Info.plist lines; refuses when the key exists
   mac sparkle <folder>        copy the kit's pinned Sparkle.framework into <folder>, an
                               app's Contents/Frameworks, downloading and checking it once
+  people serve <people file> <run folder> [--no-record] [--only <person>]...
+                              serve the app of a project's AI testers: start its seeded
+                              serve command, open a hidden browser for each of the people
+                              its people file names, all on one address, make each one's
+                              locked folder in <run folder>, which is new and outside every
+                              checkout, and print "ready <address>"; stops on SIGTERM, when
+                              start is done, or when the run's time is up. Refuses, before
+                              anything starts, a checkout with changes or a commit not on
+                              origin's default branch, unless --no-record or --only says
+                              the run is for trying and writes no record
+  people start <run folder>   start each person's agent on this Mac's Claude Code sign-in,
+                              never an API key, once their first task can come; wait for
+                              everyone, then stop the app; exits 1 when anyone did not
+                              hand in their report, which ends the run for all
+  people act <run folder> <person> <act file>
+                              do one act at the app and print what the person is told; the
+                              one command an agent may run
+  people findings <run folder> [--check]
+                              write findings.md: every problem, task given up and stumble,
+                              worst first, each waiting for its outcome; --check changes
+                              nothing and exits 1 while one has none
+  people record <run folder>  add the run to .claude/plans/ai-tester-runs.md in the checkout
+                              it was served from, landing nothing; exits 1 and writes
+                              nothing unless everyone in the people file played every task
+                              to its end, every finding has an outcome, and the commit was
+                              on origin's default branch when the run began
   play upload                 from a Tauri app's checkout: build its Android App Bundle
                               signed with its upload key from 1Password's TestFlight vault,
                               numbered one past every build Google Play holds, and put it
@@ -599,6 +626,7 @@ async function main(args: string[]) {
   if (part === 'iphone' && (await iphone(rest))) return
   if (part === 'iphone-simulator' && (await iphoneSimulator(rest))) return
   if (part === 'mac' && (await mac(rest))) return
+  if (part === 'people' && (await (await import('../web/people/command.ts')).people(rest))) return
   if (part === 'play' && (await play(rest))) return
   if (part === 'testflight' && (await testflight(rest))) return
   if (part === 'updates' && (await updates(rest))) return

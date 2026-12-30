@@ -18,6 +18,7 @@
     "./web/push/server": "./web/push/server.ts",
     "./web/push/vite": "./web/push/vite.js",
     "./web/push/worker.js": "./web/push/worker.js",
+    "./web/people": "./web/people/index.ts",
     "./web/undo/server": "./web/undo/server.ts",
     "./web/undo/table": "./web/undo/table.ts",
     "./look": "./look/index.ts",

@@ -279,11 +279,13 @@ Done when: a plain web page's section label and an extension page's `.label` dra
 
 ## persona-timeline · `app-kit web drive` waits with no taps and writes a timeline, and Sightline drives with it
 
-Goal: `app-kit web drive` (v0.46.1) drives an app's seeded server headless from a steps file, with goto, click, fill, waitFor, signIn, clockAt, advance, read and shot, cookies, a time zone, a locale and an app's own init script, and Getter makes its store screenshots with it. What the `persona-driver` ticket asked for and it still lacks: a step that waits a set time with no taps (for a persona who sits through a whole call, as urge-surfer's experience plan needs), and a timeline file per run (each step, its screenshot, the time on the page's clock) with flags for a screen that waits forever, a stretch where nothing on screen changes, and the same line shown twice. Sightline still runs its own `scripts/persona-look.ts`; the kit's driver was shown to give the same screens on Sightline's main 59d9b14 (identical trees and image bytes), but Sightline is on app-kit v0.23.0 and was not moved.
+Goal: `app-kit web drive` (v0.46.1) drives an app's seeded server headless from a steps file, and still lacks a timeline file per run: each step, its screenshot, the time on the page's clock, with flags for a screen that waits forever, a stretch where nothing on screen changes, and the same line shown twice. Sightline still runs its own `scripts/persona-look.ts`; the kit's driver was shown to give the same screens on Sightline's main 59d9b14 (identical trees and image bytes), but Sightline is on app-kit v0.23.0 and was not moved.
 
-Shape: a `wait` step and a timeline written beside the images, in web/drive.ts, held by web/e2e/drive.e2e.ts. Sightline upgrades to the kit, points its walk-through at `app-kit web drive`, and deletes its own driver and its test.
+What AI people needed of it is answered: they play through `app-kit people` (README "AI testers"), where a person waits with no taps (`wait`, up to ten minutes) and their acts.jsonl holds each act, its pictures, the time and what the app held. So a persona who sits through a whole call, as urge-surfer's experience plan needs, takes that, and only a scripted run needs a `wait` step here.
 
-Done when: a steps file with a wait writes a timeline whose flags each fire on a test page made to show them, held by app-kit's tests; Sightline's walk-through runs on app-kit's driver and its scripts/persona-look.ts is gone.
+Shape: a `wait` step and a timeline written beside the images, in web/drive.ts, held by web/e2e/drive.e2e.ts. Sightline moves to `app-kit people` for its walk-through, or to `app-kit web drive`, and deletes its own driver and its test.
+
+Done when: a steps file with a wait writes a timeline whose flags each fire on a test page made to show them, held by app-kit's tests; Sightline's walk-through runs on one of the kit's two and its scripts/persona-look.ts is gone.
 Do not touch: the persona files and serve commands, which stay each project's own.
 
 ## gate-refused-account · The sign-in gate shows a signed-in stranger that their account is not allowed
@@ -1220,12 +1222,12 @@ To reproduce: start `bun run app-kit mac release` in an app's clean main checkou
 
 What would fix it: a place in line rather than a race, either a queue at the worker door that the release joins and waits in, or a priority that lets a release (rare, and waited on by a person) take the next free worker ahead of gate jobs. Raising the wait alone only moves the give-up later.
 
-## web-drive-press-pdf · `app-kit web drive` presses keys, reads a PDF the page opens, and screenshots a pane that scrolls
+## web-drive-press-pdf · `app-kit web drive` reads a PDF the page opens, and screenshots a pane that scrolls
 Written by: matter/attorney-simulation
 
-Goal: a persona walk-through driven by `app-kit web drive` (v0.95.0) can do what a person at the screen does. Matter's attorney simulation (2026-12-04, three personas, about 90 runs) hit five limits, each of which left a finding unconfirmed or cost runs:
+Goal: a persona walk-through driven by `app-kit web drive` (v0.95.0) can do what a person at the screen does. Matter's attorney simulation (2026-12-04, three personas, about 90 runs) hit five limits, each of which left a finding unconfirmed or cost runs. For AI people two are answered by `app-kit people` (README "AI testers"): they press keys (`press`), and they see pictures only, so no tree repeats for them. What is left is reading a PDF, for them and for a steps file, and the rest for a steps file alone:
 
-1. **No key press.** A search box that runs on Return cannot be submitted, so three personas reported "search does nothing" and none of it could be judged. A `press` step (a key, optionally a target) is needed, as `signInByCode` already presses Enter in tests.
+1. **No key press in a steps file.** A search box that runs on Return cannot be submitted, so three personas reported "search does nothing" and none of it could be judged. A `press` step (a key, optionally a target) is needed, as `signInByCode` already presses Enter in tests.
 2. **A PDF draws blank.** Headless Chromium has no PDF viewer: a document opened in a frame drew white, and going to the file's address stopped with "Download is starting". A `read` of a PDF (its text, and an image of its first page) would let a persona check a figure against its statement.
 3. **`read` saves the window, not the whole page.** The README says `read` saves "the whole page", but an app that scrolls inside its own pane (most app layouts) gets only the visible 1280 by 900; everything below came from the tree alone. Either a screenshot of the scrolled pane, or the README saying what it saves.
 4. **A click on text that is not there waits 30 seconds** and ends the run, which cost one persona 2 of 12 runs. It could fail at once with the closest matches.
@@ -1430,9 +1432,11 @@ Written by: collider/shop-owner-walkthrough
 
 Collider's first persona walk-through (2026-12-20) found three things a person does that `app-kit web drive` can't, since it clicks only by role and name or by visible text and has no scroll step. A React Flow handle (a div with an aria-label and no role) can't be clicked, so no arrow can be drawn; an empty part of a canvas can't be clicked to let go of a selection; and a side panel that scrolls on its own shows only its top in each screenshot, so the agents read what was lower from the printed tree and clicked paragraphs to bring it into view. Graph links named with their age ("just now") also stopped matching after a minute.
 
+For AI people this is answered: under `app-kit people` (README "AI testers") a person taps any point of the picture and scrolls the panel under their last tap or at a point. What is left is the same for a steps file, which a store's screenshots and a scripted walk-through still use. No act there drags, so an arrow still can't be drawn by dragging.
+
 What it would build: a target by label (`{ "label": "Draw an edge from Orders" }`, Playwright's getByLabel), a click at a point of an element (`"at": [10, 10]`), and a `scrollTo` step that scrolls an element into view inside its own scroll container before a read.
 
-Goal: an agent driving an app headless can do what a person does with the pointer, so a walk-through reports the app's problems and not the driver's.
+Goal: a steps file driving an app headless can do what a person does with the pointer, so a walk-through reports the app's problems and not the driver's.
 Done when: the kit's drive browser test clicks an element by its label, clicks at a point inside an element, and reads a screenshot after scrolling a panel to an element below its fold.
 
 ## provider-refusal-says-no-account · Fault: an uninvited Google or Microsoft sign-in is told "did not finish" instead of that its address has no account

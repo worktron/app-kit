@@ -4,7 +4,7 @@ The baseline every app of ours ships with, written once instead of copied from t
 
 | Folder | Import names | What it holds |
 | --- | --- | --- |
-| `web/` | `app-kit/web`, `.../server`, `.../first-paint`, `.../push/server`, `.../push/vite`, `.../playwright`, `.../playwright-webkit` | Web apps: the web client kit, the MUI theme for each look, its sign-in gate and the provider interface the gate takes, the server's sending of the built page, a Vite plugin for the first frame, notifications for a web app on the Home Screen with their worker and the server's sending, and the steps browser tests share. |
+| `web/` | `app-kit/web`, `.../server`, `.../first-paint`, `.../push/server`, `.../push/vite`, `.../playwright`, `.../playwright-webkit` | Web apps: the web client kit, the MUI theme for each look, its sign-in gate and the provider interface the gate takes, the server's sending of the built page, a Vite plugin for the first frame, notifications for a web app on the Home Screen with their worker and the server's sending, the steps browser tests share, and AI testers who play an app's made-up people (`app-kit people`, its people file typed by `.../people`). |
 | `extension/` | `app-kit/extension/...` | Browser extensions: the worker files Chrome loads, the Amazon requests never sent among them, the plain look's stylesheet for their pages, the native host, the test harness. |
 | `tauri/` | `app-kit/tauri/sign-in`, `.../sign-in/server`, `app-kit/tauri/iphone-notifications`, `.../iphone-notifications/server`, `app-kit/tauri/iphone-sign-in`, `app-kit/tauri/iphone-dictation`, `app-kit/tauri/iphone-health`, `app-kit/tauri/calls`, `.../calls/server`, `app-kit/tauri/haptics`, `app-kit/tauri/window`, `app-kit/tauri/playwright` | Mac and iPhone apps built with Tauri: a window onto the hosted site, with the plugin the shell builds and the Mac menu bar; desktop sign-in through the browser, with its server routes; iPhone notifications through Apple's push service, with the plugin the shell builds and the server's sending; iPhone sign-in in Apple's sign-in sheet, with its plugin; iPhone dictation with punctuation through Apple's speech recognizer, with its plugin; the sleep in Apple Health, and the heart rate for an app that asks, sent to the app's server, with its plugin; an iPhone that rings with its own call screen for a call on the app's website, with its plugin and the server's push; the iPhone's vibrations, a light tick, an error buzz and a tick once per crossing of a line, over Tauri's own haptics plugin; the `app-kit iphone run` command, which builds the app and starts it on a Simulator or a paired iPhone, with at most two Simulators on the Mac at once, each shut down 10 minutes after its app starts; the `app-kit iphone-simulator quiet` command, which keeps a simulator silent and boots it without its wallpaper and widgets; the `app-kit testflight` commands, which upload an iPhone build after each landing; the `app-kit mac` commands, which publish a Mac release every installed copy updates itself to; the bridge faked for browser tests. |
 | `swift/` | the Swift files of `swift/menu-bar`, `swift/mac-app` and `swift/updates`, built by the app | Mac apps built in Swift: the menu bar theme, with its panel, pieces, tokens and bundled font, and a window's pieces and controls in the plain look; and the Mac app package: the log, launch at login, the Dock icon while a window is open, the native messaging host, the build for About, the refresh after wake and a program run with a time limit; and updates from the app's own signed feed, with `app-kit mac release` publishing to a GitHub repository or a folder its server serves; and an Apple TV app's tests on a silent Simulator and its install on the TV, `app-kit apple-tv check` and `apple-tv install`. |
@@ -562,7 +562,64 @@ After each step the run waits until the page is settled: no request in flight, t
 
 At the three App Store sizes the page runs as the app's iPhone build, with `fakeTauri` and the iPhone user agent from `app-kit/tauri/playwright`, so an app that draws differently inside its iPhone app draws those screens. The images start at the app's content: a browser has no status bar and gives the page no safe-area insets. Apple's specifications page (read 2026-11-06) names the medium iPhone display as required and still takes the 6.9-inch, so an app may write both; a store's images are made again by the command in seconds, so an app keeps its steps files in git and its images in an ignored folder.
 
-A project offers persona walk-throughs with three things, named in a Personas section of its AGENTS.md: its persona files (`.claude/personas/*.md`), a command that serves the seeded app on a free port and prints `ready <address>` (Sightline's `scripts/persona-app.ts` is the example), and this command. A serve script that starts the run with a pipe, and should take the browser with it when it ends, sets `APP_KIT_DRIVE_STOP_WHEN_PARENT_ENDS=on`; it is off by default, since an agent's shell gives the run no input and watching would end it at once.
+For AI testers who see pictures only and share one day, see [AI testers](#ai-testers). A project offers persona walk-throughs with three things, named in a Personas section of its AGENTS.md: its persona files (`.claude/personas/*.md`), a command that serves the seeded app on a free port and prints `ready <address>` (Sightline's `scripts/persona-app.ts` is the example), and this command. A serve script that starts the run with a pipe, and should take the browser with it when it ends, sets `APP_KIT_DRIVE_STOP_WHEN_PARENT_ENDS=on`; it is off by default, since an agent's shell gives the run no input and watching would end it at once.
+
+### AI testers
+
+`app-kit people` has AI testers play an app's made-up people: each one is an agent that sees pictures of the screen and nothing else, never the page's text, taps and types as that person would, and says after every act what they think it did. The app stays open between two acts, so what is misread builds up as it does for a person, and several people share one served app and one day, so one can wait for what another does. What each of them thought is kept beside what the app really held. At the end their problems are one list, every line of which needs an outcome, and a whole run on the app's main becomes a section of the project's `.claude/plans/ai-tester-runs.md`. Use `app-kit web drive` for a store's screenshots; use this to learn where people stumble.
+
+A project supplies four things: its persona files, its command that serves the seeded app (it prints `ready <address>` on a line of its own and stops on SIGTERM), a people file, and a script in its `package.json` that names the command, such as `"people": "app-kit people"`. The people file, in the checkout:
+
+```ts
+// .claude/personas/people.ts
+import { definePeople } from 'app-kit/web/people'
+
+export default definePeople({
+  app: 'Clinic',
+  serve: ['bun', 'scripts/persona-app.ts'],
+  people: {
+    'front-desk': { persona: '.claude/personas/front-desk.md', cookies: [{ name: 'test-person', value: 'front-desk' }] },
+    doctor: {
+      persona: '.claude/personas/doctor.md',
+      cookies: [{ name: 'test-person', value: 'doctor' }],
+      tasks: { 1: { after: { person: 'front-desk', task: 2 } }, 3: { acts: 40 } },
+    },
+  },
+  truth: async ({ person, address }) => (await fetch(`${address}/api/day`, { headers: { cookie: `test-person=${person}` } })).json(),
+})
+```
+
+- **A persona file** says who the person is, then `## Scenarios` with their tasks as a numbered list, each in the words of their own life. Only what is above that heading reaches their agent as a file, and the tasks one at a time. What a task should teach them goes in an answers file beside it (`front-desk-answers.md`), which nothing here reads; a persona file that still holds an answer (a `Should learn:` or `Today:` line) is refused, since a person who has read what they should learn reports having learned it.
+- **A task that comes after another person's** (`after`) is handed over only once that one is finished or given up. The waiting person's record then gets a line saying which task let it come and what the app really held at that moment. Tasks that would wait for each other in a circle are refused at the start. `minutesBefore` lets real minutes pass before a task, and `acts` is the most acts they spend on one, 20 unless given.
+- **Their way in** is `cookies` on the app's address, a `link` (`/invite/abc`) their first screen opens at, or `prepare`, called with their browser's context before its first page. `devices` is `phone`, `computer` (the default) or both, the first in hand at the start.
+- **`truth`** is what is really so in the app for a person now, asked before and after each act for the record.
+- **`buying`** is for an app that sells something: which taps buy what. Only then are its people told of buying, and asked whether they would really buy a thing before they do. **`designer: true`** has a designer look at pictures picked by rule once everyone is done, and adds what they would send back.
+- **`outside`**, **`picture`** and **`arrives`** are the made-up page or picture to show in place of another site's, and what reaches a person off the screen, such as an email with a code. Without them another site is a plain page with its name. No other site is ever reached, and no sound plays.
+- **`minutes`** is the most a run may take, 120 unless given, and **`model`** a name from the kit's table or a model's id, the best unless given.
+
+A run, with the run folder a new one outside every checkout:
+
+1. `app-kit people serve .claude/personas/people.ts <run folder>`, started detached with its output to a log. It serves the app, opens a hidden browser per person, writes each one's locked folder, and prints `ready <address>`. What the app's own command prints is in `serve.log`.
+2. `app-kit people start <run folder>` starts each person's agent once their first task can come, waits for everyone, then stops the app. When one ends without handing in their report, the run ends for all.
+3. `app-kit people findings <run folder>` writes `findings.md`: each problem handed in, task given up and screen that confused someone badly, worst first. Check each against its picture, the record and the code, and give each an outcome: `ticket <id>`, `fixed <sha>`, `thread <project/name>`, `same as <n>` or `dropped: <why>`. `--check` fails while one has none.
+4. `app-kit people record <run folder>` writes the run's section into the checkout it was served from, and lands nothing.
+
+```
+## 2026-12-28 03:41 -05:00 · run on a7d2636f8
+Commit: <the full sha the served app was built from>
+People: front-desk 41 acts, doctor 96 acts
+Findings: 2: 1 ticket, 1 dropped
+- stopped · front-desk · <what went wrong> · ticket <id>
+- hesitated · doctor · <what went wrong> · dropped: <why>
+Took: 48 minutes
+```
+
+- **What counts.** The record is written only when everyone in the people file was played, every task ended in finished or given up, each person opened their pictures and handed in their report, every finding has an outcome, and the commit was on origin's default branch when the run began. Otherwise nothing is written, and the command says why. `serve` refuses a checkout with changes, or a commit not on that branch, before anything is started.
+- **Trying it.** `serve --no-record` plays any checkout as it stands, and `--only <person>` plays just the ones named; neither can become a record.
+- **A run is never carried on.** One that was cut off, by its time or by anything else, is served again in a new folder.
+- **The agents** run on the Claude plan this Mac is signed in to, through `claude -p` with the API key variables unset, never an API key ([Anthropic on using a plan this way](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)). Each starts in a folder holding who they are and how to act, with none of the project's or the owner's instructions, and may run only its own act command. A plan's usage limit that lifts before the run's time is up is waited out (`CLAUDE_CODE_RETRY_WATCHDOG`).
+- **A wait outlasts a shell.** An agent's command waits with them for a task that comes after someone else's. Their shell's limits are set to the run's time, and if a wait is cut off all the same, whatever they send next brings the task's words again, and never ends a task they were not told of.
+- **What it can't tell.** An AI tester reads every word and is patient, so getting lost is strong evidence and managing is weak. It cannot choose a file or read a PDF, and says nothing of how an app feels.
 
 ### Server tests
 
