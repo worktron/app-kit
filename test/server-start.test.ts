@@ -241,6 +241,76 @@ test('an onStop whose query fails is logged by the code and the query, and the s
   }
 });
 
+/** The server whose stop waits for a job, told to stop with `signal` and waiting; `tell` moves its clock or ends the job. */
+async function waitingToStop(signal: 'SIGINT' | 'SIGTERM') {
+  const child = Bun.spawn(['bun', join(import.meta.dir, 'server-stop-child.ts')], { stdin: 'pipe', stdout: 'pipe', stderr: 'inherit' });
+  const lines = linesOf(child.stdout);
+  const tell = (line: string) => {
+    child.stdin.write(`${line}\n`);
+    void child.stdin.flush();
+  };
+  /** Every line left, once the server has ended. */
+  const rest = async () => {
+    const said: string[] = [];
+    for await (const line of lines) said.push(line);
+    return said;
+  };
+  try {
+    await lineMatching(lines, /^ready$/);
+    child.kill(signal);
+    await lineMatching(lines, /^waiting for the job$/);
+  } catch (error) {
+    child.kill('SIGKILL');
+    throw error;
+  }
+  return { child, lines, tell, rest };
+}
+
+test('a background job still running 10 seconds after the open requests are done is left, and the server exits saying so', async () => {
+  const { child, lines, tell, rest } = await waitingToStop('SIGTERM');
+  try {
+    tell('after 9999');
+    // Still waiting: the server answers its clock.
+    await lineMatching(lines, /^the clock says 9999$/);
+    tell('after 1');
+    expect(await lineMatching(lines, /^(Stopped|the clock says)/)).toBe('Stopped before a background job finished.');
+    expect(await rest()).not.toContain('the job finished');
+    expect(await child.exited).toBe(1);
+  } finally {
+    child.kill('SIGKILL');
+  }
+});
+
+test('a second Control C, or a second stop signal, ends the server at once while a background job is stuck', async () => {
+  for (const [first, second, code] of [['SIGINT', 'SIGINT', 130], ['SIGTERM', 'SIGTERM', 143], ['SIGTERM', 'SIGINT', 130]] as const) {
+    const { child, lines, tell } = await waitingToStop(first);
+    try {
+      tell('after 1000');
+      await lineMatching(lines, /^the clock says 1000$/);
+      child.kill(second);
+      expect(await lineMatching(lines, new RegExp(`^${second}`))).toBe(`${second} again: exiting at once`);
+      expect(await child.exited).toBe(code);
+    } finally {
+      child.kill('SIGKILL');
+    }
+  }
+});
+
+test('one Control C that arrives twice, as under bun run, still lets a background job finish', async () => {
+  const { child, lines, tell, rest } = await waitingToStop('SIGINT');
+  try {
+    tell('after 999');
+    await lineMatching(lines, /^the clock says 999$/);
+    child.kill('SIGINT');
+    await lineMatching(lines, /^SIGINT came$/);
+    tell('finish');
+    expect(await rest()).toEqual(['the job finished']);
+    expect(await child.exited).toBe(0);
+  } finally {
+    child.kill('SIGKILL');
+  }
+});
+
 test('listen prints its ready line only once its SIGTERM and SIGINT handlers are in place', async () => {
   // A test that signals the server the moment it reads "listening on" died with 143 when the line came first.
   const before = { term: process.listeners('SIGTERM'), int: process.listeners('SIGINT') };

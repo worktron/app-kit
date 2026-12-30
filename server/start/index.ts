@@ -116,11 +116,21 @@ export function appServer({ service, print = console.log, otherSites = [], signI
 /** How long open requests have to finish once the server is told to stop, before what is still open is closed. */
 export const GRACE_MS = 5_000;
 
+/** How long onStop has after that, a background job still running included, before the server exits without it. */
+export const ON_STOP_MS = 10_000;
+
+/**
+ * How soon after the first a stop signal is taken as the same one, told twice: a Control C under `bun run` reaches the
+ * server from the terminal and again from bun, some milliseconds later, and a supervisor that signals a whole process
+ * group does the same.
+ */
+export const SAME_STOP_MS = 1_000;
+
 export type ListenOptions<WebSocketData> = Omit<Bun.Serve.HostnamePortServeOptions<WebSocketData>, 'port'> & {
   /** The port, PORT from the environment when none is given, then 3000. */
   port?: number;
   websocket?: Bun.WebSocketHandler<WebSocketData>;
-  /** Runs once the server has stopped, before the process exits: a database's close(), a repeating job's stop. */
+  /** Runs once the server has stopped, before the process exits, for ON_STOP_MS at most: a database's close(), a repeating job's stop. */
   onStop?: () => void | Promise<void>;
   /** How long open requests have to finish, GRACE_MS unless given. */
   graceMs?: number;
@@ -131,7 +141,8 @@ export type ListenOptions<WebSocketData> = Omit<Bun.Serve.HostnamePortServeOptio
  * Serves the app with Bun.serve, handing it every option given as it is (hostname, websocket, maxRequestBodySize,
  * idleTimeout), and logs the address once its signal handlers are in place. On SIGTERM or SIGINT it stops taking requests, gives open ones the grace to
  * finish, closes what is still open (a live-update stream never ends by itself, and Bun's stop() waits for every
- * connection), runs onStop and exits. Railway sends SIGKILL at once unless the service's RAILWAY_DEPLOYMENT_DRAINING_SECONDS
+ * connection), runs onStop and exits, without it when it takes longer than ON_STOP_MS, as when a background job is stuck.
+ * Another signal, past SAME_STOP_MS after the first, exits at once. Railway sends SIGKILL at once unless the service's RAILWAY_DEPLOYMENT_DRAINING_SECONDS
  * variable is set (README, Starting the server).
  */
 export function listen<WebSocketData = undefined>(
@@ -143,17 +154,27 @@ export function listen<WebSocketData = undefined>(
   const server = websocket
     ? Bun.serve<WebSocketData>({ ...serve, port: chosenPort, fetch, websocket })
     : Bun.serve<WebSocketData>({ ...serve, port: chosenPort, fetch });
-  let stopping = false;
-  const stop = async (signal: string) => {
-    if (stopping) return;
-    stopping = true;
+  let stoppingSince: number | undefined;
+  const stop = async (signal: 'SIGTERM' | 'SIGINT') => {
+    if (stoppingSince !== undefined) {
+      if (performance.now() - stoppingSince < SAME_STOP_MS) return;
+      print(`${signal} again: exiting at once`);
+      // As a shell counts a process the signal ended: 128 and the signal's number.
+      process.exit(signal === 'SIGINT' ? 130 : 143);
+    }
+    stoppingSince = performance.now();
     print(`${signal}: stopping, open requests have ${graceMs}ms to finish`);
     let graceTimer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([server.stop(), new Promise((resolve) => (graceTimer = setTimeout(resolve, graceMs)))]);
     clearTimeout(graceTimer);
     await server.stop(true);
     try {
-      await onStop?.();
+      const finished = Promise.resolve(onStop?.()).then(() => true);
+      const outOfTime = new Promise<false>((resolve) => setTimeout(() => resolve(false), ON_STOP_MS));
+      if (!(await Promise.race([finished, outOfTime]))) {
+        print('Stopped before a background job finished.');
+        process.exit(1);
+      }
     } catch (error) {
       print(`stopping failed: ${errorForLog(error)}`);
       process.exit(1);
