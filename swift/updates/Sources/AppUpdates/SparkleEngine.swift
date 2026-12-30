@@ -146,6 +146,8 @@ extension SparkleEngine: SPUUserDriver {
     }
 
     func showUpdateFound(with appcastItem: SUAppcastItem, state: SPUUserUpdateState, reply: @escaping (SPUUserUpdateChoice) -> Void) {
+        // Said here too, since Sparkle skips `showUserInitiatedUpdateCheck` when it goes on with a version downloaded earlier.
+        personSession = state.userInitiated
         if state.userInitiated && state.stage == .notDownloaded {
             downloadsNext = true
             updates?.found(version: appcastItem.displayVersionString, install: nil)

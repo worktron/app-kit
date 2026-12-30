@@ -42,10 +42,11 @@ final class SparkleRun {
         named = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: engine, delegate: nil)
     }
 
-    /// Check for Updates… chosen, and Sparkle's word that its check began.
-    func personChecks() {
+    /// Check for Updates… chosen, and Sparkle's word that its check began, which it does not give when it goes on with a
+    /// version it downloaded earlier (`resumeUpdate:`).
+    func personChecks(resuming: Bool = false) {
         updates.choose()
-        engine.showUserInitiatedUpdateCheck(cancellation: {})
+        if !resuming { engine.showUserInitiatedUpdateCheck(cancellation: {}) }
     }
 
     // Sparkle makes a feed's item and a found update's state itself and offers no way to; these fill them in as it does.
@@ -95,7 +96,7 @@ final class SparkleRun {
     /// (`_abortUpdateWithError:showErrorToUser:`, SUInstallationCanceledError).
     @Test func aCanceledPasswordPromptCanBeTriedAgain() {
         let run = SparkleRun()
-        run.personChecks()
+        run.personChecks(resuming: true)
         run.shows("1.3.0", .downloaded, byPerson: true)
         #expect(run.updates.menuItem.title == "Update to 1.3.0")
         run.updates.choose()
@@ -216,7 +217,7 @@ final class SparkleRun {
     /// The same for an update Sparkle shows the person, whose session hands over a block of its own for asking again.
     @Test func anUpdateSparkleShowedIsOfferedAgainWhenTheAppDoesNotQuit() {
         let run = SparkleRun()
-        run.personChecks()
+        run.personChecks(resuming: true)
         run.shows("1.3.0", .downloaded, byPerson: true)
         run.updates.choose()
         run.engine.showReady(toInstallAndRelaunch: { run.answers.append($0) })
