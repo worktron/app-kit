@@ -1922,3 +1922,21 @@ Ruled out: making a popup fit its screen (v0.115.1), since the first failure is 
 Not proven: a likely place to look is WebView2 still holding the closed window under its name when the page opens the next one, as `opened` in the test reads Tauri's list of windows, which can drop a window before WebView2 has let go of it.
 
 To reproduce: run `cargo test --locked --test opened_window` in tauri/window/plugin on Windows, repeating the close and the second window.open in a loop, with and without a new name.
+
+## windows-popup-negative-place · Fault: on Windows, a popup that asks for a place left of the main screen stops a debug build of the app
+
+Written by: app-kit/mac-windows-close-and-update-right
+
+Status: found on 2026-12-30 in GitHub's Windows run of the window plugin's tests. Not started.
+
+Goal: on Windows, a page's popup asking for a negative `left`, as one on a monitor to the left of the main one does, opens there, or inside a screen when there is none.
+
+What happens: WebView2 hands the negative place over as a huge positive number. The plugin passes it on to `set_position` (`Site::opened_window` in tauri/window/plugin/src/lib.rs), and tao 0.37.2 stops the app with "attempt to add with overflow" (src/platform_impl/windows/window.rs:1309).
+
+How often: the one time a test asked for it: https://github.com/worktron/app-kit/actions/runs/52655270491. The test in tests/opened_window.rs now asks for a place to the right and below instead, so no test fails today.
+
+Not proven: what a release build does. Rust does not check that sum there, so the app should go on, and the popup would then be made to fit inside a screen, though perhaps not the one the page meant.
+
+To reproduce: in tests/opened_window.rs, ask for the large popup with left=-30000 and run it on Windows.
+
+Fix: read the place WebView2 hands over as a signed number before it is given to the window, and have the test ask for a negative one again.
