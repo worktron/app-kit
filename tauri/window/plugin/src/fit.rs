@@ -50,7 +50,8 @@ fn place_side(start: i32, length: u32, room_start: i32, room: u32) -> i32 {
     i64::from(start).clamp(i64::from(room_start), last_start) as i32
 }
 
-/// Fits the window to the work area of its screen before it shows (`show_once_placed`), on the main thread.
+/// Fits the window to the work area of its screen before it shows (`show_once_placed`, and `Site::opened_window` for a
+/// page's popup), on the main thread.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(crate) fn fit_to_screen<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
     use tauri::{PhysicalPosition, PhysicalSize};
@@ -74,6 +75,18 @@ pub(crate) fn fit_to_screen<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>)
     let _ = window.set_size(PhysicalSize::new(fitted.width.saturating_sub(frame.0), fitted.height.saturating_sub(frame.1)));
     let _ = window.set_position(PhysicalPosition::new(fitted.x, fitted.y));
     log::info!("{}", fitted_line(shown, work_area, fitted));
+}
+
+/// Fits the window to its screen on the main thread, then does `then`, such as showing it. On the Mac a size or a place
+/// given to a window is applied by a block queued on the main dispatch queue, so the fit is queued after any given before
+/// it, and `then` after the fit's own.
+#[cfg(target_os = "macos")]
+pub(crate) fn fit_then<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>, then: impl FnOnce(&tauri::WebviewWindow<R>) + Send + 'static) {
+    let window = window.clone();
+    dispatch2::DispatchQueue::main().exec_async(move || {
+        fit_to_screen(&window);
+        dispatch2::DispatchQueue::main().exec_async(move || then(&window));
+    });
 }
 
 /// The line the window logs when it was made to fit, which a check of an installed app on a small screen reads.

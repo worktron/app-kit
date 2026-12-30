@@ -369,7 +369,7 @@ impl Site {
     /// Mac and WebView2's environment on Windows, so the two share storage, the popup has window.opener, and a later
     /// window.open with the same name finds it and loads the new address in it, which `navigation` and the page-load
     /// hook then treat as the main window's and bring forward. It opens at the size the page asked for, where the page
-    /// asked or centered, hidden until it is built, titled by its page, and closes like any window: on the Mac it is
+    /// asked or centered, made to fit inside its screen as the main window is (fit.rs), hidden until it is built, titled by its page, and closes like any window: on the Mac it is
     /// never hidden for the Dock to bring back, as the main window is. Its own popups open the same way.
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     fn opened_window<R: Runtime>(&self, app: &AppHandle<R>, url: &Url, features: NewWindowFeatures) -> tauri::Result<WebviewWindow<R>> {
@@ -402,12 +402,24 @@ impl Site {
             Some(position) => window.set_position(position),
             None => window.center(),
         };
+        // A page can ask for a size larger than the screen, or a place on one no longer attached.
         #[cfg(target_os = "macos")]
-        if let (Some(opened), Ok(ns_window)) = (self.opened_test, window.ns_window()) {
-            opened(ns_window);
+        {
+            let opened_test = self.opened_test;
+            fit::fit_then(&window, move |window| {
+                if let (Some(opened), Ok(ns_window)) = (opened_test, window.ns_window()) {
+                    opened(ns_window);
+                }
+                let _ = window.show();
+                let _ = window.set_focus();
+            });
         }
-        let _ = window.show();
-        let _ = window.set_focus();
+        #[cfg(not(target_os = "macos"))]
+        {
+            fit::fit_to_screen(&window);
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
         log::info!("opened a window of the app's own, {label}, for a popup of {}", loggable(url));
         Ok(window)
     }

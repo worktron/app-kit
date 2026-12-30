@@ -7,7 +7,8 @@
 // go out (to a stand-in for the default browser, so none opens), and once the opened window is closed the main page
 // must still reach the app and a new popup must open a window again. An app's window-state plugin holds a size saved for
 // the opened window's label in an earlier run, which must not replace the size the page asked for, and the popup moving
-// on by itself must not bring it forward. On Windows the test ends by closing the main window with a popup open, which
+// on by itself must not bring it forward. A popup asked for larger than any screen, and off every one, must be made to fit
+// inside one before it shows. On Windows the test ends by closing the main window with a popup open, which
 // must close the popup too, so the app quits.
 //
 // On the Mac the process is barred from the Dock and the menu bar and never activates, and every window is borderless,
@@ -345,6 +346,31 @@ mod real {
             #[cfg(target_os = "macos")]
             mac::hold_off_screen("once the second popup opened");
             println!("ok: once the opened window closes the main page still reaches the app, and a popup opens a new window");
+
+            // A popup larger than any screen, asked for on a screen that is not there: to the right and below, since WebView2
+            // hands a negative place over as a huge one, which overflows in a debug build of tao.
+            next.close().unwrap();
+            wait_until("the second opened window never closed", || opened(&handle).is_empty());
+            main.eval("window.open('/films?image=6', 'films', 'popup,width=20000,height=20000,left=30000,top=30000')").unwrap();
+            let large = opened_on(&handle, "/films?image=6");
+            #[cfg(target_os = "macos")]
+            let inside = {
+                mac::hold_off_screen("once the large popup opened");
+                mac::was_inside_a_screen()
+            };
+            #[cfg(target_os = "windows")]
+            let inside = {
+                let area = *large.current_monitor().unwrap().expect("the popup is on a screen").work_area();
+                let (place, size) = (large.outer_position().unwrap(), large.outer_size().unwrap());
+                place.x >= area.position.x
+                    && place.y >= area.position.y
+                    && place.x + size.width as i32 <= area.position.x + area.size.width as i32
+                    && place.y + size.height as i32 <= area.position.y + area.size.height as i32
+            };
+            if !inside {
+                finish(1, &format!("failed: {}, asked for larger than the screen and off it, was not made to fit before it showed", large.label()));
+            }
+            println!("ok: a popup asked for larger than the screen and off it is made to fit inside it before it shows");
             #[cfg(target_os = "macos")]
             finish(0, "ok: the Mac's main window hides when closed, so the popup stays");
             #[cfg(target_os = "windows")]
@@ -371,7 +397,25 @@ mod real {
         use objc2::MainThreadMarker;
         use objc2_app_kit::{NSApplication, NSScreen, NSWindow, NSWindowStyleMask};
         use objc2_foundation::{NSPoint, NSRect};
-        use std::sync::mpsc;
+        use std::sync::{mpsc, Mutex};
+
+        /// Where the last opened window was, and the screens less their menu bar and Dock, as the plugin was about to show it.
+        static ABOUT_TO_SHOW: Mutex<Option<(NSRect, Vec<NSRect>)>> = Mutex::new(None);
+
+        /// Whether the last opened window lay inside a screen as the plugin was about to show it.
+        pub fn was_inside_a_screen() -> bool {
+            let about = ABOUT_TO_SHOW.lock().unwrap();
+            let (window, screens) = about.as_ref().expect("a popup opened");
+            // Half a point for the rounding to the screen's pixels.
+            let within = |start: f64, length: f64, room_start: f64, room: f64| start >= room_start - 0.5 && start + length <= room_start + room + 0.5;
+            let inside = screens.iter().any(|screen| {
+                within(window.origin.x, window.size.width, screen.origin.x, screen.size.width) && within(window.origin.y, window.size.height, screen.origin.y, screen.size.height)
+            });
+            if !inside {
+                eprintln!("the popup was about to show at {window:?}, on the screens {screens:?}");
+            }
+            inside
+        }
 
         /// Where every window is put, in points from the main screen's corner: past any arrangement of displays.
         const OFF_SCREEN: f64 = -40000.0;
@@ -389,7 +433,10 @@ mod real {
         /// page's window.open comes from is on, and stops the app when it is on none (wry 0.57.1 to 0.57.4).
         pub fn hide_from_every_screen(ns_window: *mut std::ffi::c_void) {
             // SAFETY: the plugin hands over the NSWindow Tauri built, alive for this call, on the main thread.
-            hide(unsafe { &*(ns_window as *const NSWindow) });
+            let window = unsafe { &*(ns_window as *const NSWindow) };
+            let mtm = MainThreadMarker::new().expect("the plugin calls this on the main thread");
+            *ABOUT_TO_SHOW.lock().unwrap() = Some((window.frame(), NSScreen::screens(mtm).iter().map(|screen| screen.visibleFrame()).collect()));
+            hide(window);
         }
 
         fn overlaps(a: NSRect, b: NSRect) -> bool {
