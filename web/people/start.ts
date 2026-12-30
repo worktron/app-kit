@@ -60,6 +60,34 @@ export function replyIn(printed: string): { reply: string } | { why: string } {
 /** A line an agent printed, without the pictures it opened, which are files beside it and are most of what it prints. */
 export const withoutPictures = (line: string) => line.replace(/"[A-Za-z0-9+/=]{2000,}"/g, '"(not kept here)"')
 
+/**
+ * Passes on what a program prints a line at a time, its end included. In place of a line longer than any sound one comes a
+ * note, so it is never all held. The longest sound one holds a picture twice, and the largest screen here, 1920 by 1200, is
+ * under 13 million characters however little of it compresses.
+ */
+export function byLine(pass: (line: string) => void, longest = 50_000_000) {
+  let rest = ''
+  let dropping = false
+  return {
+    take(chunk: string) {
+      const lines = (rest + chunk).split('\n')
+      rest = lines.pop()!
+      for (const line of lines) {
+        if (!dropping) pass(`${line}\n`)
+        dropping = false
+      }
+      if (!dropping && rest.length > longest) {
+        pass('[a line too long to keep]\n')
+        dropping = true
+      }
+      if (dropping) rest = ''
+    },
+    end() {
+      if (rest) pass(rest)
+    },
+  }
+}
+
 type Agent = { folder: string; model: string; act: string | null; until: number; stop: AbortSignal }
 
 /** Runs one agent to its end and keeps what it printed and its reply. */
@@ -67,7 +95,7 @@ async function runAgent({ folder, model, act, until, stop }: Agent): Promise<{ r
   const printed = join(folder, 'run.jsonl')
   writeFileSync(printed, '')
   const keep = logTo(printed)
-  let rest = ''
+  const log = byLine((line) => keep(withoutPictures(line)))
   const left = until - Date.now()
   const { timedOut, code, stdout, stderr } = await runCommand(agentCommand({ model, act }), {
     cwd: join(folder, 'agent'),
@@ -76,13 +104,10 @@ async function runAgent({ folder, model, act, until, stop }: Agent): Promise<{ r
     timeoutMs: Math.max(1, left),
     stop,
     output: (chunk, stream) => {
-      if (stream !== 'stdout') return
-      const lines = (rest + chunk).split('\n')
-      rest = lines.pop()!
-      for (const line of lines) keep(`${withoutPictures(line)}\n`)
+      if (stream === 'stdout') log.take(chunk)
     },
   })
-  if (rest) keep(withoutPictures(rest))
+  log.end()
   if (timedOut) return { why: "the run's time was up" }
   if (stop.aborted) return { why: 'the run was stopped' }
   const end = replyIn(stdout)

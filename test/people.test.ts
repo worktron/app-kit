@@ -17,7 +17,7 @@ import { sameThing, type Decided, type RecordLine } from '../web/people/person.t
 import { localTime, RECORD, writeRecord } from '../web/people/record.ts'
 import { logTo, type Run } from '../web/people/run-folder.ts'
 import { newFolder, serve } from '../web/people/serve.ts'
-import { agentCommand, agentEnv, replyIn, withoutPictures } from '../web/people/start.ts'
+import { agentCommand, agentEnv, byLine, replyIn, withoutPictures } from '../web/people/start.ts'
 
 const scratch = mkdtempSync(join(tmpdir(), 'people-'))
 afterAll(() => rmSync(scratch, { recursive: true, force: true }))
@@ -439,6 +439,14 @@ test('what a program prints is kept up to a size, and an agent\'s without the pi
   expect(readFileSync(log, 'utf8')).toBe('12345\n\n[it printed more than is kept here]\n')
   const opening = { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'one', content: [{ type: 'image', source: { data: 'iVBORw0KGgo'.repeat(400) } }] }] } }
   expect(JSON.parse(withoutPictures(JSON.stringify(opening)))).toEqual({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'one', content: [{ type: 'image', source: { data: '(not kept here)' } }] }] } })
+})
+
+test('what an agent prints is passed on by the line, with a note in place of one that never seems to end', () => {
+  const passed: string[] = []
+  const log = byLine((line) => passed.push(line), 10)
+  for (const chunk of ['one\ntw', 'o\n', 'a line with', ' no end', ' to it\nthree\nfo', 'ur']) log.take(chunk)
+  log.end()
+  expect(passed).toEqual(['one\n', 'two\n', '[a line too long to keep]\n', 'three\n', 'four'])
 })
 
 test('nobody is played without whom their tasks wait for', async () => {
