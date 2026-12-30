@@ -2,7 +2,7 @@ import { Box, Button } from '@mui/material';
 import type { SxProps, Theme } from '@mui/material/styles';
 import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { useServerReachable } from './connection';
+import { useDeviceOnline, useServerReachable } from './connection';
 import { isAppWindow } from './installed-app';
 import { useNewBuild } from './new-build';
 import { useSignInProblem } from './sign-in/problem';
@@ -176,13 +176,14 @@ export function unreachableMessage(online: boolean): string {
   return online ? 'Cannot reach the server. This page reconnects by itself.' : 'You are offline. This page reconnects by itself.';
 }
 
-/** A line while the server cannot be reached, gone once it answers again. */
+/** A line while the server cannot be reached, gone once it answers again. Its reason follows the device's connection. */
 export function ConnectionLine() {
   const reachable = useServerReachable();
+  const online = useDeviceOnline();
   if (reachable) return null;
   return (
     <Box role="status" sx={line}>
-      {unreachableMessage(navigator.onLine)}
+      {unreachableMessage(online)}
     </Box>
   );
 }

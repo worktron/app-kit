@@ -1,8 +1,12 @@
 import { afterEach, expect, jest, mock, spyOn, test } from 'bun:test';
+import { act, cleanup, render } from '@testing-library/react';
+import { createElement } from 'react';
 import { configureConnection, isProxyFailure, markReachable, markUnreachable, onReconnect, PROBE_MS, resetConnection, SERVER_ANSWER_WAIT_MS, serverReachable } from '../web/connection';
+import { ConnectionLine, unreachableMessage } from '../web/lines';
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
+  cleanup();
   globalThis.fetch = realFetch;
   resetConnection();
 });
@@ -106,6 +110,28 @@ test('a look given up after the server came back and went again starts no second
     expect(server.looks).toBe(2);
   } finally {
     server.stop();
+  }
+});
+
+test('the connection line changes its reason as the device goes offline and comes back, while the server stays unreachable', async () => {
+  globalThis.fetch = mock(() => Promise.reject(new TypeError('Failed to fetch'))) as unknown as typeof fetch;
+  let online = false;
+  Object.defineProperty(navigator, 'onLine', { get: () => online, configurable: true });
+  const goes = async (next: boolean) => {
+    online = next;
+    await act(async () => void window.dispatchEvent(new Event(next ? 'online' : 'offline')));
+  };
+  try {
+    markUnreachable();
+    const { container } = render(createElement(ConnectionLine));
+    expect(container.textContent).toBe(unreachableMessage(false));
+    await goes(true);
+    expect(container.textContent).toBe(unreachableMessage(true));
+    await goes(false);
+    expect(container.textContent).toBe(unreachableMessage(false));
+    expect(serverReachable()).toBe(false);
+  } finally {
+    delete (navigator as { onLine?: unknown }).onLine;
   }
 });
 

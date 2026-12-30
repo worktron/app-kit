@@ -34,6 +34,20 @@ export function useServerReachable(): boolean {
   return useSyncExternalStore(subscribe, serverReachable, () => true);
 }
 
+/** Re-renders with whether the browser says the device has a connection, which can change while the server stays unreachable. */
+export function useDeviceOnline(): boolean {
+  return useSyncExternalStore(subscribeDevice, () => navigator.onLine, () => true);
+}
+
+function subscribeDevice(listener: Listener): () => void {
+  window.addEventListener('online', listener);
+  window.addEventListener('offline', listener);
+  return () => {
+    window.removeEventListener('online', listener);
+    window.removeEventListener('offline', listener);
+  };
+}
+
 function subscribe(listener: Listener): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
