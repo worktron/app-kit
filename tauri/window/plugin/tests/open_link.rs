@@ -1,4 +1,5 @@
-// The app's own `<scheme>://open` brings a closed window back, in a real Mac window: the mocked runtime reports every
+// The app's own `<scheme>://open` brings a closed window back, and a sign-in's link loads a page that does not listen for
+// one again with it, in a real Mac window: the mocked runtime reports every
 // window as visible and records no show, so lib.rs's tests can only hold which links are taken. The window is the one
 // `Site::window` builds, onto a page this test serves on loopback, hidden as closing it hides it. The link reaches the
 // app as macOS sends one, an Apple Event asking it to open a URL, here sent by the test to its own process; AppKit hands
@@ -14,6 +15,7 @@
 mod mac {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{mpsc, Mutex};
     use std::time::{Duration, Instant};
 
@@ -151,11 +153,17 @@ mod mac {
         }
     }
 
+    /// How many times the window asked for its page.
+    static PAGES_ASKED: AtomicUsize = AtomicUsize::new(0);
+
     fn page(listener: TcpListener) {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
             let mut request = String::new();
             let _ = BufReader::new(&stream).read_line(&mut request);
+            if request.starts_with("GET / ") {
+                PAGES_ASKED.fetch_add(1, Ordering::SeqCst);
+            }
             let body = "<!doctype html><title>Open link</title><p>The app's page</p>";
             let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
             let _ = stream.write_all(head.as_bytes());
@@ -230,7 +238,24 @@ mod mac {
             if window.url().unwrap().path() != "/" {
                 finish(1, &format!("failed: the open link moved the page to {}", window.url().unwrap()));
             }
-            finish(0, "ok: the app's open link shows the closed window, logs it, and leaves the page where it was");
+            println!("ok: the app's open link shows the closed window, logs it, and leaves the page where it was");
+
+            // The page is at the site's front address and listens for no sign-in, as an old or an error page: it is loaded
+            // again with the sign-in after the #, which alone would change the address and load nothing.
+            let asked = PAGES_ASKED.load(Ordering::SeqCst);
+            open_link("com.example.openlink://sign-in?ticket=a-ticket&nonce=0b6e2f5c-8d1a-4c3e-9f70-2a4b6c8d0e1f");
+            wait_until("a page at the site's front address that does not listen was never loaded again with the sign-in", || {
+                PAGES_ASKED.load(Ordering::SeqCst) > asked
+            });
+            if loads.recv_timeout(GIVE_UP_AFTER).is_err() {
+                finish(1, "failed: the page loaded again with the sign-in never finished loading");
+            }
+            let url = window.url().unwrap();
+            if url.path() != "/" || url.fragment() != Some("desktop_sign_in_ticket=a-ticket&desktop_sign_in_nonce=0b6e2f5c-8d1a-4c3e-9f70-2a4b6c8d0e1f") {
+                finish(1, &format!("failed: the page loaded again without the sign-in, at {url}"));
+            }
+            hold_off_screen("once the sign-in came back");
+            finish(0, "ok: a sign-in that comes back to a page at the site's front address loads it again with the sign-in");
         });
         app.run(|_, _| {});
         finish(1, "failed: the app ended before the open link was sent");

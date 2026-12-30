@@ -52,15 +52,21 @@ pub(crate) fn sign_in_page(site: &Url, sign_in: &SignIn) -> Url {
 }
 
 /// The script that hands the page a sign-in. A page that listens takes it where it is, so signing in loads no new
-/// page; one that does not, still loading or from an older build, is loaded again with it. Every string goes in as
-/// JSON, so nothing in them is read as script.
+/// page; one that does not, still loading or from an older build, is loaded again with it. A page already at that
+/// address but for the fragment, as one at the site's front address is, would only have its fragment changed and load
+/// nothing, so it takes the address and reloads. A browser's own error page has the path of a front address but is of no
+/// site and can take no address of one, so there the site is loaded. Every string goes in as JSON, so nothing in them is
+/// read as script.
 pub(crate) fn sign_in_script(site: &Url, sign_in: &SignIn) -> String {
     let json = |value: &str| serde_json::to_string(value).expect("a string is JSON");
     let (ticket, nonce) = (json(&sign_in.ticket), json(&sign_in.nonce));
     let page = json(sign_in_page(site, sign_in).as_str());
     format!(
         "if (window.{SIGN_IN_LISTENING}) window.dispatchEvent(new CustomEvent({SIGN_IN_EVENT:?}, {{ detail: {{ ticket: {ticket}, nonce: {nonce} }} }})); \
-         else location.replace({page});"
+         else {{ const page = new URL({page}); \
+         if (location.origin === page.origin && location.pathname + location.search === page.pathname + page.search) {{ \
+         history.replaceState(null, \"\", page); location.reload(); }} \
+         else location.replace(page); }}"
     )
 }
 
@@ -117,7 +123,7 @@ mod tests {
         assert_eq!(
             sign_in_script(&site, &sign_in("abc+def")),
             format!(
-                r#"if (window.__APP_KIT_TAKES_DESKTOP_SIGN_IN__) window.dispatchEvent(new CustomEvent("app-kit-desktop-sign-in", {{ detail: {{ ticket: "abc+def", nonce: "{NONCE}" }} }})); else location.replace("https://app.example.com/#desktop_sign_in_ticket=abc%2Bdef&desktop_sign_in_nonce={NONCE}");"#
+                r#"if (window.__APP_KIT_TAKES_DESKTOP_SIGN_IN__) window.dispatchEvent(new CustomEvent("app-kit-desktop-sign-in", {{ detail: {{ ticket: "abc+def", nonce: "{NONCE}" }} }})); else {{ const page = new URL("https://app.example.com/#desktop_sign_in_ticket=abc%2Bdef&desktop_sign_in_nonce={NONCE}"); if (location.origin === page.origin && location.pathname + location.search === page.pathname + page.search) {{ history.replaceState(null, "", page); location.reload(); }} else location.replace(page); }}"#
             )
         );
         let page = sign_in_page(&site, &sign_in("//elsewhere.example.com"));
