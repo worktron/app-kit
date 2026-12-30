@@ -107,6 +107,18 @@ describe('what a process used between two readings, in cores', () => {
     expect(c.get(10)).toEqual(cores(0, 1));
   });
 
+  test("a gone process whose parent's pid was reused is taken from the nearest ancestor that is still the same process", () => {
+    // A runner (10), its worker (11) and the worker's browser (12), which had used 200 seconds. The worker and the browser
+    // end inside the window, 3 seconds of new work between them, and a new process gets the worker's pid.
+    const c = coresBetween(
+      reading(0, [row(10, 1), row(11, 10), row(12, 11)], [[10, use(1, 0)], [11, use(50, 0, 1n)], [12, use(200, 0)]]),
+      reading(WINDOW, [row(10, 1), row(11, 1)], [[10, use(1, 253)], [11, use(3, 0, 2n)]]),
+      ME,
+    );
+    expect(c.get(10)).toEqual(cores(0, 1));
+    expect(c.get(11)).toEqual(cores(1, 0));
+  });
+
   test("another user's process counts the change in ps's time, never its whole life, and a gone one under launchd owes nothing", () => {
     const c = coresBetween(
       reading(0, [row(30, 1, 46278.84, ROOT), row(31, 1, 500, ROOT)], []),

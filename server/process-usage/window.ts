@@ -116,6 +116,8 @@ export function coresBetween(
     const b = second.usage.get(pid);
     return !!a && !!b && a.startedAt === b.startedAt;
   };
+  /** Alive at the second reading as another process, the first one having ended. */
+  const reused = (pid: number) => first.usage.has(pid) && second.usage.has(pid) && !sameProcess(pid);
 
   const own = new Map<number, number>();
   const child = new Map<number, number>();
@@ -136,8 +138,7 @@ export function coresBetween(
   // A readable process gone before the first reader read it is already in its parent's first reading: nothing is owed.
   for (const r of alive(first)) {
     const a = first.usage.get(r.pid);
-    const reused = !!a && second.usage.has(r.pid) && !sameProcess(r.pid);
-    if (after.has(r.pid) && !reused) continue;
+    if (after.has(r.pid) && !reused(r.pid)) continue;
     const used = a ? a.ownCpuSeconds + a.finishedChildrenCpuSeconds : r.cpuSeconds;
     // An ancestor alive that macOS will not read ends the walk, launchd say: its child time is not counted, so nothing is owed.
     let p: number | undefined = r.ppid;
@@ -146,7 +147,7 @@ export function coresBetween(
         child.set(p, (child.get(p) ?? 0) - used);
         break;
       }
-      if (after.has(p)) break;
+      if (after.has(p) && !reused(p)) break;
     }
   }
 
