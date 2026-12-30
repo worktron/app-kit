@@ -965,7 +965,7 @@ mod tests {
     fn a_release_withdrawn_is_offered_and_installed_no_more() {
         let ran = running("withdrawn", &[], |windows| windows.open = true);
         ran.waits(Wait::OnScreen);
-        crate::updates::answered(ran.app.handle(), false, Ok(None));
+        crate::updates::answered(ran.app.handle(), crate::updates::next_check(ran.app.handle()), false, Ok(None));
         assert_eq!(ran.stands(), Update::Nothing);
         assert_eq!(ran.windows.see(|windows| windows.menus.last().cloned()), Some(Update::Nothing));
         // The person closes the window: there is nothing to install.

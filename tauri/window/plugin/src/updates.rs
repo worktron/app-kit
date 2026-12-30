@@ -28,7 +28,7 @@
 //! The page's names are tauri/window/names.ts's, and test/tauri-window.test.ts holds them to it.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 use std::time::Instant;
@@ -160,6 +160,10 @@ fn update_asks_script() -> String {
 pub(crate) struct Updates {
     ready: AtomicBool,
     asking: AtomicBool,
+    /// How many checks have started, each numbered by it, and the latest whose answer was taken. A check chosen from the
+    /// menu runs beside one under way, which can answer after it.
+    checks: AtomicU64,
+    answered: AtomicU64,
     checked: Mutex<Option<Instant>>,
     found: Mutex<Option<Update>>,
     told: Mutex<Option<UpdateState>>,
@@ -174,6 +178,8 @@ impl Updates {
         Updates {
             ready: AtomicBool::new(false),
             asking: AtomicBool::new(false),
+            checks: AtomicU64::new(0),
+            answered: AtomicU64::new(0),
             checked: Mutex::new(None),
             found: Mutex::new(None),
             told: Mutex::new(None),
@@ -561,18 +567,47 @@ pub(crate) fn check_for_update<R: Runtime>(app: AppHandle<R>, asked: bool) {
     if asked {
         show_update_item(&app, UpdateItem::Checking);
     }
+    let check = next_check(&app);
     tauri::async_runtime::spawn(async move {
         let found = match updater(&app) {
             Ok(updater) => updater.check().await,
             Err(error) => Err(error),
         };
         app.state::<Updates>().asking.store(false, Ordering::SeqCst);
-        answered(&app, asked, found);
+        answered(&app, check, asked, found);
     });
 }
 
-/// What the releases answered.
-pub(crate) fn answered<R: Runtime>(app: &AppHandle<R>, asked: bool, found: tauri_plugin_updater::Result<Option<Update>>) {
+/// The number of a check that starts now.
+pub(crate) fn next_check<R: Runtime>(app: &AppHandle<R>) -> u64 {
+    app.state::<Updates>().checks.fetch_add(1, Ordering::SeqCst) + 1
+}
+
+/// Whether this check's answer is taken: not once a later check has answered. Asked with `found` locked, and the answer
+/// acted on before it is let go, so no later one comes in between.
+fn takes_answer(updates: &Updates, check: u64) -> bool {
+    updates.answered.fetch_max(check, Ordering::SeqCst) <= check
+}
+
+/// A check that answered after a later one had: what is offered stays as the later one left it, and a menu that waits on
+/// this one says so.
+fn answered_late<R: Runtime>(app: &AppHandle<R>, asked: bool) {
+    log::info!("a check answered after a later one had, so its answer is left out");
+    if !asked {
+        return;
+    }
+    let offered = app.state::<Updates>().found.lock().unwrap().as_ref().map(|update| update.version.clone());
+    match offered {
+        Some(version) => show_update_item(app, UpdateItem::Ready(&version)),
+        None => {
+            let info = app.package_info();
+            show_update_item(app, UpdateItem::UpToDate(&info.name, &info.version.to_string()));
+        }
+    }
+}
+
+/// What the releases answered to the check of this number.
+pub(crate) fn answered<R: Runtime>(app: &AppHandle<R>, check: u64, asked: bool, found: tauri_plugin_updater::Result<Option<Update>>) {
     #[cfg(any(target_os = "windows", test))]
     match &found {
         Ok(_) => in_background::releases_answered(app),
@@ -589,6 +624,11 @@ pub(crate) fn answered<R: Runtime>(app: &AppHandle<R>, asked: bool, found: tauri
             let newly = {
                 let updates = app.state::<Updates>();
                 let mut held = updates.found.lock().unwrap();
+                if !takes_answer(&updates, check) {
+                    drop(held);
+                    answered_late(app, asked);
+                    return;
+                }
                 let newly = newly_found(held.as_ref().map(|held| held.version.as_str()), &version);
                 if newly {
                     log::info!("version {version} is released, running {}, offering Update", update.current_version);
@@ -612,7 +652,7 @@ pub(crate) fn answered<R: Runtime>(app: &AppHandle<R>, asked: bool, found: tauri
         }
         Ok(None) => {
             log::info!("no newer version is released");
-            let withdrawn = match withdraw(app) {
+            let withdrawn = match withdraw(app, check) {
                 Offer::UnderWay => {
                     log::info!("an update is installing or waits to restart, so it is left as it is");
                     return;
@@ -620,6 +660,10 @@ pub(crate) fn answered<R: Runtime>(app: &AppHandle<R>, asked: bool, found: tauri
                 Offer::Withdrawn(version) => {
                     log::info!("version {version} is no longer released, so it is no longer offered");
                     true
+                }
+                Offer::Later => {
+                    answered_late(app, asked);
+                    return;
                 }
                 Offer::None => false,
             };
@@ -650,11 +694,13 @@ enum Offer {
     Withdrawn(String),
     /// It is installing, or in place already, which nothing takes back.
     UnderWay,
+    /// A later check has answered already.
+    Later,
 }
 
 /// Takes back the version found, so the menu, the page and installing by itself offer it no more, unless it is already
 /// installing or in place.
-fn withdraw<R: Runtime>(app: &AppHandle<R>) -> Offer {
+fn withdraw<R: Runtime>(app: &AppHandle<R>, check: u64) -> Offer {
     if !may_ask(app) {
         return Offer::UnderWay;
     }
@@ -666,7 +712,11 @@ fn withdraw<R: Runtime>(app: &AppHandle<R>) -> Offer {
     if by_itself.under_way() {
         return Offer::UnderWay;
     }
-    let Some(update) = updates.found.lock().unwrap().take() else { return Offer::None };
+    let mut found = updates.found.lock().unwrap();
+    if !takes_answer(&updates, check) {
+        return Offer::Later;
+    }
+    let Some(update) = found.take() else { return Offer::None };
     *updates.told.lock().unwrap() = None;
     Offer::Withdrawn(update.version)
 }
@@ -1400,7 +1450,7 @@ pub(crate) mod feed {
     fn a_release_withdrawn_is_offered_no_more_in_the_menu_on_the_page_or_by_itself() {
         for (asked, says) in [(false, "Check for Updates…"), (true, " 0.1.0 Is Up to Date")] {
             let (app, item) = offering();
-            answered(app.handle(), asked, Ok(None));
+            answered(app.handle(), next_check(app.handle()), asked, Ok(None));
             assert!(item.text().unwrap().ends_with(says), "{}", item.text().unwrap());
             assert!(item.is_enabled().unwrap());
             let updates = app.state::<Updates>();
@@ -1445,6 +1495,35 @@ pub(crate) mod feed {
         }
     }
 
+    // One under way when another is chosen from the menu can answer last.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_check_that_answers_after_a_later_one_changes_nothing() {
+        let (app, item) = offering();
+        let updates = app.state::<Updates>();
+        let version = || updates.found.lock().unwrap().as_ref().map(|found| found.version.clone());
+        let (first, second, third) = (next_check(app.handle()), next_check(app.handle()), next_check(app.handle()));
+        let release = updates.found.lock().unwrap().clone();
+
+        // Asked before the release, answered after the check that found it.
+        answered(app.handle(), second, false, Ok(release.clone()));
+        for asked in [false, true] {
+            answered(app.handle(), first, asked, Ok(None));
+            assert_eq!(version().as_deref(), Some(VERSION), "asked {asked}");
+            assert_eq!(item.text().unwrap(), format!("Update to {VERSION}"), "asked {asked}");
+        }
+
+        // Asked before it was withdrawn, answered after the check that found it gone.
+        answered(app.handle(), third, false, Ok(None));
+        assert_eq!(item.text().unwrap(), "Check for Updates…");
+        answered(app.handle(), second, false, Ok(release.clone()));
+        assert_eq!(version(), None);
+        assert_eq!(item.text().unwrap(), "Check for Updates…");
+        answered(app.handle(), second, true, Ok(release));
+        assert_eq!(version(), None);
+        assert!(item.text().unwrap().ends_with(" 0.1.0 Is Up to Date"), "{}", item.text().unwrap());
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn a_check_that_failed_or_an_install_under_way_leaves_the_offer_as_it_is() {
@@ -1455,7 +1534,7 @@ pub(crate) mod feed {
             assert_eq!(*updates.told.lock().unwrap(), Some(UpdateState::Available), "{when}");
             assert_eq!(item.text().unwrap(), format!("Update to {VERSION}"), "{when}");
         };
-        answered(app.handle(), false, Err(tauri_plugin_updater::Error::ReleaseNotFound));
+        answered(app.handle(), next_check(app.handle()), false, Err(tauri_plugin_updater::Error::ReleaseNotFound));
         offered("after a check that failed");
         for (when, set) in [
             ("installing by itself", (|by_itself, on| by_itself.installing = on) as fn(&mut ByItself, bool)),
@@ -1464,7 +1543,7 @@ pub(crate) mod feed {
             ("in place", |by_itself, on| by_itself.installed = on.then(|| VERSION.to_string())),
         ] {
             set(&mut updates.by_itself.lock().unwrap(), true);
-            answered(app.handle(), false, Ok(None));
+            answered(app.handle(), next_check(app.handle()), false, Ok(None));
             offered(when);
             set(&mut updates.by_itself.lock().unwrap(), false);
         }

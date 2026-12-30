@@ -171,7 +171,12 @@ mod mac {
     /// How often the window was asked to show, once `count_shows` has run.
     static SHOWS: AtomicUsize = AtomicUsize::new(0);
 
-    extern "C-unwind" fn counted(_: *mut AnyObject, _: Sel, _: *mut AnyObject) {
+    /// Where the window was each of those times.
+    static SHOWN_AT: Mutex<Vec<NSRect>> = Mutex::new(Vec::new());
+
+    extern "C-unwind" fn counted(window: *mut AnyObject, _: Sel, _: *mut AnyObject) {
+        // SAFETY: AppKit calls this on a window of the class it was added to, on the main thread.
+        SHOWN_AT.lock().unwrap().push(unsafe { &*window.cast::<NSWindow>() }.frame());
         SHOWS.fetch_add(1, Ordering::SeqCst);
     }
 
@@ -555,17 +560,24 @@ mod mac {
             let counted = window.clone();
             on_main(move |mtm| count_shows(&ns_window(&counted, mtm)));
             put_at(&window, NSRect::new(NSPoint::new(OFF_SCREEN, OFF_SCREEN), NSSize::new(20000.0, 20000.0)));
-            show(&app);
-            wait_until("the Dock never showed the window", || SHOWS.load(Ordering::SeqCst) == 1);
-            let frame = frame_of(&window);
-            if !on_main(move |mtm| NSScreen::screens(mtm).iter().any(|screen| inside(frame, screen.visibleFrame()))) {
-                finish(1, &format!("failed: the window first shown after the quiet restart was not made to fit a screen: {frame:?}"));
+            // Twice at once, as by a Dock click beside a link: the second does not get ahead of the fit.
+            let twice = app.clone();
+            on_main(move |_| {
+                show(&twice);
+                show(&twice);
+            });
+            wait_until("the Dock never showed the window", || SHOWS.load(Ordering::SeqCst) == 2);
+            let shown_at = SHOWN_AT.lock().unwrap().clone();
+            for frame in shown_at {
+                if !on_main(move |mtm| NSScreen::screens(mtm).iter().any(|screen| inside(frame, screen.visibleFrame()))) {
+                    finish(1, &format!("failed: the window first shown after the quiet restart was not made to fit a screen: {frame:?}"));
+                }
             }
             // Only the first time: from then on the window stays where the person puts it.
             let left = NSRect::new(NSPoint::new(OFF_SCREEN, OFF_SCREEN), NSSize::new(500.0, 400.0));
             put_at(&window, left);
             show(&app);
-            wait_until("the Dock never showed the window again", || SHOWS.load(Ordering::SeqCst) == 2);
+            wait_until("the Dock never showed the window again", || SHOWS.load(Ordering::SeqCst) == 3);
             if frame_of(&window) != left {
                 finish(1, "failed: the window was moved again the second time it was shown");
             }

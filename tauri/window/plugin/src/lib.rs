@@ -714,8 +714,14 @@ pub fn show<R: Runtime>(app: &AppHandle<R>) {
         let _ = window.unminimize();
         let _ = window.set_focus();
     };
-    if app.try_state::<MacWindow>().is_some_and(|state| state.not_fitted.swap(false, Ordering::SeqCst)) {
-        fit::fit_then(&window, forward);
+    if app.try_state::<MacWindow>().is_some_and(|state| state.not_fitted.load(Ordering::SeqCst)) {
+        // Set only once the fit is applied, so a second call before then, as from a link beside a Dock click, waits for it
+        // too.
+        let app = app.clone();
+        fit::fit_then(&window, move |window| {
+            app.state::<MacWindow>().not_fitted.store(false, Ordering::SeqCst);
+            forward(window);
+        });
     } else {
         forward(&window);
     }
