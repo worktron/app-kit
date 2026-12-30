@@ -18,7 +18,10 @@ const CLOCK = Date.parse('2026-11-11T09:00:00Z');
 
 type Site = 'answers' | 'refuses' | 'holds';
 
-/** The start page with the site answering, refusing or holding its health check as `site()` says at each ask. */
+/**
+ * The start page with the site answering, refusing or holding its health check as `site()` says at each ask. The site's
+ * own page comes at once.
+ */
 async function open(page: Page, site: () => Site, settings: Record<string, string | boolean> = SETTINGS) {
   const asked: string[] = [];
   const held: Route[] = [];
@@ -26,8 +29,7 @@ async function open(page: Page, site: () => Site, settings: Record<string, strin
   await page.clock.install({ time: CLOCK });
   await page.clock.pauseAt(CLOCK + 1_000);
   await page.addInitScript(([name, value]) => Object.assign(window, { [name as string]: value }), [START_PAGE_SETTINGS, settings] as const);
-  await page.route(START, (route) => route.fulfill({ contentType: 'text/html', body: PAGE }));
-  await page.route('https://app.example.com/**', (route) => {
+  await page.route('https://*.example.com/**', (route) => {
     const url = new URL(route.request().url());
     if (url.pathname !== settings.health) return route.fulfill({ contentType: 'text/html', body: '<title>The site</title><p>The site</p>' });
     asked.push(url.pathname);
@@ -37,11 +39,20 @@ async function open(page: Page, site: () => Site, settings: Record<string, strin
     // Any answer counts, as a no-cors fetch reads none of it.
     return route.fulfill({ status: 200, body: '{"ok":true}' });
   });
+  await page.route(START, (route) => route.fulfill({ contentType: 'text/html', body: PAGE }));
   await page.goto(START);
   return { asked, held };
 }
 
 const offline = (page: Page) => page.getByText("Example can't reach app.example.com.");
+
+/**
+ * A site whose page has not come yet, as on a weak connection: going on to an address within the start page leaves it in
+ * place, as a load still under way does. Playwright moves the clock of no page that has a load of its own held.
+ */
+const SLOW = { ...SETTINGS, address: `${START}#still-loading` };
+const slowOffline = (page: Page) => page.getByText("Example can't reach start.example.com.");
+const slowReaching = (page: Page) => page.getByText('Reaching start.example.com');
 
 test('a site that answers is opened at once, and nothing is said', async ({ page }) => {
   const { asked } = await open(page, () => 'answers');
@@ -98,6 +109,52 @@ test('a slow answer says what it is waiting for after two seconds, and the site 
   await page.screenshot({ path: testInfo.outputPath('start-page-reaching.png') });
   await held[0]!.fulfill({ status: 200, body: '{"ok":true}' });
   await expect(page).toHaveURL(SITE);
+});
+
+test('a site that has answered is left to load its page, however slowly, and is never said to be out of reach meanwhile', async ({ page }, testInfo) => {
+  const { asked } = await open(page, () => 'answers', SLOW);
+  await expect(page).toHaveURL(SLOW.address);
+  await page.clock.runFor(2_000);
+  await expect(slowReaching(page)).toBeVisible();
+  // Past the 15 seconds a health check may take, and past the 30 between tries.
+  await page.clock.runFor(48_000);
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(slowReaching(page)).toBeVisible();
+  await expect(slowOffline(page)).toBeHidden();
+  await page.screenshot({ path: testInfo.outputPath('start-page-loading.png') });
+  // Each try asks the site first, so no other began, and none started the load over.
+  expect(asked).toHaveLength(1);
+});
+
+test('once a site it could not reach answers, the line says it is reaching it while its page loads', async ({ page }) => {
+  let site: Site = 'refuses';
+  const { asked } = await open(page, () => site, SLOW);
+  await expect(slowOffline(page)).toBeVisible();
+  site = 'answers';
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await expect(page).toHaveURL(SLOW.address);
+  await page.clock.runFor(2_000);
+  await expect(slowReaching(page)).toBeVisible();
+  await expect(slowOffline(page)).toBeHidden();
+  await page.clock.runFor(45_000);
+  await expect(slowReaching(page)).toBeVisible();
+  expect(asked).toHaveLength(2);
+});
+
+test('a page that has not come a minute after the site answered, or was coming as the device went offline, has failed: it says so and tries again', async ({ page }) => {
+  const { asked } = await open(page, () => 'answers', SLOW);
+  await expect(page).toHaveURL(SLOW.address);
+  await page.clock.runFor(60_000);
+  await expect(slowOffline(page)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Try again' })).toBeEnabled();
+  await page.clock.runFor(30_000);
+  await expect.poll(() => asked.length).toBe(2);
+  await page.clock.runFor(2_000);
+  await expect(slowReaching(page)).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+  await expect(slowOffline(page)).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect.poll(() => asked.length).toBe(3);
 });
 
 test('an app whose server answers elsewhere names its own health route, and the site opens at its own address', async ({ page }) => {

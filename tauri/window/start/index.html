@@ -81,6 +81,10 @@
       // While it cannot reach the site, how often it tries again by itself, beside the device's own word that it is
       // back online.
       const TRY_AGAIN_MS = 30000;
+      // How long the site's page may take to come once the site has answered, before it counts as failed. A web view
+      // tells this page nothing of a load that failed, and WebKit was still waiting for one that never answered after
+      // six minutes (macOS 27.2), so only time tells the two apart.
+      const LOAD_MS = 60000;
 
       const reaching = document.getElementById('reaching');
       const offline = document.getElementById('offline');
@@ -98,7 +102,10 @@
         document.documentElement.style.setProperty('--background', settings.background);
         document.documentElement.style.setProperty('--text', settings.text);
 
+        // A try runs from asking whether the site answers until its page replaces this one or has failed to.
         let trying = false;
+        let loading = false;
+        let saying, givingUp;
 
         // Whether the site answers. The answer itself is not readable from here and not needed: any answer means the
         // network and the site are up, and only a failure to connect rejects.
@@ -111,33 +118,44 @@
           }
         }
 
-        async function open() {
-          if (trying) return;
-          trying = true;
-          // Once the offline line shows, it stays put while a try runs; only the button says it is trying.
-          const sayReaching = offline.hidden ? setTimeout(() => (reaching.hidden = false), SAY_REACHING_MS) : null;
-          tryAgain.disabled = true;
-          tryAgain.textContent = 'Trying';
-          const reached = await answers();
-          clearTimeout(sayReaching);
-          trying = false;
+        function sayReaching() {
+          offline.hidden = true;
+          reaching.hidden = false;
+        }
+
+        function cannotReach() {
+          clearTimeout(saying);
+          clearTimeout(givingUp);
+          trying = loading = false;
           tryAgain.disabled = false;
           tryAgain.textContent = 'Try again';
-          if (reached) {
-            location.replace(address.href);
-            // A load that fails after all leaves this page in place, so it says so rather than stay blank.
-            setTimeout(() => {
-              reaching.hidden = true;
-              offline.hidden = false;
-            }, GIVE_UP_MS);
-            return;
-          }
           reaching.hidden = true;
           offline.hidden = false;
         }
 
+        async function open() {
+          if (trying) return;
+          trying = true;
+          // Once the offline line shows, it stays put while the site is asked; only the button says it is trying.
+          if (offline.hidden) saying = setTimeout(sayReaching, SAY_REACHING_MS);
+          tryAgain.disabled = true;
+          tryAgain.textContent = 'Trying';
+          if (!(await answers())) return cannotReach();
+          // The site has answered, so its page is left to load, however slowly: no other try starts, which would start
+          // the load over, and the offline line gives way when the load is not quick.
+          if (!offline.hidden) saying = setTimeout(sayReaching, SAY_REACHING_MS);
+          loading = true;
+          location.replace(address.href);
+          // A load that fails after all leaves this page in place, so it says so rather than stay blank.
+          givingUp = setTimeout(cannotReach, LOAD_MS);
+        }
+
         tryAgain.addEventListener('click', open);
         addEventListener('online', open);
+        // A load the connection dropped from under never finishes, and the site is tried again once it is back.
+        addEventListener('offline', () => {
+          if (loading) cannotReach();
+        });
         setInterval(() => {
           if (!offline.hidden) open();
         }, TRY_AGAIN_MS);
