@@ -214,6 +214,10 @@ function plainOptions(choices: PlainChoices): Options {
             '& .MuiOutlinedInput-notchedOutline': { borderColor: 'var(--mui-palette-divider)' },
             '&:hover .MuiOutlinedInput-notchedOutline': { borderColor: 'var(--mui-palette-text-disabled)' },
             '&.Mui-focused .MuiOutlinedInput-notchedOutline': { borderColor: 'var(--mui-palette-primary-main)', borderWidth: size.line },
+            // MUI's own colors for a field in error and one that cannot be changed, said again after the two above, which
+            // weigh the same: neither the pointer nor typing takes them away.
+            '&.Mui-error .MuiOutlinedInput-notchedOutline': { borderColor: 'var(--mui-palette-error-main)' },
+            '&.Mui-disabled .MuiOutlinedInput-notchedOutline': { borderColor: 'var(--mui-palette-action-disabled)' },
           },
           input: { padding: `${size.fieldPaddingVertical}px ${size.fieldPaddingHorizontal}px` },
           // A multi-line field pads its text area as a one-line field pads its input, so MUI's own root padding goes.

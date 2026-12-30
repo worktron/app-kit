@@ -83,6 +83,38 @@ for (const scheme of ['light', 'dark'] as const) {
       await page.screenshot({ path: testInfo.outputPath(`keyboard-on-${name}-${scheme}.png`), animations: 'disabled' });
     }
   });
+
+  test(`in the plain theme's ${scheme} colors a field in error stays red under the pointer and while typed in, and one that cannot be changed stays as it is`, async ({ page }, testInfo) => {
+    const colors = plainColors()[scheme];
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.setViewportSize({ width: 460, height: 1400 });
+    await page.goto('/look.html');
+    const box = (name: string) => page.locator(`[data-field="${name}"] .MuiOutlinedInput-root`);
+    const border = async (name: string) => ({
+      color: await color(page, `[data-field="${name}"] fieldset`, 'border-top-color'),
+      width: await page.locator(`[data-field="${name}"] fieldset`).evaluate((line) => getComputedStyle(line).borderTopWidth),
+    });
+    const red = { color: colors.error, width: '1px' };
+    expect(await border('wrong')).toEqual(red);
+    await box('wrong').hover();
+    expect(await border('wrong'), 'in error, under the pointer').toEqual(red);
+    await box('wrong').click();
+    await expect(box('wrong')).toHaveClass(/Mui-focused/);
+    expect(await border('wrong'), 'in error, being typed in').toEqual(red);
+    await page.screenshot({ path: testInfo.outputPath(`field-in-error-${scheme}.png`), animations: 'disabled' });
+
+    const fixed = () => page.locator('[data-field="not to be changed"] fieldset').evaluate((line) => getComputedStyle(line).borderTopColor);
+    const atRest = await fixed();
+    await box('not to be changed').hover({ force: true });
+    expect(await fixed(), 'not to be changed, under the pointer').toBe(atRest);
+
+    // Any other field is drawn as before: darker under the pointer, the accent while typed in.
+    await box('default filled').hover();
+    expect(await border('default filled')).toEqual({ color: colors.muted, width: '1px' });
+    await box('default filled').click();
+    await expect(box('default filled')).toHaveClass(/Mui-focused/);
+    expect(await border('default filled')).toEqual({ color: DEFAULT_ACCENT[scheme], width: '1px' });
+  });
 }
 
 /** A labeled field's boxes, as drawn: its outlined box, where its text starts, its label, and the gap cut for the label. */
