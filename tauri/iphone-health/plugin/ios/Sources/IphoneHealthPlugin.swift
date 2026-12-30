@@ -330,19 +330,18 @@ private func runHeartRateSync(_ trigger: HealthTrigger, state: String? = nil, co
     runSync(heartRateSync, task: "app-kit.iphone-health.heart-rate-sync", trigger, state: state, completion: completion)
 }
 
-/// Run a sync with time asked of iOS to finish it, which iOS may take back: the sync then ends as `no answer`.
+/// Run a sync with time asked of iOS to finish it, which iOS may take back: the sync then ends as `no answer`, and the
+/// time is given back before iOS's handler returns.
 private func runSync<Store>(_ coordinator: HealthSync<Store>, task name: String, _ trigger: HealthTrigger, state: String? = nil, completion: @escaping (HealthResult) -> Void) {
     let (current, dataAvailable) = appState()
     let begin = {
-        var task = UIBackgroundTaskIdentifier.invalid
-        task = UIApplication.shared.beginBackgroundTask(withName: name) {
-            coordinator.expire()
-        }
+        let time = BackgroundTime<UIBackgroundTaskIdentifier>(begin: { handler in
+            let task = UIApplication.shared.beginBackgroundTask(withName: name, expirationHandler: handler)
+            return task == .invalid ? nil : task
+        }, end: { UIApplication.shared.endBackgroundTask($0) }, expired: { coordinator.expire() })
         coordinator.sync(trigger, state: state ?? current, dataAvailable: dataAvailable) { result in
             completion(result)
-            DispatchQueue.main.async {
-                if task != .invalid { UIApplication.shared.endBackgroundTask(task) }
-            }
+            DispatchQueue.main.async { time.giveBack() }
         }
     }
     if Thread.isMainThread { begin() } else { DispatchQueue.main.async(execute: begin) }

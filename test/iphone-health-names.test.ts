@@ -115,7 +115,9 @@ test('heart rate goes by its own answer from Health, not sleep\'s', () => {
 test('the send refuses redirects and asks iOS for time to finish', () => {
   expect(swift).toMatch(/willPerformHTTPRedirection[\s\S]*?completionHandler\(nil\)/);
   expect(swift).toContain('delegate: NoRedirects()');
-  expect(swift).toMatch(/beginBackgroundTask[\s\S]*?coordinator\.expire\(\)/);
+  // iOS's handler goes to the send rules' BackgroundTime, which gives the time back before the handler returns.
+  expect(swift).toMatch(/BackgroundTime<UIBackgroundTaskIdentifier>\(begin: \{ handler in\s*let task = [^\n]*expirationHandler: handler\)[\s\S]*?coordinator\.expire\(\)/);
+  expect(swift.match(/endBackgroundTask/g)!.length).toBe(1);
 });
 
 test('Health’s watcher answers every call, its errors included', () => {

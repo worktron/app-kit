@@ -541,6 +541,32 @@ do {
     rig.settle()
 }
 
+do {
+    // Two syncs in the background, the second waiting for the first, as iOS takes the app's time back.
+    let rig = Rig()
+    rig.store.changes = [.add(sample(1))]
+    rig.sender.hold = true
+    var handlers: [() -> Void] = []
+    var ended: [Int] = []
+    let answered = DispatchSemaphore(value: 0)
+    let times = (0..<2).map { n in
+        BackgroundTime<Int>(begin: { handler in handlers.append(handler); return n }, end: { ended.append($0) }, expired: rig.sync.expire)
+    }
+    for _ in times { rig.sync.sync(.backgroundWake, state: "in the background", dataAvailable: true) { _ in answered.signal() } }
+    _ = rig.sender.posted.wait(timeout: .now() + 10)
+    handlers[0]()
+    check("time iOS takes back is given back before its handler returns", ended == [0], "\(ended)")
+    check("the sync it was for is kept before the handler returns", rig.keeping.earlier.map(\.outcome) == ["no answer"], "\(rig.keeping.earlier.map(\.outcome))")
+    handlers[1]()
+    check("the time of a sync that waited is given back the same way", ended == [0, 1], "\(ended)")
+    let bothAnswered = (0..<2).allSatisfy { _ in answered.wait(timeout: .now() + 10) == .success }
+    check("both syncs are answered", bothAnswered)
+    for time in times { time.giveBack() }
+    check("time given back is not given back again as its sync ends", ended == [0, 1], "\(ended)")
+    rig.sender.letGo()
+    rig.settle()
+}
+
 // MARK: - Heart rate
 
 do {

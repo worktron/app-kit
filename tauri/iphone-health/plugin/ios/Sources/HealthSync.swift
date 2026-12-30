@@ -498,13 +498,17 @@ final class HealthSync<Store: HealthStore> {
         }
     }
 
-    /// End the running sync now, as iOS takes the app's time away: it ends as `no answer` and is kept.
+    /// End the running sync now, as iOS takes the app's time away: it ends as `no answer` and is kept. Waits for that to
+    /// be saved, since iOS may stop the app right after, but no longer than a second of the few iOS gives.
     func expire() {
+        let saved = DispatchSemaphore(value: 0)
         queue.async {
+            defer { saved.signal() }
             guard self.running else { return }
             self.log("iOS ended the app's time before the sync finished")
             self.end(.noAnswer, status: nil)
         }
+        if saved.wait(timeout: .now() + 1) == .timedOut { log("iOS's time ran out before the sync's end was saved") }
     }
 
     private func start(_ trigger: HealthTrigger, state: String, dataAvailable: Bool, waiting: [Waiting]) {
@@ -620,6 +624,29 @@ final class HealthSync<Store: HealthStore> {
             self.next = nil
             start(next.trigger, state: next.state, dataAvailable: next.dataAvailable, waiting: next.waiting)
         }
+    }
+}
+
+/// Time asked of iOS to finish one piece of work, given back once: when the work ends, or as iOS takes it back, before
+/// the handler iOS calls for that returns, since iOS closes an app that still holds its time then. `begin` asks iOS for
+/// the time with that handler, nil when iOS gives none, `end` gives it back, and `expired` ends the work. Used on one
+/// thread, the main one, where iOS calls the handler.
+final class BackgroundTime<Task> {
+    private let end: (Task) -> Void
+    private var task: Task?
+
+    init(begin: (@escaping () -> Void) -> Task?, end: @escaping (Task) -> Void, expired: @escaping () -> Void) {
+        self.end = end
+        task = begin {
+            expired()
+            self.giveBack()
+        }
+    }
+
+    func giveBack() {
+        guard let task = task else { return }
+        self.task = nil
+        end(task)
     }
 }
 
