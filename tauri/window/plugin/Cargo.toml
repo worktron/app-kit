@@ -111,6 +111,11 @@ harness = false
 name = "opened_window"
 harness = false
 
+# tests/close_in_full_screen.rs closes a real window as in full screen, which macOS runs only on the main thread.
+[[test]]
+name = "close_in_full_screen"
+harness = false
+
 # tests/updates_by_itself.rs installs a release into a scratch app from a real window, which macOS runs only on the main
 # thread, and starts itself again as the app before and after the update.
 [[test]]

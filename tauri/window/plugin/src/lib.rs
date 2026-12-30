@@ -17,7 +17,7 @@
 //!   (iphone.rs);
 //! - on Android, the same window, links and sign-in, with a sign-in that came back before the window was made kept
 //!   until it is, since Android often ends an app behind the browser;
-//! - on the Mac: closing hides the window and a Dock click brings it back, the page keeps running hidden, Restart once
+//! - on the Mac: closing hides the window, out of full screen first (full_screen.rs), and a Dock click brings it back, the page keeps running hidden, Restart once
 //!   a newer build is installed, View's zoom kept across launches, the page told about full screen, and a window shown
 //!   only once it is back where it was and inside its screen (mac.rs, fit.rs), the menu bar every app shows, with Back and Forward on ⌘[ and ⌘] (menu.rs), with
 //!   Edit's Find, which opens a find bar over the page that counts and marks the matches (find.rs), updates from the app's
@@ -51,6 +51,8 @@ mod iphone;
 mod downloads;
 #[cfg(target_os = "macos")]
 mod find;
+#[cfg(target_os = "macos")]
+mod full_screen;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod kept;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -518,8 +520,10 @@ impl Site {
                         not_fitted: AtomicBool::new(after.as_ref().is_some_and(|after| after.quiet)),
                         after,
                         full_screen_told: Mutex::new(None),
+                        closing: Mutex::new(full_screen::Closing::default()),
                         zoom: Mutex::new(None),
                     });
+                    full_screen::follow(app);
                     app.manage(settings::SettingsState::default());
                     // After the log plugin's setup, so the first launch's line reaches the log.
                     login_item::ready(app);
@@ -701,6 +705,9 @@ pub fn show_once_placed<R: Runtime>(window: &WebviewWindow<R>) {
 #[cfg(target_os = "macos")]
 pub fn show<R: Runtime>(app: &AppHandle<R>) {
     let _ = app.show();
+    if app.try_state::<MacWindow>().is_some_and(|state| state.closing.lock().unwrap().brought_back()) {
+        log::info!("the window was brought back before it was out of full screen, so it stays");
+    }
     let Some(window) = app.get_webview_window(MAIN) else { return };
     let forward = |window: &WebviewWindow<R>| {
         let _ = window.show();
@@ -1023,7 +1030,7 @@ fn launched_program<R: Runtime>(app: &AppHandle<R>) -> Option<std::path::PathBuf
 
 /// What the Mac window keeps: the program it was launched from, the opener its restart uses, the restart it was
 /// started by if any, whether the window has yet to show and be made to fit after a quiet one, what the page was last
-/// told about full screen, and the zoom, read from its file the first time it is needed.
+/// told about full screen, whether it was closed there, and the zoom, read from its file the first time it is needed.
 #[cfg(target_os = "macos")]
 struct MacWindow {
     launched: mac::Launched,
@@ -1031,6 +1038,7 @@ struct MacWindow {
     after: Option<launch::Relaunch>,
     not_fitted: AtomicBool,
     full_screen_told: Mutex<Option<bool>>,
+    closing: Mutex<full_screen::Closing>,
     zoom: Mutex<Option<f64>>,
 }
 
@@ -1050,13 +1058,24 @@ impl MacWindow {
 fn mac_window_event<R: Runtime>(app: &AppHandle<R>, event: &tauri::WindowEvent) {
     use tauri::WindowEvent;
     match event {
-        // Closing hides, as a Mac app with one window does, and the page keeps running. Quit ends the app.
+        // Closing hides, as a Mac app with one window does, and the page keeps running. Quit ends the app. In full screen
+        // it leaves that first (full_screen.rs).
         WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
-            if let Some(window) = app.get_webview_window(MAIN) {
-                let _ = window.hide();
+            let Some(window) = app.get_webview_window(MAIN) else { return };
+            let full_screen = window.is_fullscreen().unwrap_or(false);
+            let close = app.state::<MacWindow>().closing.lock().unwrap().close(full_screen);
+            match close {
+                full_screen::Close::Hide => {
+                    let _ = window.hide();
+                    log::info!("the window was closed, so it is hidden and the app runs on; Quit ends it");
+                }
+                full_screen::Close::Leave => {
+                    let _ = window.set_fullscreen(false);
+                    log::info!("the window was closed in full screen, so it leaves full screen first and is hidden once it is out");
+                }
+                full_screen::Close::Wait => {}
             }
-            log::info!("the window was closed, so it is hidden and the app runs on; Quit ends it");
         }
         WindowEvent::Focused(true) => window_came_forward(app),
         // Going into or out of full screen ends with a resize, by which the window knows which it is in.
