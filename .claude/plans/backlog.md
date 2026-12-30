@@ -1953,3 +1953,19 @@ How: ship `server/error-for-log` as JavaScript with its types beside it, as `web
 Done when: a test runs plain Node on an import of `app-kit/server/error-for-log` from under a node_modules folder and reads `failedQuery`'s answer; the helper's own tests pass unchanged; an app's typecheck still sees its types; and the CHANGES.md entry says an app that worked around this can stop.
 Do not touch: what the helper prints.
 Touches: `server/error-for-log/`, `package.json` (exports), `README.md`.
+
+## people-switch-no-return · Fault: an AI tester who moves to their other device finds the app as it was hours before
+Written by: collider/ai-testers-setup
+
+What fails: `app-kit people` opens the app on all of a person's devices when their first task comes. When they later do `{ "do": "switch", "device": "phone" }`, that page is told nothing: `perform` in web/people/person.ts only sets `this.device`. A real page picked up again gets `visibilitychange` or `focus`, on which an app reads its data again (the kit's own `onPageReturn`). So the person sees old data the app would have refreshed, and reports it as the app's fault.
+
+Seen on 2026-12-30 on v0.116.0 in collider's shop owner trial: 11 minutes in, the phone's list of graphs lacked the two they had made on the computer, and they handed in "On my phone the list of graphs was out of date". collider's list reads again on `onPageReturn` (client/src/GraphList.tsx:42).
+
+How often: once in one trial with a switch, and every time by the code, for a page that refreshes on coming back.
+
+Ruled out: the app's own refresh, which listens for both events. `back()` in the same file already sends both to the page under a closed one, for the same reason.
+
+To reproduce: a people file with a person on `['computer', 'phone']`; change something on the computer, switch to the phone, and look at a list that refreshes on `onPageReturn`.
+
+Goal: moving to the other device looks to its page like a person picking it up.
+Done when: web/e2e/people.e2e.ts switches device after a change made on the first, and the second shows the change with no reload.
