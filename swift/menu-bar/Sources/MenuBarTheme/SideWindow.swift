@@ -21,7 +21,7 @@ import SwiftUI
 @MainActor
 public final class AppWindow: NSWindow {
     public let panelState = PanelState()
-    let pointer = WindowPointer()
+    let pointer: WindowPointer
     let arrows: ((Int) -> Void)?
     /// "at 880×640 (saved place)", "(default, nothing saved)", "(default, the saved place did not fit a display)",
     /// "(default, another window has this name)", "(default, not remembered)".
@@ -30,6 +30,8 @@ public final class AppWindow: NSWindow {
     public init<Content: View>(size: CGSize, minimum: CGSize, maximum: CGSize? = nil, name: String?, title: String,
                                arrows: ((Int) -> Void)? = nil, @ViewBuilder content: () -> Content) {
         self.arrows = arrows
+        panelState.onlyPointerSelects = true
+        pointer = WindowPointer(lines: panelState)
         super.init(contentRect: NSRect(origin: .zero, size: size),
                    styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         self.title = title
@@ -115,15 +117,26 @@ func keepsSavedFrame(_ frame: CGRect, screens: [CGRect], min: CGSize) -> Bool {
     frame.width >= min.width && frame.height >= min.height && screens.contains { $0.contains(frame) }
 }
 
-/// Where the pointer is in a window, for when hover may paint: the same rule as the menu panel's (`PointerIntent`).
+/// Where the pointer is in a window, for when hover may paint: the same rule as the menu panel's (`PointerIntent`). It
+/// tells `lines`, the state the window's copy boxes and rows share, so they light by it too.
 @MainActor
 @Observable
 final class WindowPointer {
     private var intent = PointerIntent()
+    @ObservationIgnored private let lines: PanelState?
     var travelled: Bool { intent.reached }
 
-    func moved(to point: CGPoint) { intent.moved(to: point, at: ProcessInfo.processInfo.systemUptime) }
-    func reset() { intent.reset() }
+    init(lines: PanelState? = nil) { self.lines = lines }
+
+    func moved(to point: CGPoint) {
+        intent.moved(to: point, at: ProcessInfo.processInfo.systemUptime)
+        lines?.pointerReached = intent.reached
+    }
+
+    func reset() {
+        intent.reset()
+        lines?.pointerReached = false
+    }
 }
 
 /// The window's view under the pointer's rule: it feeds the pointer's moves in, starts it again when the window stops

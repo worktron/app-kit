@@ -63,6 +63,7 @@ import Testing
         #expect(count[pick(.hover, light: light), default: 0] < 1000)
     }
 
+
     @Test(arguments: [true, false])
     func aSwitchThatIsOnFillsInTheAccentAndOneThatIsOffIsAMutedOutline(light: Bool) throws {
         let accent = Accent(light: 0x7a2fa7, dark: 0xd29be6)
@@ -364,6 +365,38 @@ import Testing
         // The column heard neither; whether the slider moves is AppKit's, in a window never made key.
         #expect(steps == [1, -1])
     }
+
+    @Test func aCopyBoxInAWindowLightsOnlyWhileThePointerIsOnIt() {
+        let window = AppWindow(size: CGSize(width: 600, height: 400), minimum: CGSize(width: 400, height: 300), name: nil, title: "test") { Color.clear }
+        defer { window.close() }
+        let state = window.panelState
+        var copies = 0
+        func travel(from y: CGFloat) {
+            window.pointer.moved(to: CGPoint(x: 0, y: y))
+            window.pointer.moved(to: CGPoint(x: 0, y: y + PointerIntent.travel))
+        }
+        // As the boxes report it (`Selectable`): the pointer comes onto one, then goes to the next, then off both.
+        state.pointerOver = "first"
+        #expect(state.selected == nil, "a pointer that has not travelled lights nothing")
+        travel(from: 0)
+        #expect(state.selected == AnyHashable("first"))
+        state.pointerOver = "second"
+        #expect(state.selected == AnyHashable("second"))
+        state.clicked("second", opensSide: false) { copies += 1 }
+        #expect(state.selected == AnyHashable("second"))
+        state.pointerOver = nil
+        #expect(state.selected == nil, "a clicked box goes dark as the pointer leaves it")
+        // A key press darkens it, and a click before the pointer travels again copies and leaves nothing lit behind.
+        state.pointerOver = "first"
+        #expect(state.selected == AnyHashable("first"))
+        window.sendEvent(key("a", code: 0, flags: []))
+        #expect(state.selected == nil)
+        state.clicked("first", opensSide: false) { copies += 1 }
+        state.pointerOver = nil
+        #expect(state.selected == nil)
+        #expect(copies == 2)
+    }
+
 
     @Test func aPointerThatHasNotTravelledLightsNothing() {
         let pointer = WindowPointer()

@@ -28,8 +28,14 @@ public final class PanelState {
     /// Whether the pointer has travelled since it last rested, which the panel sets from its `PointerIntent`. Until it
     /// has, the pointer lights nothing, so a key's choice and a list scrolled under a still pointer stay as they are.
     var pointerReached = false {
-        didSet { if pointerReached, !oldValue { selected = pointerOver } }
+        didSet {
+            if pointerReached, !oldValue { selected = pointerOver }
+            if !pointerReached, onlyPointerSelects { selected = nil }
+        }
     }
+    /// Set by an `AppWindow`, where no key moves the selection: a line is lit only while a pointer that has travelled is on
+    /// it, so a click acts without lighting it, and a key press or the window leaving the front darkens it.
+    @ObservationIgnored var onlyPointerSelects = false
     /// How many times the panel has closed, so its content scrolls back to the top for the next open.
     var closes = 0
     /// Called when a side page opens, swaps or closes, and on each update of the list's rows, so the panel can put the
@@ -87,9 +93,9 @@ public final class PanelState {
     }
 
     /// A click on the line `id`: it is selected, and a row with a side page opens it, leaving the selection on the row;
-    /// any other line acts.
+    /// any other line acts. In a window the pointer alone selects.
     func clicked(_ id: AnyHashable, opensSide: Bool, action: () -> Void) {
-        selected = id
+        if !onlyPointerSelects { selected = id }
         if opensSide { openSide(id) } else { action() }
     }
 
