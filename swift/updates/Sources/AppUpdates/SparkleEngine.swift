@@ -31,6 +31,8 @@ final class SparkleEngine: NSObject, UpdateEngine {
     private var personWaiting = false
     /// The session running is a check the person asked for; Sparkle ends a quiet one the same way.
     private var personSession = false
+    /// Installs the version the quiet check running has ready, each time it is called.
+    private var quietInstall: (() -> Void)?
 
     init(updates: Updates, updater: (any SparkleChecks)? = nil) {
         self.updates = updates
@@ -77,8 +79,16 @@ final class SparkleEngine: NSObject, UpdateEngine {
 extension SparkleEngine: SPUUpdaterDelegate {
     func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem, immediateInstallationBlock immediateInstallHandler: @escaping () -> Void) -> Bool {
         answered()
+        quietInstall = immediateInstallHandler
         updates?.found(version: item.displayVersionString, install: immediateInstallHandler)
         return true
+    }
+
+    /// Sparkle is about to ask the app to quit, said once a session however often it asks. A quiet check's update has no
+    /// other word of it; one Sparkle showed comes to `showInstallingUpdate` below, with its own block for asking again.
+    func updaterWillRelaunchApplication(_ updater: SPUUpdater) {
+        guard let quietInstall else { return }
+        updates?.askingToQuit(again: quietInstall)
     }
 
     func updaterDidNotFindUpdate(_ updater: SPUUpdater) {
@@ -94,6 +104,7 @@ extension SparkleEngine: SPUUpdaterDelegate {
     /// with no offer, ending the check with no error.
     func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: (any Error)?) {
         guard updateCheck == .updatesInBackground else { return }
+        quietInstall = nil
         if let error = error as NSError?, !(error.domain == SUSparkleErrorDomain && error.code == Int(SUError.noUpdateError.rawValue)) {
             answered()
             updates?.failed(error.localizedDescription)
@@ -155,7 +166,10 @@ extension SparkleEngine: SPUUserDriver {
         reply(.install)
     }
 
-    func showInstallingUpdate(withApplicationTerminated applicationTerminated: Bool, retryTerminatingApplication: @escaping () -> Void) {}
+    func showInstallingUpdate(withApplicationTerminated applicationTerminated: Bool, retryTerminatingApplication: @escaping () -> Void) {
+        guard !applicationTerminated else { return }
+        updates?.askingToQuit(again: retryTerminatingApplication)
+    }
 
     func showUpdateInstalledAndRelaunched(_ relaunched: Bool, acknowledgement: @escaping () -> Void) {
         acknowledgement()

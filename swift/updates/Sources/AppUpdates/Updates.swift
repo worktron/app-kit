@@ -46,6 +46,8 @@ public final class Updates {
     @ObservationIgnored private var lastQuietCheck: Date?
     /// Installs the update offered and restarts into it.
     @ObservationIgnored private var install: (() -> Void)?
+    /// The update offered is ready and the app was asked to quit for it, so choosing it only asks again.
+    @ObservationIgnored private var askedToQuit = false
     /// Whether the person chose Check for Updates… and is owed its answer in place.
     @ObservationIgnored private var asked = false
     @ObservationIgnored private let target = MenuTarget()
@@ -122,6 +124,11 @@ public final class Updates {
         switch item {
         case let .ready(version):
             guard let install else { return }
+            if askedToQuit {
+                log("asking the app to quit again to install \(version), as chosen")
+                install()
+                return
+            }
             self.install = nil
             set(.installing(version: version))
             log("installing \(version) and restarting, as chosen")
@@ -156,9 +163,21 @@ public final class Updates {
     /// A newer build, downloaded or found, and how to install it.
     func found(version: String, install: @escaping () -> Void) {
         self.install = install
+        askedToQuit = false
         asked = false
         set(.ready(version: version))
         log("found \(version), offering it")
+    }
+
+    /// The update chosen is ready to go in and the app is being asked to quit for it. Nothing says whether an app refuses,
+    /// as one does whose person cancels to keep unsaved work, so the update goes back on offer now, and choosing it calls
+    /// `again`; an app that does quit is gone before anyone can.
+    func askingToQuit(again: @escaping () -> Void) {
+        guard case let .installing(version) = item else { return }
+        install = again
+        askedToQuit = true
+        set(.ready(version: version))
+        log("asked the app to quit to install \(version), which stays on offer until it does")
     }
 
     /// The check found nothing newer. Sparkle says so twice for a check the person asked for (to the driver and the

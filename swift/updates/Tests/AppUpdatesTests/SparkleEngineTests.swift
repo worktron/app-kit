@@ -68,6 +68,11 @@ final class SparkleRun {
         #expect(engine.updater(named, willInstallUpdateOnQuit: item(version)) { self.installs += 1 })
     }
 
+    /// Sparkle's word that it is about to ask the app to quit, which it gives once a session.
+    func asksTheAppToQuit() {
+        (engine as SPUUpdaterDelegate).updaterWillRelaunchApplication?(named)
+    }
+
     /// The end of a session, as Sparkle tells its delegate.
     func ends(_ check: SPUUpdateCheck, _ error: SUError? = nil) {
         engine.updater(named, didFinishUpdateCycleFor: check, error: error.map { NSError(domain: SUSparkleErrorDomain, code: Int($0.rawValue)) })
@@ -91,6 +96,46 @@ final class SparkleRun {
         #expect(run.updates.menuItem.title == "Could Not Update to 1.3.0, Try Again")
         run.updates.choose()
         #expect(run.sparkle.asked == 2)
+    }
+
+    /// A quiet check's update chosen, and the quit it asks for refused, as by a person keeping unsaved work. Sparkle says
+    /// only that it is about to ask, the first time; the block it handed over asks again each time it is called.
+    @Test func anUpdateIsOfferedAgainWhenTheAppDoesNotQuit() {
+        let run = SparkleRun()
+        run.updates.cameForward()
+        run.downloads("1.3.0")
+        run.updates.choose()
+        #expect(run.installs == 1)
+        #expect(run.updates.menuItem.title == "Updating to 1.3.0…")
+        run.asksTheAppToQuit()
+        #expect(run.updates.menuItem.title == "Update to 1.3.0")
+        run.updates.choose()
+        #expect(run.installs == 2)
+        #expect(run.updates.menuItem.title == "Update to 1.3.0")
+        run.updates.choose()
+        #expect(run.installs == 3)
+        run.ends(.updatesInBackground, .installationError)
+        #expect(run.updates.menuItem.title == "Check for Updates…")
+    }
+
+    /// The same for an update Sparkle shows the person, whose session hands over a block of its own for asking again.
+    @Test func anUpdateSparkleShowedIsOfferedAgainWhenTheAppDoesNotQuit() {
+        let run = SparkleRun()
+        run.personChecks()
+        run.shows("1.3.0", .downloaded, byPerson: true)
+        run.updates.choose()
+        run.engine.showReady(toInstallAndRelaunch: { run.answers.append($0) })
+        #expect(run.answers == [.install, .install])
+        run.asksTheAppToQuit()
+        #expect(run.updates.menuItem.title == "Updating to 1.3.0…")
+        var askedAgain = 0
+        run.engine.showInstallingUpdate(withApplicationTerminated: false) { askedAgain += 1 }
+        #expect(run.updates.menuItem.title == "Update to 1.3.0")
+        run.updates.choose()
+        run.updates.choose()
+        #expect(askedAgain == 2)
+        #expect(run.answers == [.install, .install])
+        #expect(run.updates.menuItem.title == "Update to 1.3.0")
     }
 
     /// The installer helper gone while its update waits: Sparkle ends the quiet check with the error, and the block it
