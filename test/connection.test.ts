@@ -1,5 +1,5 @@
-import { afterEach, expect, mock, test } from 'bun:test';
-import { configureConnection, isProxyFailure, markUnreachable, onReconnect, resetConnection, serverReachable } from '../web/connection';
+import { afterEach, expect, jest, mock, spyOn, test } from 'bun:test';
+import { configureConnection, isProxyFailure, markReachable, markUnreachable, onReconnect, PROBE_MS, resetConnection, SERVER_ANSWER_WAIT_MS, serverReachable } from '../web/connection';
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -31,6 +31,82 @@ test('while unreachable it looks at the probe path, and once the server answers 
   expect(looked).toEqual(['/api/health']);
   expect(serverReachable()).toBe(true);
   expect(reconnects).toBe(1);
+});
+
+/** Lets what an answer or a given up look sets off run to its end, with the clock held still. */
+async function settle() {
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+}
+
+/**
+ * A server that never answers a look, with the clock held: each look's time limit runs out when the test says so.
+ * `answers` makes it answer the looks from then on.
+ */
+function hungServer() {
+  jest.useFakeTimers();
+  const limits: AbortController[] = [];
+  const waits: number[] = [];
+  const timeout = spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+    const limit = new AbortController();
+    waits.push(ms);
+    limits.push(limit);
+    return limit.signal;
+  });
+  const server = { looks: 0, answers: false };
+  globalThis.fetch = mock((_url: string | URL | Request, init?: RequestInit) => {
+    server.looks++;
+    if (server.answers) return Promise.resolve(new Response('ok'));
+    return new Promise<Response>((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal!.reason)));
+  }) as unknown as typeof fetch;
+  return Object.assign(server, {
+    waits,
+    async giveUp(look: number) {
+      limits[look]?.abort(new DOMException('The operation timed out.', 'TimeoutError'));
+      await settle();
+    },
+    async pass(ms: number) {
+      jest.advanceTimersByTime(ms);
+      await settle();
+    },
+    stop() {
+      timeout.mockRestore();
+      jest.useRealTimers();
+    },
+  });
+}
+
+test('a look that gets no answer is given up, and the next one finds the server back', async () => {
+  const server = hungServer();
+  try {
+    markUnreachable();
+    await server.pass(PROBE_MS);
+    expect(server.looks).toBe(1);
+    expect(server.waits).toEqual([SERVER_ANSWER_WAIT_MS]);
+    // The server is back, though the look already out never hears from it.
+    server.answers = true;
+    await server.giveUp(0);
+    expect(serverReachable()).toBe(false);
+    await server.pass(PROBE_MS);
+    expect(server.looks).toBe(2);
+    expect(serverReachable()).toBe(true);
+  } finally {
+    server.stop();
+  }
+});
+
+test('a look given up after the server came back and went again starts no second round of looks', async () => {
+  const server = hungServer();
+  try {
+    markUnreachable();
+    await server.pass(PROBE_MS);
+    markReachable();
+    markUnreachable();
+    await server.giveUp(0);
+    await server.pass(PROBE_MS);
+    expect(server.looks).toBe(2);
+  } finally {
+    server.stop();
+  }
 });
 
 test('a proxy failure is 502, 503 or 504 and nothing else', () => {

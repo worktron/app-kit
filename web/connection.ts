@@ -4,7 +4,7 @@ import { onPageReturn } from './page-return';
 /** How long between two looks at the server while it cannot be reached. */
 export const PROBE_MS = 5_000;
 
-/** How long the server has to answer before a page load the person asked for. */
+/** How long the server has to answer a look at it, and before a page load the person asked for. */
 export const SERVER_ANSWER_WAIT_MS = 10_000;
 
 type Listener = () => void;
@@ -67,9 +67,9 @@ export function markReachable(): void {
   set(true);
 }
 
-/** Looks at the server once; any answer of its own means it is back. */
+/** Looks at the server once; any answer of its own means it is back, and a look with no answer is given up in time for the next. */
 async function probe(): Promise<void> {
-  if (await asksServer()) markReachable();
+  if (await asksServer({ signal: AbortSignal.timeout(SERVER_ANSWER_WAIT_MS) })) markReachable();
 }
 
 /**
@@ -92,11 +92,14 @@ export function isProxyFailure(status: number): boolean {
 
 function startProbing() {
   const next = () => {
-    timer = setTimeout(() => {
+    const look = setTimeout(() => {
       void probe().then(() => {
-        if (!reachable) next();
+        // Only while this look is still the round's own: one given up after the server came back and went again would
+        // otherwise start a second round beside the one that began then.
+        if (timer === look) next();
       });
     }, PROBE_MS);
+    timer = look;
   };
   next();
   window.addEventListener('online', probeNow);
