@@ -215,25 +215,37 @@ async function readableTabs() {
     .slice(0, TABS_TRIED);
 }
 
+/**
+ * What a script run in a tab answers, or a rejection once TAB_READ_MS is over: a page too busy or frozen never answers.
+ * @template T
+ * @param {Promise<T>} answer
+ * @returns {Promise<T>}
+ */
+async function inTabTime(answer) {
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer;
+  /** @type {Promise<never>} */
+  const late = new Promise((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error("the tab did not answer")), TAB_READ_MS);
+  });
+  try {
+    return await Promise.race([answer, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Chrome's mode as one open tab sees it, or null when the extension may read none. */
 async function readATab() {
   if (!chrome.scripting?.executeScript || !(await reachesWebsites())) return null;
   for (const tab of await readableTabs()) {
-    /** @type {ReturnType<typeof setTimeout> | undefined} */
-    let timer;
     try {
-      // At once, not when the page is done loading; and a page too busy to answer in TAB_READ_MS counts as unreadable.
+      // At once, not when the page is done loading; and a page too busy to answer in time counts as unreadable.
       const read = chrome.scripting.executeScript({ target: { tabId: /** @type {number} */ (tab.id) }, func: () => matchMedia("(prefers-color-scheme: dark)").matches, injectImmediately: true });
-      /** @type {Promise<never>} */
-      const late = new Promise((_resolve, reject) => {
-        timer = setTimeout(() => reject(new Error("the tab did not answer")), TAB_READ_MS);
-      });
-      const [result] = await Promise.race([read, late]);
+      const [result] = await inTabTime(read);
       if (typeof result?.result === "boolean") return result.result;
     } catch {
       // A tab the extension may not reach, one closing, or one too busy to answer; the next one may do.
-    } finally {
-      clearTimeout(timer);
     }
   }
   return null;
@@ -261,13 +273,19 @@ async function registerTabScript() {
   }
 }
 
-/** Puts color-scheme-tab.js into the open tabs it may reach, which a registered script reaches only at their next load. */
+/**
+ * Puts color-scheme-tab.js into the open tabs it may reach, which a registered script reaches only at their next load:
+ * into all at once, so one whose page is stuck holds up no other.
+ */
 async function putTabScriptInOpenTabs() {
   if (!chrome.scripting?.executeScript || !(await reachesWebsites())) return;
-  for (const tab of await chrome.tabs.query({})) {
-    if (tab.id === undefined || tab.incognito || tab.discarded || (tab.url !== undefined && !/^https?:/.test(tab.url))) continue;
-    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: [tabScript()], injectImmediately: true }).catch(() => {});
-  }
+  const tabs = await chrome.tabs.query({});
+  await Promise.all(
+    tabs.map(async (tab) => {
+      if (tab.id === undefined || tab.incognito || tab.discarded || (tab.url !== undefined && !/^https?:/.test(tab.url))) return;
+      await inTabTime(chrome.scripting.executeScript({ target: { tabId: tab.id }, files: [tabScript()], injectImmediately: true })).catch(() => {});
+    }),
+  );
 }
 
 /** Opens the hidden page unless it is open. */

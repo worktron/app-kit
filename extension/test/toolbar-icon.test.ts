@@ -290,6 +290,16 @@ describe('toolbarIconFollowsMode', () => {
       expect(held.injected).toEqual([{ tabId: page.id, files: [TAB_SCRIPT] }])
     })
 
+    test("a stuck tab is passed over at install, and every other open tab gets the tabs' script", async () => {
+      shim.manifest = structuredClone(SITE_ACCESS)
+      const [before, stuck, after] = ['before', 'stuck', 'after'].map((name) => addTab({ url: `https://${name}.example.com/` }))
+      for (const tab of [before!, stuck!, after!]) held.tabModes.set(tab.id, false)
+      await start()
+      held.busyTabs.add(stuck!.id)
+      await installed('update')
+      expect(held.injected.map(({ tabId }) => tabId)).toEqual([before!.id, after!.id])
+    })
+
     test('access to websites granted while the worker runs registers the tabs\' script and puts it into the open tabs', async () => {
       shim.manifest = { ...structuredClone(MANIFEST), permissions: ['offscreen', 'scripting'], optional_host_permissions: ['https://*/*'] }
       const page = addTab({ url: 'https://example.com/' })
