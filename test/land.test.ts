@@ -553,20 +553,20 @@ test("the README's install lines name the version in package.json, which the lan
 });
 
 /**
- * An app beside the kit: a checkout of its own origin, whose landed package.json files install these tags. The origin
- * gets its commit by import; the checkout is a new repository told where its origin is and that origin's HEAD is main,
- * as a clone would be, and learns the commit at the fetch the landing makes before it reads an app.
+ * An app beside the kit: a checkout whose landed package.json files install these tags. It has no origin, so the landing
+ * reads it as it is; that an app with one is fetched first is held by test/apps.test.ts, and here it took eight more git
+ * processes for each app.
  */
 async function appBeside(dir: string, name: string, installs: Record<string, string>) {
-  const origin = join(dir, `${name}-origin.git`);
   const app = join(dir, name);
-  await Promise.all([gitIn(dir)('init', '-q', '--bare', '-b', 'main', origin), gitIn(dir)('init', '-q', '-b', 'main', app)]);
+  await gitIn(dir)('init', '-q', '-b', 'main', app);
   const files = Object.fromEntries(Object.entries(installs).map(([file, tag]) => [file, JSON.stringify({ dependencies: tag ? { 'app-kit': `github:worktron/app-kit#${tag}` } : {} })]));
-  appendFileSync(join(app, '.git/config'), `[remote "origin"]\n\turl = ${origin}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n`);
-  await Promise.all([importCommit(origin, 'refs/heads/main', 'The app\n', files), gitIn(app)('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main')]);
+  await importCommit(app, 'refs/heads/main', 'The app\n', files);
 }
 
-sideBySide('an urgent landing names the apps on an older version and any checkout it could not read, and starts nothing', async () => {
+// Nothing else runs beside it: a landing and then every app read is the most git work of one test here, and with three others
+// at once it ran out of Bun's 5-second limit on a busy Mac.
+test('an urgent landing names the apps on an older version and any checkout it could not read, and starts nothing', async () => {
   const { dir, work } = await scratch();
   const apps = join(dir, 'apps');
   mkdirSync(apps);
