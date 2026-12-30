@@ -1,6 +1,6 @@
 // The TestFlight part's pieces under the upload and the watcher: App Store Connect's token and calls against a
 // stand-in that checks the token's signature, and the key read from 1Password. The runner they use is tested with the rest of command-line.
-import { afterEach, expect, test } from 'bun:test';
+import { afterEach, expect, jest, test } from 'bun:test';
 import { AppStoreConnect, appStoreConnectToken, TOKEN_LIFE_SECONDS } from '../tauri/testflight/app-store-connect.ts';
 import { keyFromItem, readKey } from '../tauri/testflight/key.ts';
 import { appStoreConnect, exit, ITEM_JSON, KEY, ok, standInRunner, TOKEN, tokenProblem } from './testflight-stand-in.ts';
@@ -53,6 +53,34 @@ test("a refusal names App Store Connect's own reason", async () => {
   stops.push(asc.stop);
   const client = new AppStoreConnect({ ...KEY, keyId: 'OTHERKEY01' }, asc.options);
   await expect(client.appId('app.pastthebreak')).rejects.toThrow(/App Store Connect answered 401 to \/v1\/apps: Authentication credentials are missing or invalid.: header/);
+});
+
+test.each([
+  ['an answer', 200],
+  ['a refusal', 401],
+])('%s that starts and then stalls is given up after the minute an answer has, with the same message', async (_what, status) => {
+  jest.useFakeTimers();
+  try {
+    // The headers come at once; the rest never does.
+    const reading = Promise.withResolvers<void>();
+    const stalls = () => {
+      reading.resolve();
+      return new Promise<never>(() => {});
+    };
+    const stalled = { ok: status === 200, status, json: stalls, text: stalls };
+    const client = new AppStoreConnect(KEY, { now: () => NOW, fetch: (async () => stalled) as unknown as typeof fetch });
+    const asked = client.appId('app.pastthebreak').then(
+      () => 'answered',
+      (error: Error) => error.message,
+    );
+    await reading.promise;
+    // The limit is still running while the rest is waited for, and is the minute it was.
+    expect(jest.getTimerCount()).toBe(1);
+    jest.advanceTimersByTime(60_000);
+    expect(await asked).toBe('App Store Connect did not answer /v1/apps in a minute');
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 test("the key is read from 1Password's item by its fields' labels, and a missing field is named", () => {

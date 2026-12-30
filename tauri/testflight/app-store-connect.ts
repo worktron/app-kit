@@ -78,6 +78,7 @@ export class AppStoreConnect {
 
   private async request(pathOrUrl: string, body?: unknown): Promise<Answer> {
     const url = pathOrUrl.startsWith('http') ? pathOrUrl : `${this.baseUrl}${pathOrUrl}`;
+    // The limit holds until the whole answer is read: one that starts and then stalls is as late as one that never comes.
     // A timer rather than an abort signal, so a fetch from another realm (the tests' simulated page) takes it too.
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<never>((_, reject) => {
@@ -86,7 +87,12 @@ export class AppStoreConnect {
     const headers: Record<string, string> = { authorization: `Bearer ${appStoreConnectToken(this.key, this.now())}` };
     if (body !== undefined) headers['content-type'] = 'application/json';
     const init = body === undefined ? { headers } : { method: 'POST', headers, body: JSON.stringify(body) };
-    const response = await Promise.race([this.fetch(url, init), late]).finally(() => clearTimeout(timer));
+    return await Promise.race([this.answer(url, init), late]).finally(() => clearTimeout(timer));
+  }
+
+  /** Apple's whole answer to one request, or its refusal thrown. */
+  private async answer(url: string, init: RequestInit): Promise<Answer> {
+    const response = await this.fetch(url, init);
     if (!response.ok) {
       const text = await response.text();
       let detail = text.slice(0, 300);
