@@ -2032,3 +2032,18 @@ Written by: app-kit
 Goal: An iPhone or iPad app made with Tauri that leaves iOS's shake to undo on is named in the apps report, so its own thread can turn it off. After someone types, a shake puts Apple's "Undo Typing" alert over the page. The window plugin turns it off (`turn_off_shake_to_undo` in `tauri/window/plugin/src/iphone.rs`, since v0.76.4), but an app that does not take the plugin gets nothing and nothing says so: Caticorn shipped with it on until 2026-12-30, when it made the same call itself (https://github.com/worktron/caticorn/pull/149). No shared piece for apps without the plugin and no switch to keep shake to undo are part of this: the call is a few lines, and no app is known to want it on.
 
 Done when: scripts/kit-features.ts has an entry that applies to an app with a Tauri iPhone shell and counts it as having this when the shell takes the window plugin or its Rust calls `setApplicationSupportsShakeToEdit`, and otherwise says it lacks it; test/kit-features-entries.test.ts holds it with made-up apps that take the plugin, make the call themselves, do neither, and have no iPhone shell; the README's line on shake to undo gives the call for an app without the plugin; and a read-only run over the app checkouts lists the ones it finds, each checked by reading the file.
+
+## keyboard-keeps-the-bar · The bar along the top of an iPhone or iPad app stays in place while the keyboard is open, from the kit
+Written by: caticorn/top-bar-stays
+
+An idea, not a fault in the kit. When a box is tapped in a Tauri iPhone app, iOS slides the whole web view up to show it, and the bar along the top goes with it. Two apps now each hold their own answer:
+
+- Caticorn, `src/look/keyboard.ts` (https://github.com/worktron/caticorn/pull/154): the page opens the box itself on the press (`preventDefault` and `focus({ preventScroll: true })`), so iOS never slides it. It then sets a CSS variable to the room above the keyboard, moves only the part under the bar, and stops a drag where nothing scrolls.
+- Metamax, `client/src/features/phone/fitAboveKeyboard.ts`: an earlier version that puts the page back after iOS has moved it, so the bar jumps for about a third of a second.
+
+What it would build: one function in app-kit/web that an app calls once at start, taken from Caticorn's file, with the names of the CSS variable and of the part that scrolls given by the app, and both apps moved onto it.
+
+What Caticorn learned, filmed on iOS 27.3 Simulators: a tap on a box's words (its label) needs the same handling or the box opens twice and the page slides; an Apple Pencil counts as a finger, a mouse does not; a page zoomed in Safari is left to iOS; the first tap puts the cursor at the end of the words, and holding and dragging still moves it. A browser test has no iOS keyboard, so `e2e/keyboard.e2e.ts` there uses a stand-in, and only a Simulator film proves the bar holds still. Not tried there: a real Pencil, and turning an iPad with the keyboard open.
+
+Goal: any app on the kit keeps its bar in place while someone types, with one copy of the code.
+Done when: app-kit/web has the function with its tests, a Simulator film of an app using it shows the bar in place in every frame while the keyboard opens, stays and closes, CHANGES.md says how an app takes it, and Caticorn and Metamax each have a ticket to drop their own copy.
