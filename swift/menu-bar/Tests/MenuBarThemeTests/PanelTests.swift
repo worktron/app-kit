@@ -290,14 +290,22 @@ import Testing
     }
 
     /// How far the panel's content is scrolled down, in points.
-    func scrolled(_ panel: MenuBarPanel) throws -> CGFloat {
+    func scrolled(_ panel: NSPanel) throws -> CGFloat { try scrollView(panel).contentView.bounds.origin.y }
+
+    /// Scrolls the panel's content down by `points`, as the wheel would, with no line selected.
+    func scroll(_ panel: NSPanel, by points: CGFloat) throws {
+        let scroll = try scrollView(panel)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: points))
+        scroll.reflectScrolledClipView(scroll.contentView)
+    }
+
+    func scrollView(_ panel: NSPanel) throws -> NSScrollView {
         func find(_ view: NSView) -> NSScrollView? {
             if let scroll = view as? NSScrollView { return scroll }
             return view.subviews.lazy.compactMap(find).first
         }
         let content = try #require(panel.contentView)
-        let scroll = try #require(find(content))
-        return scroll.contentView.bounds.origin.y
+        return try #require(find(content))
     }
 
     @Test func aLineTheKeysChooseScrollsIntoView() throws {
@@ -336,15 +344,7 @@ import Testing
         }
         panel.open(below: Self.icon, in: short)
         panel.contentView?.layoutSubtreeIfNeeded()
-        // As the wheel would: scrolled, with no line selected.
-        func find(_ view: NSView) -> NSScrollView? {
-            if let scroll = view as? NSScrollView { return scroll }
-            return view.subviews.lazy.compactMap(find).first
-        }
-        let content = try #require(panel.contentView)
-        let scroll = try #require(find(content))
-        scroll.contentView.scroll(to: NSPoint(x: 0, y: 60))
-        scroll.reflectScrolledClipView(scroll.contentView)
+        try scroll(panel, by: 60)
         #expect(try scrolled(panel) == 60)
         #expect(panel.state.selected == nil)
         panel.close()
@@ -400,7 +400,7 @@ import Testing
     }
 
     /// Three links, the first two with side pages and the third acting in place, and a footer, opened under `icon`.
-    func linksPanel(icon: NSRect = NSRect(x: 100, y: 1000, width: 24, height: 24), acted: @escaping (String) -> Void = { _ in }) -> MenuBarPanel {
+    func linksPanel(icon: NSRect = NSRect(x: 100, y: 1000, width: 24, height: 24), in screen: NSRect = Self.screen, acted: @escaping (String) -> Void = { _ in }) -> MenuBarPanel {
         let panel = MenuBarPanel(width: 400, state: PanelState(pasteboard: .withUniqueName())) {
             Header("links", note: "links it opened")
             Row(Words("a.example.com"), trailing: "work", id: "a", page: { Self.linkPage("a", acted) })
@@ -408,7 +408,7 @@ import Testing
             Row(Words("c.example.com"), trailing: "home", opens: false, id: "c") { acted("c") }
             Footer([FooterItem("settings", key: ",") { acted("settings") }])
         }
-        panel.open(below: icon, in: Self.screen)
+        panel.open(below: icon, in: screen)
         panel.contentView?.layoutSubtreeIfNeeded()
         return panel
     }
@@ -615,6 +615,27 @@ import Testing
         #expect(panel.state.sidePage == nil)
         panel.pointerHeld(at: 0.01 + PointerIntent.wait)
         #expect(panel.state.sidePage == AnyHashable("b"))
+    }
+
+    @Test func eachSidePageOpensAtItsTop() throws {
+        // Both pages are taller than the screen, so each scrolls.
+        let short = NSRect(x: 0, y: 800, width: 1440, height: 200)
+        let panel = linksPanel(in: short)
+        rest(panel, on: "a")
+        let side = try #require(panel.sidePanel)
+        try scroll(side, by: 60)
+        #expect(try scrolled(side) == 60)
+        rest(panel, on: "b")
+        #expect(panel.state.sidePage == AnyHashable("b"))
+        side.contentView?.layoutSubtreeIfNeeded()
+        #expect(try scrolled(side) == 0)
+        // Closed and opened again, by the keys too.
+        try scroll(side, by: 60)
+        rest(panel, on: "c")
+        #expect(panel.state.sidePage == nil)
+        rest(panel, on: "b")
+        side.contentView?.layoutSubtreeIfNeeded()
+        #expect(try scrolled(side) == 0)
     }
 
     @Test func crossingRowsOnTheWayIntoTheSidePageLeavesItOpen() {

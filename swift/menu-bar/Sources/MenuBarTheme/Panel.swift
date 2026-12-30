@@ -354,6 +354,10 @@ struct PanelRoot<Content: View>: View {
                 }
                 // Closed, it opens again at the top, as a menu does, however it was scrolled.
                 .onChange(of: state.closes) { _, _ in scroller.scrollTo(Top(), anchor: .top) }
+                // The side panel's one scroll view shows every row's page, and each opens at its own top.
+                .onChange(of: state.sideOpens) { _, _ in
+                    if surface === state.side { scroller.scrollTo(Top(), anchor: .top) }
+                }
             }
         }
         .environment(state)

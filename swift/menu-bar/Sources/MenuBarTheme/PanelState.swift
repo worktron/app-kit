@@ -38,6 +38,8 @@ public final class PanelState {
     @ObservationIgnored var onlyPointerSelects = false
     /// How many times the panel has closed, so its content scrolls back to the top for the next open.
     var closes = 0
+    /// How many times a side page has opened or taken another's place, so each starts at its own top.
+    private(set) var sideOpens = 0
     /// Called when a side page opens, swaps or closes, and on each update of the list's rows, so the panel can put the
     /// side panel where its row is; true when the page's first line is to be selected once it is drawn.
     @ObservationIgnored var sideChanged: (@MainActor (_ selectingFirst: Bool) -> Void)?
@@ -114,6 +116,7 @@ public final class PanelState {
             side.lines = []
             side.shortcuts = []
             sidePage = id
+            sideOpens += 1
         }
         sideChanged?(selectingFirst)
     }
