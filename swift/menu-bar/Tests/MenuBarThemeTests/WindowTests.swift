@@ -63,6 +63,39 @@ import Testing
         #expect(count[pick(.hover, light: light), default: 0] < 1000)
     }
 
+    @Test(arguments: [true, false])
+    func theSwitchIsInTheWindowsTabOrderAndSpaceFlipsIt(enabled: Bool) throws {
+        let setting = Setting()
+        let window = AppWindow(size: CGSize(width: 200, height: 100), minimum: CGSize(width: 100, height: 100), name: nil, title: "test") {
+            Switch("A setting", isOn: Binding(get: { setting.on }, set: { setting.on = $0 })).disabled(!enabled)
+        }
+        defer { window.close() }
+        window.contentView?.layoutSubtreeIfNeeded()
+        // The loop of views Tab goes round, which SwiftUI fills when AppKit asks for it. The switch is handed the keyboard here,
+        // as Tab hands it while the Mac's Keyboard navigation is on, which is this Mac's own setting.
+        window.recalculateKeyViewLoop()
+        let next = window.contentView?.nextKeyView
+        guard enabled else {
+            #expect(next == nil || next === window.contentView, "Tab passes over a switch that is off limits")
+            return
+        }
+        let stop = try #require(next)
+        #expect(stop !== window.contentView)
+        #expect(window.makeFirstResponder(stop))
+        // SwiftUI moves its own focus there, and draws the switch flipped, on a later turn of the run loop.
+        for on in [true, false] {
+            for _ in 0..<100 where setting.on != on {
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+                window.sendEvent(key(" ", code: 49, flags: []))
+            }
+            #expect(setting.on == on)
+        }
+        // Space held down: its repeats flip nothing more, and are taken, so an app's own window never beeps for them.
+        let dropped = window.quietKeys
+        window.sendEvent(key(" ", code: 49, flags: [], again: true))
+        #expect(!setting.on)
+        #expect(window.quietKeys == dropped)
+    }
 
     @Test(arguments: [true, false])
     func aSwitchThatIsOnFillsInTheAccentAndOneThatIsOffIsAMutedOutline(light: Bool) throws {
@@ -326,9 +359,9 @@ import Testing
         #expect(source.contains(".accessibilityAddTraits(selected ? .isSelected : [])"))
     }
 
-    func key(_ characters: String, code: UInt16, flags: NSEvent.ModifierFlags = [.numericPad, .function]) -> NSEvent {
+    func key(_ characters: String, code: UInt16, flags: NSEvent.ModifierFlags = [.numericPad, .function], again: Bool = false) -> NSEvent {
         NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
-                         characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
+                         characters: characters, charactersIgnoringModifiers: characters, isARepeat: again, keyCode: code)!
     }
 
     @Test func theArrowKeysMoveTheSideColumnAndDarkenWhatThePointerLit() {
@@ -453,3 +486,6 @@ import Testing
 }
 
 private final class Marker {}
+
+@Observable
+private final class Setting { var on = false }

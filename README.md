@@ -3127,7 +3127,7 @@ WindowPage {
 | `StatusWord(_:_:)` | A status in a colored word, in a `Tone`. |
 | `ActionWord(_:main:removes:action:)` | An action as a word in the accent, `main` in semibold for the page's main one, `removes` in the error color, which means removal and failure only. |
 | `ActionBar(leading:trailing:)`, `FootNote(_:)`, `BuildLine(_:)` | The page's foot: what is said there and its main action; a line of explanation in secondary; and the build, as About shows it. |
-| `Switch(_:isOn:)`, `SwitchStyle`, `.lookSwitch` | The switch, 28 by 16: a muted outline and knob when off, the accent with a paper knob when on. A `ToggleStyle`, so any `Toggle` can take it; the label is what VoiceOver reads, since the row says what it sets. |
+| `Switch(_:isOn:)`, `SwitchStyle`, `.lookSwitch` | The switch, 28 by 16: a muted outline and knob when off, the accent with a paper knob when on. A `ToggleStyle`, so any `Toggle` can take it; the label is what VoiceOver reads, since the row says what it sets. With the Mac's Keyboard navigation on, Tab reaches it, with macOS's focus ring round it, and Space flips it. |
 | `TextMenu(selection:options:)` | A choice among a few that reads as text: the chosen name and a chevron over a hairline, opening a menu on a click. SwiftUI takes no custom picker style, so it is a view of its own. |
 | `HairlineField(_:text:)` | A text field in a hairline box with 4 point corners, its text at 12. SwiftUI takes no custom text field style, so it is a view of its own. |
 | `windowSnapshot(width:scale:appearance:look:content:)` | A window's page drawn to a PNG with nothing on the screen, as tall as it lays out, in the appearance and look given, as `snapshot` does for the panel. |

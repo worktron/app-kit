@@ -7,7 +7,8 @@ import SwiftUI
 // menu and the field are views of their own.
 
 /// A switch 28 by 16: a muted outline and knob when off, filled in the accent with a paper knob when on. A click on it
-/// flips it. It draws no label, since the row it sits in says what it sets; the label is what VoiceOver reads.
+/// flips it, and with the Mac's Keyboard navigation on, Tab reaches it, where macOS draws its focus ring round it, and
+/// Space flips it. It draws no label, since the row it sits in says what it sets; the label is what VoiceOver reads.
 public struct SwitchStyle: ToggleStyle {
     public init() {}
 
@@ -24,6 +25,14 @@ public struct SwitchStyle: ToggleStyle {
         .frame(width: PlainMetrics.switchWidth, height: PlainMetrics.switchHeight)
         .contentShape(Capsule())
         .onTapGesture { configuration.isOn.toggle() }
+        .contentShape(.focusEffect, Capsule())
+        // Reached as a button is, only with Keyboard navigation on, so a click never moves the keyboard to it. Held down,
+        // Space flips it once, and its repeats are taken too, since macOS beeps for a key nothing takes.
+        .focusable(interactions: .activate)
+        .onKeyPress(.space, phases: [.down, .repeat]) { press in
+            if press.phase == .down { configuration.isOn.toggle() }
+            return .handled
+        }
         .accessibilityRepresentation { Toggle(isOn: configuration.$isOn) { configuration.label } }
     }
 }
