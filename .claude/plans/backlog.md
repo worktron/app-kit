@@ -1969,3 +1969,14 @@ To reproduce: a people file with a person on `['computer', 'phone']`; change som
 
 Goal: moving to the other device looks to its page like a person picking it up.
 Done when: web/e2e/people.e2e.ts switches device after a change made on the first, and the second shows the change with no reload.
+
+## windows-installer-download-breaks-off · Fault: a network drop while the finished Windows installer downloads leaves it out of the release
+Written by: app-kit/finished-windows-builds-are-released
+
+Goal: a release includes a Windows installer whose GitHub run finished well, even when the connection drops for a moment while the installer is downloaded or while GitHub is asked how the run stands for the last time.
+What happens: `collectWindowsRun` in tauri/mac-release/windows-step.ts runs `gh run download` once. When it fails for the network ("unexpected EOF"), the step ends as GitHub out of reach: a Mac release publishes for the Mac only, and Windows copies stay on the old version until a later release; an app that ships only on Windows publishes nothing and the watcher tries the whole release again in an hour. The same is so when the one question asked after the run's 40 minutes are over (`waitForRun`) meets a drop at that moment.
+How often: never seen. Read from the code on December 30, 2026, while fixing the same loss during the wait for the run; that work was held to the wait and the late Mac half, so this was left.
+Ruled out: a run that kept no artifact, which gh says in words ("no artifact matches") and which is rightly refused at once.
+Reproduce: in test/mac-release.test.ts, the row "the download broke off" holds today's behavior for an app that ships only on Windows. Make the stand-in's download fail once with `exit(1, 'unexpected EOF\n')` and then work: the installer is left out. No failing test exists yet.
+Done when: a test whose download fails once for the network and then works releases the installer; one whose download keeps failing still ends as GitHub out of reach (exit 1) after a few tries with a pause between them; one with no artifact is still refused at once.
+Do not touch: the 40-minute limit on a run still going, and the checks of the installer's report and signature.
