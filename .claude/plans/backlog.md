@@ -1899,3 +1899,20 @@ To reproduce: `bun test test/public-pages.test.ts` on the Mac's ordinary busy lo
 
 Done when: the test's time is traced and cut, or its two cases are two tests, and ten runs of the file at a load of 170 or more pass with the limit unchanged.
 Touches: test/public-pages.test.ts.
+
+## launch-window-fits-after-it-shows · Fault: The Mac's main window shows at its old size for a moment before it is made to fit the screen
+Written by: app-kit/mac-windows-close-and-update-right
+
+Status: found on 2026-12-29 by the review of mac-windows-close-and-update-right, by reading the code; nobody has watched it happen. Not started.
+
+Goal: a Mac app opened on a smaller screen than the one it was last used on shows its window at the size that fits from the first moment, with no jump.
+
+What happens: `show_once_placed` (tauri/window/plugin/src/lib.rs) queues one block on the main dispatch queue that calls `fit::fit_to_screen` and then shows the window. The fit's own size and place are applied by blocks tao queues after that one (tao 0.37.2, src/platform_impl/macos/util/async.rs, `set_content_size_async` and `set_frame_top_left_point_async`), while showing runs at once. So the window comes up at its saved size and place, then moves. It ends up inside the screen either way.
+
+How often: only at a launch whose saved window does not fit its screen, such as after a large monitor is unplugged. No test fails today. Ruled out: a page's popup, and the first show after an update that installed by itself, which show only once the fit is applied, through `fit::fit_then`.
+
+To reproduce: save a window larger than the screen, start the app, and read the window's frame at the moment it is ordered in (tests/updates_by_itself.rs counts shows by giving Tauri's window class a `makeKeyAndOrderFront:` of its own; the same way can record the frame).
+
+Fix: `show_once_placed` shows the window through `fit::fit_then`, as those two do. It is on main once mac-windows-close-and-update-right has landed.
+
+Done when: a test records the frame as the window is first shown at launch and finds it inside the screen, and it fails on today's code.
