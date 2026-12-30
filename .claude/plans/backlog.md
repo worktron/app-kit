@@ -159,14 +159,6 @@ Do not touch: requireOwner's refusals and their wording.
 Needs: nothing.
 Touches: authentication/owner/index.ts and its test, the README's owner section.
 
-## amazon-orders-status-line · An order's status comes from Amazon's marked delivery line, so "Arriving" lines stop reading as null or cut short
-
-Goal: `readOrders` in `server/amazon-orders/index.ts:120` finds an order's status with a pattern over the whole card's text. `Arriving [a-zA-Z0-9 ]+?(?= [A-Z])` only ends at a following space and capital letter, so "Arriving tomorrow" followed by "and 6 more" reads as null, "Arriving tomorrow by 8 PM" reads as "Arriving tomorrow by 8", and "Arriving Nov 3 - Nov 5" reads as null. "Delivered today" reads as null too. The pattern moved unchanged from the source when the part was made in v0.34.0. The fixtures mark the line with `.delivery-box__primary-text` (`test/fixtures/amazon-orders/orders.html:6` and `:14`), and the reader ignores it. The shapes above come from reading the code and running the pattern on made-up cards, and the exact wording of real "Arriving" cards is not in this repository: check against recorded real pages on the owner's machine, read-only, printing only counts and equality, before changing it.
-Done when: a test over a made-up card holding each of those lines reads the whole line as `status`; a card with no marked line still reads "Cancelled" and "Refunded" as now; and over the real recordings the new reader's answers differ from the old one's only where the old one read null or cut the line short, reported as counts.
-Do not touch: `Order`'s shape and field names; the other readers.
-Needs: nothing.
-Touches: server/amazon-orders/index.ts, test/amazon-orders.test.ts, test/fixtures/amazon-orders/.
-
 ## amazon-orders-unclosed-tags · A script or style with no closing tag is gone from the parsed page too
 
 Goal: `parse` in `server/amazon-orders/index.ts:24-29` strips scripts and styles with patterns that search only up to the last closing tag, which keeps it linear on a page of unclosed tags. A `<script>` or `<style>` after that point reaches the parser and stays in the page, and a direct check found its trailing text read as `moreItems` from inside a card. The patterns also miss `</script >` and `</style >`, which HTML allows. So the README's "with its scripts and styles dropped" is untrue for such a page. Only a crafted page does this: over the 10 real order recordings the reader matched its source. Removing what is left after the parse, as well as before it, should be enough, since the before-parse strip is there because happy-dom's parser mishandles these tags inside `<svg>` and `<table>`.

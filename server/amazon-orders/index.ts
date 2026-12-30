@@ -96,7 +96,7 @@ export type Order = {
    */
   deliveredOn: string | null;
   total: number | null;
-  /** Amazon's delivery line, such as "Delivered October 18" or "Arriving tomorrow". */
+  /** Amazon's delivery line, whole, such as "Delivered October 18" or "Arriving today by 10 PM", the first on a card with several. */
   status: string | null;
   items: OrderItem[];
   /** Products still not read: 0 when `items` holds the whole order. */
@@ -118,6 +118,16 @@ export const orderDetailsPath = (orderNumber: string) => `/your-orders/order-det
 
 const productNumber = (href: string) => href.match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})/)?.[1];
 const brandOf = (href: string) => storeOfBrand(href.match(/almBrandId=([\w=]+)/)?.[1] ?? 'retail') ?? 'Amazon';
+
+/**
+ * The first delivery line Amazon marks on a card, whole, or on a card that marks none, the first words in it that read as one.
+ * A regular order marks the line as its box's primary text. A Fresh order's primary text is its heading, "Amazon Fresh
+ * delivery", with the line in the secondary text under it, so a marked line counts only when it begins as a delivery line does.
+ */
+function statusOf(card: Element, text: string): string | null {
+  const marked = [...card.querySelectorAll('.delivery-box__primary-text, .delivery-box__secondary-text')].map(textOf);
+  return marked.find((line) => /^(?:Delivered|Arriving|Cancelled|Refunded)\b/.test(line)) ?? text.match(/(Delivered [A-Z][a-z]+ \d{1,2}|Arriving [a-zA-Z0-9 ]+?(?= [A-Z])|Cancelled|Refunded)/)?.[1] ?? null;
+}
 
 /** Reads one page of order history. */
 export function readOrders(html: string): Order[] {
@@ -144,7 +154,7 @@ export function readOrders(html: string): Order[] {
         inStore,
         deliveredOn: deliveredOn(text, placed),
         total: dollars(text.match(/Total (\$[\d,.]+)/)?.[1]),
-        status: text.match(/(Delivered [A-Z][a-z]+ \d{1,2}|Arriving [a-zA-Z0-9 ]+?(?= [A-Z])|Cancelled|Refunded)/)?.[1] ?? null,
+        status: statusOf(card, text),
         items: [...items.values()],
         moreItems: Number(text.match(/and (\d+) more/)?.[1] ?? 0),
       },

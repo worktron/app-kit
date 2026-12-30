@@ -45,6 +45,40 @@ test('a cancelled or refunded order says so, and a card with no order number or 
   expect(readOrders('<html><body><h1>Sign in</h1></body></html>')).toEqual([]);
 });
 
+test("a card's status is Amazon's whole delivery line, and the first of several", () => {
+  const page = fixture('orders.html');
+  const statusOf = (line: string) => readOrders(page.replace('Delivered October 18', line))[0]!.status;
+  for (const line of [
+    'Delivered today', 'Delivered yesterday', 'Delivered Friday', 'Delivered Friday, January 3 at 8:04 PM', 'Delivered Dec 9, 2023',
+    'Arriving today by 10 PM', 'Arriving tomorrow by 8 PM', 'Arriving tomorrow', 'Arriving Friday', 'Arriving Nov 3 - Nov 5',
+  ]) {
+    // A Fresh card's line, under its marked heading, and a regular card's, which is the marked heading itself.
+    expect(statusOf(line)).toBe(line);
+    expect(readOrders(page.replace('Arriving tomorrow', line))[1]!.status).toBe(line);
+  }
+  const statuses = Object.fromEntries(readOrders(fixture('orders-delivered.html')).map((order) => [order.orderNumber.slice(-2), order.status]));
+  expect(statuses).toEqual({
+    // No marked line, and no word for one in the card.
+    '10': null,
+    '11': 'Delivered November 5',
+    '12': 'Delivered October 10',
+    '13': 'Delivered Friday, January 3 at 8:04 PM',
+    '14': 'Delivered Dec 9, 2023',
+    '15': 'Delivered today',
+    '16': 'Delivered yesterday',
+  });
+});
+
+test('a card with no marked delivery line, or a blank one, still says it was cancelled, refunded or delivered', () => {
+  const page = fixture('orders.html');
+  const marked = '<span class="delivery-box__secondary-text">Delivered October 18</span>';
+  expect(page).toContain(marked);
+  for (const word of ['Cancelled', 'Refunded', 'Delivered October 18']) {
+    expect(readOrders(page.replace(marked, `<span>${word}</span>`))[0]!.status).toBe(word);
+    expect(readOrders(page.replace(marked, `<span class="delivery-box__secondary-text"> </span><span>${word}</span>`))[0]!.status).toBe(word);
+  }
+});
+
 test('a details page gives products from its item rows, with their store, not the products Amazon recommends beside them', () => {
   const items = readOrderDetails(fixture('order-details-fresh.html'));
   expect(items.map((item) => item.asin)).toEqual(['B0TEST0001', 'B0TEST0005', 'B0TEST0007', 'B0TEST0008', 'B0TEST0009', 'B0TEST0010', 'B0TEST0011', 'B0TEST0012']);
@@ -70,6 +104,8 @@ test('an in-store purchase is labelled by the store its card names, and reads th
     placed: '2025-11-25',
     inStore: true,
     deliveredOn: null,
+    // Where it was bought is marked as a delivery line is, and is not one.
+    status: null,
     total: 50,
     items: [{ asin: 'B0TEST0021', name: 'Example Protein Powder', store: 'Whole Foods Market' }],
     moreItems: 3,
@@ -264,7 +300,7 @@ test('what a script or style holds is not read as part of an order, wherever it 
   // happy-dom's parser, given these itself, stops reading at the first in an svg and reads the body of the second as text.
   const inSvg = readOrders(page.replace('Delivered October 18', `Delivered October 18<svg>${style}${script}</svg>`));
   expect(inSvg.map((order) => order.orderNumber)).toEqual(['111-0000000-0000001', '111-0000000-0000002']);
-  const inTable = readOrders(page.replace('Delivered October 18', `Delivered October 18<table><tr>${script}<td>x</td></tr></table>`));
+  const inTable = readOrders(page.replace('Delivered October 18</span>', `Delivered October 18</span><table><tr>${script}<td>x</td></tr></table>`));
   expect(inTable[0]).toMatchObject({ status: 'Delivered October 18', moreItems: 6 });
   expect(parse(page.replace('<div', `${script}${style}<div`)).querySelectorAll('script, style')).toHaveLength(0);
 });
