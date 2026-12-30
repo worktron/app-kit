@@ -31,6 +31,12 @@ const env = { ...process.env, PATH: `${gitFolder}:${process.env.PATH}`, GIT_CONF
 let root: string;
 let count = 0;
 
+// The landings run side by side, at most four at once: Bun runs neighbouring concurrent tests together, up to 20, and a plain
+// test alone, so every fifth is plain and ends the group before it. Each test's 5-second limit counts the time it waits on
+// the others' git processes: with 20 at once on a busy Mac, one landing that takes 1.3 seconds alone ran past it.
+let registered = 0;
+const sideBySide = (name: string, run: () => Promise<void>) => (++registered % 5 === 0 ? test : test.concurrent)(name, run);
+
 const gitIn = (cwd: string, stdin?: string) => async (...args: string[]) => {
   const child = Bun.spawn(['git', ...args], { cwd, env, stdin: stdin === undefined ? 'ignore' : new TextEncoder().encode(stdin), stdout: 'pipe', stderr: 'pipe' });
   const [out, err, status] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
@@ -273,7 +279,9 @@ test('while the version is 0.x, minor raises the middle number and patch the las
 // The other thread's landing is stood in for by what it leaves: main moved to its version commit, that commit tagged on
 // GitHub, and the refs every worktree shares fetched, as its own fetch and push would leave them. The landing under test
 // runs from a worktree, as every thread's does.
-test.concurrent('two branches marked minor, the second landing while the first runs its gates, become 0.6.0 and 0.7.0, each tagged on main', async () => {
+// Two rounds of a landing, which cannot be split, so nothing else runs beside it: with 19 other tests at once it ran out of
+// Bun's 5-second limit on a busy Mac, where alone it took 2 seconds.
+test('two branches marked minor, the second landing while the first runs its gates, become 0.6.0 and 0.7.0, each tagged on main', async () => {
   const { dir, work, origin, git } = await scratch();
   const tree = await branch(work, 'slow', release('The slow change', 'minor'), 'slow.txt', join(dir, 'slow'));
   let gateRuns = 0;
@@ -322,7 +330,9 @@ test.concurrent('two branches marked minor, the second landing while the first r
   expect(changes).toBe(`${CHANGES_HEADING}\n\n## v0.7.0\n\nUrgency: next round\n\n- The slow change\n\n## v0.6.0\n\nUrgency: next round\n\n- The fast change\n`);
 });
 
-test.concurrent('gates red on a branch main has moved past: the branch is as it was, not rebased; a fix committed, the next run lands, and riding along it is not listed in CHANGES.md', async () => {
+// A landing refused and the one after its fix are each a test of their own, here and below: the first leaves everything as it
+// was, which it holds, and two landings in one test shared one 5-second limit, which they ran out of on a busy Mac.
+sideBySide('gates red on a branch main has moved past: the branch is as it was, not rebased', async () => {
   const { work, git } = await scratch();
   await branch(work, 'change', release('A change', 'patch'));
   const [mainBefore, { sha: before }] = await Promise.all([moveMain(work, 'elsewhere.txt', "Another thread's file\n"), headOf(work)]);
@@ -334,20 +344,30 @@ test.concurrent('gates red on a branch main has moved past: the branch is as it 
   expect(head).toEqual({ branch: 'change', sha: before });
   expect(status).toBe('');
   expect(mainAfter).toBe(mainBefore);
+});
 
+sideBySide('a patch and a later fix with no Release line land on a main that moved, and riding along they are not listed in CHANGES.md', async () => {
+  const { work, git } = await scratch();
+  await branch(work, 'change', release('A change', 'patch'));
+  await moveMain(work, 'elsewhere.txt', "Another thread's file\n");
   await commit(work, 'The fix', 'fix.txt');
   expect((await landIn(work)).outcome).toMatchObject({ landed: true, version: '0.5.1', urgency: 'rides along' });
   // A release that rides along with no Apps line asks nothing of an app, so CHANGES.md does not list it.
   expect((await git('ls-tree', '--name-only', await mainOnGitHub(work))).split('\n')).not.toContain('CHANGES.md');
 });
 
-test.concurrent('a minor change with no Apps line is refused before anything moves, and a wrapped Apps line is one entry, listed once when two commits carry it, in a release that reads no apps since it is not urgent', async () => {
-  const { dir, work, git } = await scratch();
+sideBySide('a minor change with no Apps line is refused before anything moves', async () => {
+  const { work, git } = await scratch();
   await branch(work, 'change', release('A change', 'minor', ''));
   const before = await git('rev-parse', 'HEAD');
   const refused = (await landIn(work)).outcome;
   expect(refused).toEqual({ landed: false, reason: expect.stringContaining('a minor change must say what an app does about it') });
   expect(await git('rev-parse', 'HEAD')).toBe(before);
+});
+
+sideBySide('a wrapped Apps line is one entry, listed once when two commits carry it, in a release that reads no apps since it is not urgent', async () => {
+  const { dir, work, git } = await scratch();
+  await branch(work, 'change', release('A change', 'minor', ''));
   await commit(work, release('Say it', 'patch', 'Apps: move the manifest to the\n  checkout root\n'), 'say.txt');
   await commit(work, release('Say it again', 'patch', 'Apps: move the manifest to the\n  checkout root\n'), 'again.txt');
   // Read, the apps folder would give an "is urgent" line, whether it names apps or says it could not read them.
@@ -357,7 +377,7 @@ test.concurrent('a minor change with no Apps line is refused before anything mov
   expect(await git('show', 'origin/main:CHANGES.md')).toBe(`${CHANGES_HEADING}\n\n## v0.6.0\n\nUrgency: next round\n\n- move the manifest to the checkout root`);
 });
 
-test.concurrent('a patch that says nothing of urgency is refused before anything moves; marked now, it lands with its urgency in CHANGES.md', async () => {
+sideBySide('a patch that says nothing of urgency is refused before anything moves', async () => {
   const { work, git } = await scratch();
   await branch(work, 'change', 'A fix\n\nRelease: patch\nApps: sign in with Google again\n');
   const before = await git('rev-parse', 'HEAD');
@@ -365,6 +385,11 @@ test.concurrent('a patch that says nothing of urgency is refused before anything
   expect((await landIn(work)).outcome).toEqual({ landed: false, reason: expect.stringContaining('a patch change must say how soon apps take it') });
   expect(await git('rev-parse', 'HEAD')).toBe(before);
   expect(await mainOnGitHub(work)).toBe(main);
+});
+
+sideBySide('a patch a later commit marks now lands with its urgency in CHANGES.md', async () => {
+  const { work, git } = await scratch();
+  await branch(work, 'change', 'A fix\n\nRelease: patch\nApps: sign in with Google again\n');
   await commit(work, release('Say how soon', 'patch', '', 'Urgency: now\n'), 'soon.txt');
   const { outcome, lines } = await landIn(work);
   expect(outcome).toMatchObject({ landed: true, version: '0.5.1', urgency: 'now', apps: ['sign in with Google again'] });
@@ -372,7 +397,7 @@ test.concurrent('a patch that says nothing of urgency is refused before anything
   expect(await git('show', 'origin/main:CHANGES.md')).toBe(`${CHANGES_HEADING}\n\n## v0.5.1\n\nUrgency: now\n\n- sign in with Google again`);
 });
 
-test.concurrent("a main whose package.json is gone stops the landing with git's answer before anything moves, never with a guessed version", async () => {
+sideBySide("a main whose package.json is gone stops the landing with git's answer before anything moves, never with a guessed version", async () => {
   const { work, origin, git } = await scratch();
   await branch(work, 'change', release('A change', 'patch'));
   const [main, { sha: before }] = await Promise.all([importCommit(origin, 'refs/heads/main', 'Another thread drops the package\n', { 'package.json': null }, { from: 'refs/heads/main' }), headOf(work)]);
@@ -387,7 +412,7 @@ test.concurrent("a main whose package.json is gone stops the landing with git's 
   expect(await git('status', '--porcelain')).toBe('');
 });
 
-test.concurrent('a fetch that names no commit for main stops the landing with what git said, before anything moves', async () => {
+sideBySide('a fetch that names no commit for main stops the landing with what git said, before anything moves', async () => {
   const { dir, work } = await scratch();
   await branch(work, 'change', release('A change', 'patch'));
   // A git that fetches as git does but prints nothing, as -q would make it, standing in for an answer the landing
@@ -401,7 +426,7 @@ test.concurrent('a fetch that names no commit for main stops the landing with wh
   expect(await mainOnGitHub(work)).toBe(Object.values(await tagsOnGitHub(work))[0]);
 });
 
-test.concurrent('none lands and releases nothing', async () => {
+sideBySide('none lands and releases nothing', async () => {
   const { work } = await scratch();
   await branch(work, 'change', release('A change apps never notice', 'none'));
   const { outcome } = await landIn(work);
@@ -410,7 +435,7 @@ test.concurrent('none lands and releases nothing', async () => {
   expect(Object.keys(await tagsOnGitHub(work))).toEqual(['v0.5.0']);
 });
 
-test.concurrent('a branch that changes only plan files lands without the gates', async () => {
+sideBySide('a branch that changes only plan files lands without the gates', async () => {
   const { work } = await scratch();
   await branch(work, 'ticket-1', 'ticket-1: ticket', '.claude/plans/backlog.md');
   const { outcome, lines } = await landIn(work, {
@@ -422,7 +447,7 @@ test.concurrent('a branch that changes only plan files lands without the gates',
   expect(lines).toContain('the gates are skipped: only plan files change');
 });
 
-test.concurrent("main's version untagged on GitHub is tagged on main first, though a local tag of that name points elsewhere, and a branch already in main stops there", async () => {
+sideBySide("main's version untagged on GitHub is tagged on main first, though a local tag of that name points elsewhere, and a branch already in main stops there", async () => {
   const { work, git } = await scratch();
   const seed = await git('rev-parse', 'HEAD');
   await git('checkout', '-q', '-b', 'change');
@@ -438,7 +463,7 @@ test.concurrent("main's version untagged on GitHub is tagged on main first, thou
   expect((await tagsOnGitHub(work))['v0.6.0']).toBe(untagged);
 });
 
-test.concurrent('a push of main that fails without main moving says so and does not try again', async () => {
+sideBySide('a push of main that fails without main moving says so and does not try again', async () => {
   const { work, origin, git } = await scratch();
   await branch(work, 'change', release('A change', 'minor'));
   const before = await git('rev-parse', 'HEAD');
@@ -453,7 +478,7 @@ test.concurrent('a push of main that fails without main moving says so and does 
   expect(await headOf(work)).toEqual({ branch: 'change', sha: before });
 });
 
-test.concurrent('a refused tag leaves main where it was, since main and the tag move in one push', async () => {
+sideBySide('a refused tag leaves main where it was, since main and the tag move in one push', async () => {
   const { work, origin, git } = await scratch();
   await branch(work, 'change', release('A change', 'minor'));
   const before = await git('rev-parse', 'HEAD');
@@ -469,7 +494,7 @@ test.concurrent('a refused tag leaves main where it was, since main and the tag 
   expect(await git('rev-parse', 'HEAD')).toBe(before);
 });
 
-test.concurrent('a hand edit to the version is refused before any rebase, though main moved meanwhile', async () => {
+sideBySide('a hand edit to the version is refused before any rebase, though main moved meanwhile', async () => {
   const { work, git } = await scratch();
   await branch(work, 'stale', 'Bumps the version by hand', 'package.json');
   await commit(work, 'Bumps the version by hand', 'package.json', packageAt('0.5.1'));
@@ -482,7 +507,7 @@ test.concurrent('a hand edit to the version is refused before any rebase, though
   expect(await git('rev-parse', 'HEAD')).toBe(before);
 });
 
-test.concurrent('a conflict with main stops with the files named and the branch as it was', async () => {
+sideBySide('a conflict with main stops with the files named and the branch as it was', async () => {
   const { work, git } = await scratch();
   await branch(work, 'change', release('Says to install from main', 'patch'), 'README.md');
   await moveMain(work, 'README.md', 'bun add github:worktron/app-kit#v0.5.0 and more\n');
@@ -495,7 +520,7 @@ test.concurrent('a conflict with main stops with the files named and the branch 
   expect(await git('status', '--porcelain')).toBe('');
 });
 
-test.concurrent('main, a detached head, a rebase in progress and uncommitted changes are refused before anything moves', async () => {
+sideBySide('main, a detached head, a rebase in progress and uncommitted changes are refused before anything moves', async () => {
   const { work, git } = await scratch();
   await branch(work, 'change', release('A change', 'minor'));
   const main = await mainOnGitHub(work);
@@ -541,7 +566,7 @@ async function appBeside(dir: string, name: string, installs: Record<string, str
   await Promise.all([importCommit(origin, 'refs/heads/main', 'The app\n', files), gitIn(app)('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main')]);
 }
 
-test.concurrent('an urgent landing names the apps on an older version and any checkout it could not read, and starts nothing', async () => {
+sideBySide('an urgent landing names the apps on an older version and any checkout it could not read, and starts nothing', async () => {
   const { dir, work } = await scratch();
   const apps = join(dir, 'apps');
   mkdirSync(apps);
@@ -581,7 +606,7 @@ function aloneStub(work: string, answers: Partial<Record<'review' | 'check' | 'p
   return { alone, steps, runGates };
 }
 
-test.concurrent('by itself, a none change is reviewed and checked before the gates, checked again before the push, and recorded as landed by itself after it', async () => {
+sideBySide('by itself, a none change is reviewed and checked before the gates, checked again before the push, and recorded as landed by itself after it', async () => {
   const { work } = await scratch();
   await branch(work, 'change', release('A change apps never notice', 'none'));
   const [pin, { sha: start }] = await Promise.all([mainOnGitHub(work), headOf(work)]);
@@ -593,7 +618,7 @@ test.concurrent('by itself, a none change is reviewed and checked before the gat
   expect(Object.keys(await tagsOnGitHub(work))).toEqual(['v0.5.0']);
 });
 
-test.concurrent('by itself, a commit made while the review reads lands nowhere, since the review did not read it, and is kept', async () => {
+sideBySide('by itself, a commit made while the review reads lands nowhere, since the review did not read it, and is kept', async () => {
   const { work, git } = await scratch();
   await branch(work, 'change', release('A change apps never notice', 'none'));
   await moveMain(work, 'elsewhere.txt', "Another thread's file\n");
@@ -620,7 +645,7 @@ test.concurrent('by itself, a commit made while the review reads lands nowhere, 
   expect(await git('log', '--format=%s', `${before}..change`)).toBe('A fix no review read');
 });
 
-test.concurrent("by itself, the check's no pushes nothing, puts the branch back, and stops as not landing by itself", async () => {
+sideBySide("by itself, the check's no pushes nothing, puts the branch back, and stops as not landing by itself", async () => {
   const { work, git } = await scratch();
   await branch(work, 'change', release('A change apps never notice', 'none'));
   await moveMain(work, 'elsewhere.txt', "Another thread's file\n");
@@ -634,7 +659,7 @@ test.concurrent("by itself, the check's no pushes nothing, puts the branch back,
   expect(await git('status', '--porcelain')).toBe('');
 });
 
-test.concurrent('by itself, a review that stops the landing pushes nothing and stops as a fault in the work, never as an ask to land', async () => {
+sideBySide('by itself, a review that stops the landing pushes nothing and stops as a fault in the work, never as an ask to land', async () => {
   const { work } = await scratch();
   await branch(work, 'change', release('A change apps never notice', 'none'));
   const main = await mainOnGitHub(work);
@@ -645,7 +670,7 @@ test.concurrent('by itself, a review that stops the landing pushes nothing and s
   expect(await mainOnGitHub(work)).toBe(main);
 });
 
-test.concurrent('by itself, a review step that throws puts the branch back before the error goes on, and pushes nothing', async () => {
+sideBySide('by itself, a review step that throws puts the branch back before the error goes on, and pushes nothing', async () => {
   const { work, git } = await scratch();
   await branch(work, 'change', release('A change apps never notice', 'none'));
   await moveMain(work, 'elsewhere.txt', "Another thread's file\n");
@@ -662,7 +687,7 @@ test.concurrent('by itself, a review step that throws puts the branch back befor
   expect(await mainOnGitHub(work)).toBe(main);
 });
 
-test.concurrent('by itself, the check before the push saying no after the gates passed pushes nothing and puts the branch back', async () => {
+sideBySide('by itself, the check before the push saying no after the gates passed pushes nothing and puts the branch back', async () => {
   const { work } = await scratch();
   await branch(work, 'change', release('A change apps never notice', 'none'));
   const [main, { sha: before }] = await Promise.all([mainOnGitHub(work), headOf(work)]);
@@ -689,7 +714,7 @@ for (const { what, reason, prepare } of [
     },
   },
 ]) {
-  test.concurrent(`by itself, ${what} stops before any review or push, as not landing by itself`, async () => {
+  sideBySide(`by itself, ${what} stops before any review or push, as not landing by itself`, async () => {
     const { work, git } = await scratch();
     await prepare(work);
     const main = await mainOnGitHub(work);
@@ -728,11 +753,16 @@ async function landMain(work: string, extra: Record<string, string>) {
   return { out, err, status };
 }
 
-test.concurrent("the landing command started by itself asks metamax's review and check from metamax's folder before any push, says their lines, and exits 7 on a no", async () => {
+/** A clone on a branch with one change whose gates pass only for a landing, beside metamax's stand-ins, ready for the landing command. */
+async function commandScratch() {
   const { dir, work } = await scratch();
-  const { home, log } = metamaxStandIn(dir);
   await importCommit(work, 'refs/heads/change', `${release('A change apps never notice', 'none')}\n`, { 'change.txt': 'A change\n', 'scripts/gates.sh': '[ "$*" = --landing ]\n' }, { from: 'refs/remotes/origin/main' });
   await gitIn(work)('checkout', '-q', 'change');
+  return { work, ...metamaxStandIn(dir) };
+}
+
+sideBySide("the landing command started by itself asks metamax's review and check from metamax's folder before any push, says their lines, and exits 7 on a no", async () => {
+  const { work, home, log } = await commandScratch();
   const [main, { sha: start }] = await Promise.all([mainOnGitHub(work), headOf(work)]);
 
   const refused = await landMain(work, { METAMAX_LAND_ALONE: '1', METAMAX_HOME: home, STAND_IN_NO: 'check' });
@@ -743,27 +773,29 @@ test.concurrent("the landing command started by itself asks metamax's review and
   expect(review).toBe(`review before block ${main}`);
   expect(check).toMatch(new RegExp(`^check check \\S+/summary \\S+ ${start} work ${main} \\S+/by-itself$`));
   expect(await mainOnGitHub(work)).toBe(main);
+});
 
-  // With the switch and no METAMAX_HOME, there is no check to ask, so nothing is pushed.
+sideBySide('the landing command started by itself with no METAMAX_HOME has no check to ask, so it pushes nothing', async () => {
+  const { work } = await commandScratch();
+  const main = await mainOnGitHub(work);
   const unset = await landMain(work, { METAMAX_LAND_ALONE: '1' });
   expect(unset.status).toBe(7);
   expect(unset.out).toContain("land-main: not-alone: METAMAX_HOME is not set, so metamax's check for a landing by itself cannot run");
   expect(await mainOnGitHub(work)).toBe(main);
 });
 
-test.concurrent('the landing command without the switch asks no review or check and lands as before; with it and every answer yes, it lands and is recorded as landed by itself', async () => {
-  const { dir, work } = await scratch();
-  const { home, log } = metamaxStandIn(dir);
-  await importCommit(work, 'refs/heads/change', `${release('A change apps never notice', 'none')}\n`, { 'change.txt': 'A change\n', 'scripts/gates.sh': '[ "$*" = --landing ]\n' }, { from: 'refs/remotes/origin/main' });
-  await gitIn(work)('checkout', '-q', 'change');
+sideBySide('the landing command without the switch asks no review or check and lands as before', async () => {
+  const { work, home, log } = await commandScratch();
 
   const asked = await landMain(work, { METAMAX_HOME: home });
   expect(asked.status).toBe(0);
   expect(asked.out).toContain('land-main: no release, the change is none');
   expect(asked.out).not.toContain('by itself');
   expect(log()).toBe('');
+});
 
-  await commit(work, release('Another change apps never notice', 'none'), 'again.txt');
+sideBySide('the landing command with the switch and every answer yes lands and is recorded as landed by itself', async () => {
+  const { work, home, log } = await commandScratch();
   const alone = await landMain(work, { METAMAX_LAND_ALONE: '1', METAMAX_HOME: home });
   expect(alone.status).toBe(0);
   const main = await mainOnGitHub(work);
@@ -773,7 +805,7 @@ test.concurrent('the landing command without the switch asks no review or check 
   expect(log()).toMatch(new RegExp(`^check landed \\S+/by-itself ${main}$`, 'm'));
 });
 
-test.concurrent("metamax's steps: a review after main moved that writes no summary is a no though the try before wrote one, and a landed record the check refuses, or cannot start for, is a line, never a stop", async () => {
+sideBySide("metamax's steps: a review after main moved that writes no summary is a no though the try before wrote one, and a landed record the check refuses, or cannot start for, is a line, never a stop", async () => {
   const { dir, work } = await scratch();
   const { home } = metamaxStandIn(dir);
   const shown: string[] = [];
@@ -800,7 +832,7 @@ test.concurrent("metamax's steps: a review after main moved that writes no summa
 // What anyone writes in the checkout while a landing runs: a landing takes minutes, and it once put the branch back with a
 // forced checkout, which deleted every edit made meanwhile without a word.
 for (const passes of [true, false]) {
-  test.concurrent(`edits made while the gates run are still there after gates that ${passes ? 'pass' : 'fail'}, and nothing lands`, async () => {
+  sideBySide(`edits made while the gates run are still there after gates that ${passes ? 'pass' : 'fail'}, and nothing lands`, async () => {
     const { work } = await scratch();
     await branch(work, 'change', release('A change', 'patch'));
     const [main, before] = await Promise.all([mainOnGitHub(work), headOf(work)]);
@@ -821,7 +853,7 @@ for (const passes of [true, false]) {
   });
 }
 
-test.concurrent('an edit the branch cannot take back leaves the checkout as it is, says how to keep it, and puts the branch itself back', async () => {
+sideBySide('an edit the branch cannot take back leaves the checkout as it is, says how to keep it, and puts the branch itself back', async () => {
   const { work, git } = await scratch();
   await branch(work, 'change', release('A change', 'patch'));
   const { sha: before } = await headOf(work);
@@ -844,7 +876,7 @@ test.concurrent('an edit the branch cannot take back leaves the checkout as it i
   expect(await headOf(work)).toEqual({ branch: 'change', sha: before });
 });
 
-test.concurrent('a commit made while the gates run is not released, is named, and is left checked out', async () => {
+sideBySide('a commit made while the gates run is not released, is named, and is left checked out', async () => {
   const { work, git } = await scratch();
   await branch(work, 'change', release('A change', 'patch'));
   const [main, { sha: before }] = await Promise.all([mainOnGitHub(work), headOf(work)]);
@@ -870,7 +902,7 @@ test.concurrent('a commit made while the gates run is not released, is named, an
   expect(await git('log', '--format=%s', `${before}..change`)).toBe('A fix no gate ran on');
 });
 
-test.concurrent('the branch checked out again while the gates run stops the landing, and leaves the branch checked out with no commit called new', async () => {
+sideBySide('the branch checked out again while the gates run stops the landing, and leaves the branch checked out with no commit called new', async () => {
   const { work, git } = await scratch();
   await branch(work, 'change', release('A change', 'patch'));
   await moveMain(work, 'elsewhere.txt', "Another thread's file\n");
@@ -882,7 +914,7 @@ test.concurrent('the branch checked out again while the gates run stops the land
   expect(await mainOnGitHub(work)).toBe(main);
 });
 
-test.concurrent('an edit made after the landing began and before it writes the version stops it there, and is in no release', async () => {
+sideBySide('an edit made after the landing began and before it writes the version stops it there, and is in no release', async () => {
   const { work } = await scratch();
   await branch(work, 'change', release('A change', 'patch'));
   const [main, before] = await Promise.all([mainOnGitHub(work), headOf(work)]);
@@ -904,7 +936,7 @@ test.concurrent('an edit made after the landing began and before it writes the v
   expect(await headOf(work)).toEqual(before);
 });
 
-test.concurrent('an edit and a commit made as the push runs are kept, and only what the gates checked lands', async () => {
+sideBySide('an edit and a commit made as the push runs are kept, and only what the gates checked lands', async () => {
   const { work, git } = await scratch();
   await branch(work, 'change', release('A change', 'none'));
   let made = '';
@@ -931,7 +963,7 @@ test.concurrent('an edit and a commit made as the push runs are kept, and only w
   expect(lines.some((line) => line.includes(made.slice(0, 7)))).toBe(true);
 });
 
-test.concurrent("a landing that cannot write its version takes back its own writes and leaves the branch as it was", async () => {
+sideBySide("a landing that cannot write its version takes back its own writes and leaves the branch as it was", async () => {
   const { work, git } = await scratch();
   await branch(work, 'change', release('A change', 'minor'));
   const before = await headOf(work);
