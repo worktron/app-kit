@@ -2047,3 +2047,16 @@ What Caticorn learned, filmed on iOS 27.3 Simulators: a tap on a box's words (it
 
 Goal: any app on the kit keeps its bar in place while someone types, with one copy of the code.
 Done when: app-kit/web has the function with its tests, a Simulator film of an app using it shows the bar in place in every frame while the keyboard opens, stays and closes, CHANGES.md says how an app takes it, and Caticorn and Metamax each have a ticket to drop their own copy.
+
+## google-verification-lessons · What Argon learned getting its Google app out of Testing, in the kit's Google guidance
+Written by: argon-watcher/mobile-feedback
+
+Goal: the next owned app that reads Gmail or another restricted Google permission does not lose weeks the way Argon did. The owner asked for this on 2026-11-04 ("we'll want app-kit to learn from what we do"). Argon spent eight weeks preparing for Google's full verification to stop a 7-day reconnect, when its Google project was still in Testing. What it learned, with sources in argon-watcher's `.claude/plans/mobile-feedback.md`, "Google verification":
+
+- A refresh token with no end needs the project In production, not verified. In Testing and External, Google ends it after 7 days (https://developers.google.com/identity/protocols/oauth2). Argon's first personal Gmail connect after publishing carried no `refresh_token_expires_in`; every earlier one said 7.0 days. A Google Workspace account of the project's own organization never showed the limit, so test with a gmail.com account.
+- Read the status from the console's Audience page, never from memory. Publish app stays greyed out until the Branding page has a home page and a privacy policy link.
+- The app's name shows on Google's screens only after Verify branding, then Publish branding, on the Branding page. With no logo set it passed in seconds. Until then the screens name the domain, so a demo video recorded before it is wasted.
+- Without full verification, a gmail.com account meets the "hasn't verified this app" page at each connect, and the project may take 100 new users in its life (https://support.google.com/cloud/answer/15549945). Only full verification removes both: the demo video, the scope reasons, and a yearly security assessment when the data reaches a server.
+- Log how long each new grant says it lasts, as Argon's `[gmail:callback] grant …` line does. It is what settled this.
+
+Done when: the `google` skill and app-kit's `server/google` guidance say these in the order an app meets them (publish, brand, then verification only when strangers use the app), and app-kit's Google connect logs a new grant's stated lifetime or says none was stated, held by a unit test.
