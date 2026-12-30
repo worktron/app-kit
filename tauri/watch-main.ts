@@ -217,21 +217,26 @@ export function watcherChildEnv(env: Env): Env {
   return child;
 }
 
-export type Git = (args: string[], timeoutMs?: number) => Promise<{ ok: boolean; out: string; timedOut: boolean }>;
+export type Git = (args: string[], timeoutMs?: number) => Promise<{ ok: boolean; out: string; stdout: string; timedOut: boolean }>;
 
 /** git in the app's clone, or in its state folder before the clone exists. */
 export function cloneGit(run: Run, checkout: string, folder: string, env: Env): Git {
   return async (args, timeoutMs) => {
     const done = await run(['git', ...args], { cwd: existsSync(checkout) ? checkout : folder, env, timeoutMs });
-    return { ok: done.code === 0, out: done.out.trim(), timedOut: done.timedOut };
+    return { ok: done.code === 0, out: done.out.trim(), stdout: done.stdout, timedOut: done.timedOut };
   };
 }
 
-/** The files changed between two commits, each named from the repository's root, or why git could not say. */
+/**
+ * The files changed between two commits, each named from the repository's root, or why git could not say. Asked with `-z`,
+ * git gives each name as it is, ended by a zero byte; without it, a name with a letter outside ASCII comes quoted and
+ * escaped, so nothing that reads how a name starts or ends would know it. Read from its output alone, so a warning is
+ * never taken for part of a name.
+ */
 export async function changedFiles(git: Git, from: string, to: string): Promise<string[] | { error: string }> {
-  const diff = await git(['diff', '--name-only', '--no-renames', from, to]);
-  if (!diff.ok) return { error: lastLine(diff.out) };
-  return diff.out.split('\n').filter(Boolean);
+  const diff = await git(['diff', '--name-only', '--no-renames', '-z', from, to]);
+  if (!diff.ok) return { error: lastLine(diff.out.split('\0').pop() ?? '') };
+  return diff.stdout.split('\0').filter(Boolean);
 }
 
 /**

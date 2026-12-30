@@ -175,6 +175,15 @@ test('a landing that changes only docs, plans, tests, Rust test modules, check s
   expect(stand.named('bun install')).toEqual([]);
 });
 
+test('a file with an accented letter in its name is judged as any other: a document releases nothing, and an app file is named as it is', async () => {
+  commit(origin, { 'notes-été.md': 'notes\n', 'docs/été.txt': 'notes\n' });
+  await pass();
+  expect(logLines()).toEqual([`${at(START)} skipped: no app files changed since v0.1.3 (${short(firstCommit)})`]);
+  commit(origin, { 'src/été.ts': 'export {};\n' });
+  await pass();
+  expect(logLines()[1]).toBe(`${at(START)} releasing ${short(head())}: app files changed since v0.1.3 (${short(firstCommit)}) (src/été.ts)`);
+});
+
 test('a comparison git fails is a failure tried again in an hour, never a landing that changed nothing', async () => {
   commit(origin, { 'src/app.ts': 'export const changed = true;\n' });
   compareFails = firstCommit;

@@ -377,6 +377,19 @@ describe('a build Apple refused after its upload', () => {
   });
 });
 
+test('a file with an accented letter in its name is judged as any other: a document uploads nothing, and an app file goes up', async () => {
+  uploaded(firstCommit);
+  commit(origin, { 'notes-été.md': 'notes\n', 'docs/été.txt': 'notes\n' });
+  await pass();
+  expect(logLines()).toEqual([`${at(START)} skipped: no app files changed since build 1`]);
+  // An app that loads a website is its Tauri folder alone, so its files are known by how their names start.
+  commit(origin, { 'src-tauri/tauri.conf.json': JSON.stringify({ identifier: 'app.pastthebreak', build: { frontendDist: 'https://example.com' } }) });
+  uploaded(head());
+  const change = commit(origin, { 'src-tauri/icons/été "1".png': 'a picture\n' });
+  await pass();
+  expect(logLines()[1]).toBe(`${at(START)} uploading build ${countOf(change)} (${shortOf(change)}): app files changed since build 3 (src-tauri/icons/été "1".png)`);
+});
+
 test('a comparison git fails is a failure tried again in an hour, never a landing that changed nothing', async () => {
   uploaded(firstCommit);
   const change = commit(origin, { 'src/app.ts': 'export const coast = true;\n' });
