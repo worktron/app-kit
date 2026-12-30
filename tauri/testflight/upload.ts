@@ -599,15 +599,19 @@ async function nativeUploadSteps(options: UploadOptions, started: BuildStarted):
   const folder = mkdtempSync(join(tmpdir(), 'app-kit-testflight-native-'));
   const keychain = join(folder, 'signing.keychain-db');
   let keychainMade = false;
-  const putBack = cleanupOnStop(() => {
+  // What another signing build on this Mac waits for, let go as soon as this one has signed.
+  const letGo = cleanupOnStop(() => {
     if (keychainMade) {
       const left = deleteKeychain(keychain);
       if (left) say(left);
     }
+    if (existsSync(signingLock) && readFileSync(signingLock, 'utf8') === String(process.pid)) rmSync(signingLock, { force: true });
+  });
+  // The folder holds the .ipa, so it stays until the upload ends.
+  const removeFolder = cleanupOnStop(() => {
     // After the build is stopped for good, so it cannot write the app again.
     if (started.started) removeAppsNow(appsBelow(folder));
     rmSync(folder, { recursive: true, force: true });
-    if (existsSync(signingLock) && readFileSync(signingLock, 'utf8') === String(process.pid)) rmSync(signingLock, { force: true });
   });
   let ipa: string;
   try {
@@ -678,12 +682,14 @@ async function nativeUploadSteps(options: UploadOptions, started: BuildStarted):
     const problems = ipaProblems(facts, buildNumber, targets, `put "ITSAppUsesNonExemptEncryption: false" in ${project.target}'s info.properties in ${PROJECT_YML}`);
     if (facts.info.CFBundleIdentifier !== bundleId) problems.push(`its bundle id is ${String(facts.info.CFBundleIdentifier)}, not ${bundleId}, which it was signed for`);
     if (problems.length) return fail(`${ipaName} must not go up: ${problems.join('; ')}`);
+    letGo();
     // The archive's apps are done with; the .ipa stays for the upload.
     await removeApps(appsBelow(folder), run, output);
     return await uploadAndWait(context, options, { ipa, key, appStoreConnect, bundleId, buildNumber, short, altoolType: platform.altoolType, platform: platform.appStorePlatform });
   } finally {
+    letGo();
     if (started.started) await removeApps(appsBelow(folder), run, output);
-    putBack();
+    removeFolder();
   }
 }
 

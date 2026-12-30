@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runCommand } from '../command-line/run.ts';
+import { lock } from '../tauri/state.ts';
 import { countsAsApp } from '../tauri/watch-main.ts';
 import { upload, type UploadOptions } from '../tauri/testflight/upload.ts';
 import { buildNumberProblem, deleteKeychain, isNativeFolder, nativeIconProblem, nativeProject, PLATFORMS, type NativeProject } from '../tauri/testflight/native.ts';
@@ -254,6 +255,29 @@ test("a build that does not say ITSAppUsesNonExemptEncryption false, or carries 
   expect(code).toBe(1);
   expect(printed.at(-1)).toContain(`its bundle id is com.example.other, not ${TV_BUNDLE_ID}`);
   expect(other.named('altool')).toEqual([]);
+});
+
+/** Where the upload keeps its lock, in the test's own home folder. */
+const signingLock = () => join(place.folder, 'Library/Caches/app-kit/testflight-signing.lock');
+
+test('once the build is exported and checked, another upload can sign while this one waits for Apple, and its .ipa stays until it ends', async () => {
+  const stand = tv();
+  const { run } = stand;
+  const seen: { locked: boolean; keychains: string[]; keychainFile: boolean; ipa: boolean }[] = [];
+  stand.run = async (command, options) => {
+    if (command.includes('--upload-app')) {
+      const keychain = stand.named('/usr/bin/security create-keychain')[0]!.command.at(-1)!;
+      // Another live process asks for the lock, as another app's upload does.
+      seen.push({ locked: !lock(signingLock(), 1), keychains: [...stand.keychains], keychainFile: existsSync(keychain), ipa: existsSync(command[command.indexOf('--file') + 1] ?? command.find((arg) => arg.endsWith('.ipa'))!) });
+    }
+    return run(command, options);
+  };
+  const { code } = await runUpload(stand);
+  expect(code).toBe(0);
+  expect(seen).toMatchObject([{ locked: false, keychainFile: false, ipa: true }]);
+  // The lock the other upload took meanwhile is still its own, and this one's folder is gone.
+  expect(readFileSync(signingLock(), 'utf8')).toBe('1');
+  expect(existsSync(join(stand.named('/usr/bin/security create-keychain')[0]!.command.at(-1)!, '..'))).toBe(false);
 });
 
 test("stopped by the watcher's time limit mid-archive, the native upload stops the build and deletes its keychain and folder", async () => {
