@@ -359,6 +359,21 @@ describe('the key way', () => {
     expect(answer.json).toEqual({ first: 'matter' });
   });
 
+  test('only an answer that ended by itself is returned, and one that stopped early says so and counts its tokens', async () => {
+    for (const stop_reason of ['end_turn', 'stop_sequence']) {
+      const { options } = setup({ env: HOSTED, client: recordingClient(message({ stop_reason })).client });
+      expect((await askModel(question, options)).text).toBe('Matter first.');
+    }
+    // The endings the SDK names today, one it may add, and none given.
+    for (const stop_reason of ['model_context_window_exceeded', 'pause_turn', 'tool_use', 'an_ending_added_later', null]) {
+      const { options, spend } = setup({ env: HOSTED, client: recordingClient(message({ stop_reason })).client });
+      const error = await noAnswer(askModel(question, options));
+      expect(error.reason).toBe('failed');
+      expect(error.message).toBe(`Claude gave no answer through the key: the answer stopped before it ended (${stop_reason ?? 'no reason given'}).`);
+      expect(spend.dollars).toBeCloseTo(dollarsFor('claude-opus-5-5', 1000, 50), 10);
+    }
+  });
+
   test("a refusal, a cut-off answer and the API's error each say why, and the billed tokens still count", async () => {
     for (const [reply, why] of [
       [message({ stop_reason: 'refusal', content: [] }), 'Claude declined to answer (refusal)'],

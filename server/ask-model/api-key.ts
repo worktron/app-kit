@@ -35,10 +35,15 @@ export async function sdkClient(apiKey: string, timeoutMs: number): Promise<ApiC
   return new sdk.default({ apiKey, timeout: timeoutMs, maxRetries: 2 });
 }
 
+/** How an answer that ended by itself says so. */
+const FINISHED = ['end_turn', 'stop_sequence'];
+
 /** The answer in a message, or why it holds none. */
 export function apiAnswerOf(message: ApiMessage, structured: boolean): { text: string } | { why: string } {
   if (message.stop_reason === 'refusal') return { why: 'Claude declined to answer (refusal)' };
   if (message.stop_reason === 'max_tokens') return { why: 'the answer reached the longest answer allowed before it ended (max_tokens)' };
+  // The finished endings are named, never the cut-off ones, so an ending the API adds later is not taken for a whole answer.
+  if (!FINISHED.includes(message.stop_reason ?? '')) return { why: `the answer stopped before it ended (${message.stop_reason ?? 'no reason given'})` };
   const text = message.content.flatMap((block) => (block.type === 'text' && block.text ? [block.text] : [])).join('').trim();
   if (!text) return { why: structured ? 'no answer in the asked shape' : 'its answer was empty' };
   return { text };
