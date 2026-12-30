@@ -166,15 +166,22 @@ export function readOrders(html: string): Order[] {
 const WEEKDAY = '(?:[A-Z][a-z]+day, )?';
 const MONTH_DAY = '[A-Z][a-z]{2}[a-z]*\\.? \\d{1,2}';
 
-/** "October 18", "Friday, January 3" or "Dec 9, 2023" as an ISO date; with no year, the order's, or the next when the month is earlier. */
+/** How far before Amazon's "Order placed" a delivery can read: the day by which an evening order is dated late. */
+const DATED_LATE_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * "October 18", "Friday, January 3" or "Dec 9, 2023" as an ISO date. With no year, the first year that does not
+ * put it before the order was made, which for an evening order is the day before Amazon's "Order placed".
+ */
 function dayOf(text: string, placed: string | null): string | null {
   const match = text.match(/([A-Z][a-z]{2})[a-z]*\.? (\d{1,2})(?:, (\d{4}))?/);
   const month = MONTHS.indexOf(match?.[1] ?? '');
   if (!match || month < 0) return null;
-  let year = match[3] ? Number(match[3]) : null;
-  if (year === null && placed) year = Number(placed.slice(0, 4)) + (month + 1 < Number(placed.slice(5, 7)) ? 1 : 0);
-  if (year === null) return null;
-  return `${year}-${String(month + 1).padStart(2, '0')}-${match[2]!.padStart(2, '0')}`;
+  const dayIn = (year: number) => `${year}-${String(month + 1).padStart(2, '0')}-${match[2]!.padStart(2, '0')}`;
+  if (match[3]) return dayIn(Number(match[3]));
+  if (!placed) return null;
+  const placedYear = Number(placed.slice(0, 4));
+  return [placedYear - 1, placedYear, placedYear + 1].map(dayIn).find((day) => Date.parse(day) >= Date.parse(placed) - DATED_LATE_MS) ?? null;
 }
 
 /** The one day a card's "Delivered …" lines name, or null when they name none, a relative day, or more than one day. */

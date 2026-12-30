@@ -118,7 +118,7 @@ test('an in-store purchase is labelled by the store its card names, and reads th
   ]);
 });
 
-test('a delivered date is the one day a card names, with the year of the order, or the next when its month is earlier', () => {
+test('a delivered date is the one day a card names, with the year of the order or the next when it names none', () => {
   const days = Object.fromEntries(readOrders(fixture('orders-delivered.html')).map((order) => [order.orderNumber.slice(-2), order.deliveredOn]));
   expect(days).toEqual({
     // A Whole Foods card past its first weeks names no delivery.
@@ -134,6 +134,22 @@ test('a delivered date is the one day a card names, with the year of the order, 
     '16': null,
   });
   expect(readOrders(fixture('orders-delivered.html')).every((order) => !order.inStore)).toBe(true);
+});
+
+test('a delivery date with no year takes the first year that does not put it before the order was made', () => {
+  const page = fixture('orders.html');
+  const deliveredOn = (placed: string, day: string) => readOrders(page.replace('October 17, 2026', placed).replace('October 18', day))[0]!.deliveredOn;
+  // An evening order Amazon dates the next day, delivered the evening it was made: the last of a month, and of a year.
+  expect(deliveredOn('November 1, 2026', 'October 31')).toBe('2026-10-31');
+  expect(deliveredOn('January 1, 2027', 'December 31')).toBe('2026-12-31');
+  expect(deliveredOn('December 30, 2025', 'January 3')).toBe('2026-01-03');
+  // An order that waited most of a year was still delivered after it was made.
+  expect(deliveredOn('January 5, 2026', 'October 10')).toBe('2026-10-10');
+  expect(deliveredOn('October 10, 2026', 'June 1')).toBe('2027-06-01');
+  expect(deliveredOn('March 30, 2026', 'March 1')).toBe('2027-03-01');
+  expect(deliveredOn('February 27, 2028', 'February 29')).toBe('2028-02-29');
+  // A year Amazon prints is kept, however far it is.
+  expect(deliveredOn('November 1, 2026', 'Oct 31, 2027')).toBe('2027-10-31');
 });
 
 const line = (fields: Partial<OrderLine> & Pick<OrderLine, 'asin' | 'name'>): OrderLine => ({ store: 'Whole Foods Market', count: 1, weight: null, priceCents: null, replaces: null, ...fields });
