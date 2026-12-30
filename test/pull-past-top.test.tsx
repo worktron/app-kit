@@ -44,7 +44,7 @@ async function rest() {
 type Where = 'window' | 'box';
 
 /** A page with the pull on the window's scroll, or on a box of its own (`#box`), with a row (`#row`) to touch. */
-function Page({ where, on = true, act: run, box = true, extra = '' }: { where: Where; on?: boolean; act: () => void; box?: boolean; extra?: string }) {
+function Page({ where, on = true, act: run, box = true, thread = 'first', extra = '' }: { where: Where; on?: boolean; act: () => void; box?: boolean; thread?: string; extra?: string }) {
   const scroller = useRef<HTMLDivElement>(null);
   const past = usePullPastTop({ on, act: run, scroller: where === 'box' ? scroller : undefined });
   const inner = (
@@ -56,7 +56,7 @@ function Page({ where, on = true, act: run, box = true, extra = '' }: { where: W
   );
   if (where === 'window') return <main>{inner}</main>;
   return box ? (
-    <div id="box" ref={scroller}>
+    <div id="box" key={thread} ref={scroller}>
       {inner}
     </div>
   ) : (
@@ -222,6 +222,28 @@ test('a pull whose box is not drawn yet watches nothing and takes nothing, never
   drag(row(), 150);
   await rest();
   expect(opened).toHaveBeenCalledTimes(1);
+});
+
+test('the line goes back to its words once another conversation takes the box, after the release or during the drag', async () => {
+  const opened = mock(() => {});
+  const { rerender } = render(<Page where="box" act={opened} />);
+  drag(row(), 110);
+  expect(line()).toBe('Release for earlier messages');
+  // Swapped before the released pull has acted: it was for the conversation that left.
+  rerender(<Page where="box" thread="second" act={opened} />);
+  expect(line()).toBe('Show earlier messages');
+  touch('touchstart', row(), 100, 100);
+  touch('touchmove', row(), 100, 100 + PULL_PAST + 10);
+  expect(line()).toBe('Release for earlier messages');
+  rerender(<Page where="box" thread="third" act={opened} />);
+  expect(line()).toBe('Show earlier messages');
+  await rest();
+  expect(opened).not.toHaveBeenCalled();
+  // The box that took its place is pulled as the first was.
+  drag(row(), 110);
+  await rest();
+  expect(opened).toHaveBeenCalledTimes(1);
+  expect(line()).toBe('Show earlier messages');
 });
 
 test('the line goes back to its words once there is nothing to open', () => {

@@ -107,7 +107,11 @@ export function usePullPastTop({ on, act, scroller }: PullPastTopOptions): boole
   useEffect(() => {
     const scroll: HTMLElement | Window | null = scroller ? scroller.current : window;
     if (watching.current?.scroll === scroll) return;
-    watching.current?.off();
+    if (watching.current) {
+      watching.current.off();
+      // A drag past the pull, or a released one still waiting to act, went with the scroll it was on.
+      setPast(false);
+    }
     watching.current = null;
     if (!scroll) return;
     // The page's own scroll goes below zero in iOS's stretch, so a place under 1 is the top.
