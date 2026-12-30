@@ -12,6 +12,8 @@
 # plugin's lint for Android the same way, and the Swift packages' tests and their bare swiftc builds, the menu bar
 # theme's, the Mac app package's and the updates package's, with no warnings either, and the updates package end to end: a fixture app released twice by `app-kit mac release`
 # to a folder served on this Mac, whose first copy updates itself to the second, off the screen.
+# The plugins' Rust, with the Swift inside it, is built only for the plugins the branch changes, or for all of them once the
+# build tools have changed.
 # --landing: a landing runs them, not a thread checking its branch.
 set -euo pipefail
 case "$*" in ''|--landing) ;; *) echo "usage: scripts/gates.sh [--landing]" >&2; exit 2 ;; esac
@@ -88,15 +90,14 @@ swiftc -warnings-as-errors tauri/calls/plugin/ios/Sources/RingRules.swift tauri/
 "$calls_test/rules"
 rm -rf "$calls_test"
 
-# The plugins' Rust and Swift. rustup puts cargo in ~/.cargo/bin, which a plain bash, as a landing runs this, has not
-# read into PATH. Each checkout builds into a folder of its own, since with one folder for all of them Cargo took another
+# The plugins' Rust and Swift, for the plugins this branch changes, or all of them when the build tools have changed since a
+# landing last passed them all (scripts/plugins-to-build.ts). rustup puts cargo in ~/.cargo/bin, which a plain bash, as a
+# landing runs this, has not read into PATH. Each checkout builds into a folder of its own, since with one folder for all of them Cargo took another
 # checkout's build of a plugin for this one's, and the sweep there deletes the folders no gates run needs any more
 # (scripts/rust-build-folder.ts). The assignment is apart from the export, so a failed script stops the gates.
 # The build for the simulator compiles the Swift too: the plugin's build script hands ios/ to swift-rs, which runs
 # Xcode's Swift build and fails the cargo build on a Swift error.
 export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
-command -v cargo >/dev/null || { echo "gates: cargo not found; install Rust from https://rustup.rs" >&2; exit 1; }
-rustup target list --installed | grep -qx aarch64-apple-ios-sim || { echo "gates: no iPhone simulator target; run: rustup target add aarch64-apple-ios-sim" >&2; exit 1; }
 # The checks step through nothing in a debugger and rarely rebuild a plugin twice, so they leave out what Cargo writes for
 # those by default, which took about 12 GB for each checkout. No incremental files. Only file and line numbers as debugging
 # information, which a failed test's message needs, and never none: Cargo tells build scripts whether there is any, and
@@ -104,46 +105,67 @@ rustup target list --installed | grep -qx aarch64-apple-ios-sim || { echo "gates
 # information, which on a Mac keeps loose copies of object files that are already in the libraries. The test profile
 # inherits all three. They are set before the folder is picked, which empties one holding files from before them.
 export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_PROFILE_DEV_SPLIT_DEBUGINFO=off
-CARGO_TARGET_DIR="$(bun scripts/rust-build-folder.ts)"
-export CARGO_TARGET_DIR
-for plugin in tauri/iphone-notifications/plugin tauri/iphone-sign-in/plugin; do
-  (cd "$plugin" && cargo build --locked --quiet --target aarch64-apple-ios-sim && cargo check --locked --quiet)
-done
-# The dictation plugin's Swift is one thing on a phone, Apple's recognizer, and another on the Simulator, its stand-in,
-# the Health plugin's has the Simulator's made-up nights, and the calls plugin's the Simulator's stand-in for the call
-# screen, so each is built for both, and linted for both and the
-# Mac, with no warnings.
-rustup target list --installed | grep -qx aarch64-apple-ios || { echo "gates: no iPhone target; run: rustup target add aarch64-apple-ios" >&2; exit 1; }
-for plugin in tauri/calls/plugin tauri/iphone-dictation/plugin tauri/iphone-health/plugin; do
-  (cd "$plugin" \
-    && cargo build --locked --quiet --target aarch64-apple-ios-sim \
-    && cargo build --locked --quiet --target aarch64-apple-ios \
-    && cargo clippy --locked --quiet --all-targets -- -D warnings \
-    && cargo clippy --locked --quiet --target aarch64-apple-ios -- -D warnings \
-    && cargo clippy --locked --quiet --target aarch64-apple-ios-sim -- -D warnings)
-done
-(cd tauri/apple-messages/plugin \
-  && cargo clippy --locked --quiet --all-targets -- -D warnings \
-  && cargo clippy --locked --quiet --target aarch64-apple-ios-sim -- -D warnings \
-  && cargo test --locked --quiet)
-# The window plugin's Windows-only lines (single-instance, its order check, the launch link) build for no Mac target,
-# so it is linted for Windows too, which compiles it without linking and needs no Windows toolchain beyond the target.
-# It is linted for Android too, and the calls plugin with it, with the NDK's compiler for the crates whose build scripts
-# compile C. The end-to-end checks of their Android code on an emulator, which build the Kotlin and run its unit tests,
-# are scripts/android-e2e.ts and scripts/android-calls-e2e.ts, run by hand for an Android change.
-rustup target list --installed | grep -qx x86_64-pc-windows-msvc || { echo "gates: no Windows target; run: rustup target add x86_64-pc-windows-msvc" >&2; exit 1; }
-rustup target list --installed | grep -qx aarch64-linux-android || { echo "gates: no Android target; run: rustup target add aarch64-linux-android (README.md's \"Testing the Android app yourself\")" >&2; exit 1; }
-android_clang="${NDK_HOME:-}/toolchains/llvm/prebuilt/darwin-x86_64/bin/aarch64-linux-android24-clang"
-[ -x "$android_clang" ] || { echo "gates: no Android NDK compiler at ${android_clang}; set NDK_HOME to the NDK (README.md's \"Testing the Android app yourself\")" >&2; exit 1; }
-(cd tauri/window/plugin \
-  && cargo clippy --locked --quiet --all-targets -- -D warnings \
-  && cargo clippy --locked --quiet --target aarch64-apple-ios-sim -- -D warnings \
-  && cargo clippy --locked --quiet --target x86_64-pc-windows-msvc -- -D warnings \
-  && cargo test --locked --quiet)
-for plugin in tauri/window/plugin tauri/calls/plugin; do
-  (cd "$plugin" \
-    && CC_aarch64_linux_android="$android_clang" AR_aarch64_linux_android="$(dirname "$android_clang")/llvm-ar" \
-      cargo clippy --locked --quiet --target aarch64-linux-android -- -D warnings)
-done
-# Each Swift build keeps caches of compiled Apple modules, over 1 GB in all, which Xcode makes again when a build needs them.
-find "$CARGO_TARGET_DIR" -type d \( -name SDKExplicitPrecompiledModules -o -name ModuleCache.noindex \) -path '*/out/swift-rs/*' -prune -exec rm -rf {} +
+tools="$(bun scripts/plugins-to-build.ts tools)"
+plugins="$(bun scripts/plugins-to-build.ts list "$tools")"
+builds() { grep -qxF "$1" <<<"$plugins"; }
+if [ -n "$plugins" ]; then
+  command -v cargo >/dev/null || { echo "gates: cargo not found; install Rust from https://rustup.rs" >&2; exit 1; }
+  rustup target list --installed | grep -qx aarch64-apple-ios-sim || { echo "gates: no iPhone simulator target; run: rustup target add aarch64-apple-ios-sim" >&2; exit 1; }
+  CARGO_TARGET_DIR="$(bun scripts/rust-build-folder.ts)"
+  export CARGO_TARGET_DIR
+  for plugin in tauri/iphone-notifications/plugin tauri/iphone-sign-in/plugin; do
+    builds "$plugin" || continue
+    (cd "$plugin" && cargo build --locked --quiet --target aarch64-apple-ios-sim && cargo check --locked --quiet)
+  done
+  # The dictation plugin's Swift is one thing on a phone, Apple's recognizer, and another on the Simulator, its stand-in,
+  # the Health plugin's has the Simulator's made-up nights, and the calls plugin's the Simulator's stand-in for the call
+  # screen, so each is built for both, and linted for both and the
+  # Mac, with no warnings.
+  rustup target list --installed | grep -qx aarch64-apple-ios || { echo "gates: no iPhone target; run: rustup target add aarch64-apple-ios" >&2; exit 1; }
+  for plugin in tauri/calls/plugin tauri/iphone-dictation/plugin tauri/iphone-health/plugin; do
+    builds "$plugin" || continue
+    (cd "$plugin" \
+      && cargo build --locked --quiet --target aarch64-apple-ios-sim \
+      && cargo build --locked --quiet --target aarch64-apple-ios \
+      && cargo clippy --locked --quiet --all-targets -- -D warnings \
+      && cargo clippy --locked --quiet --target aarch64-apple-ios -- -D warnings \
+      && cargo clippy --locked --quiet --target aarch64-apple-ios-sim -- -D warnings)
+  done
+  if builds tauri/apple-messages/plugin; then
+    (cd tauri/apple-messages/plugin \
+      && cargo clippy --locked --quiet --all-targets -- -D warnings \
+      && cargo clippy --locked --quiet --target aarch64-apple-ios-sim -- -D warnings \
+      && cargo test --locked --quiet)
+  fi
+  # The window plugin's Windows-only lines (single-instance, its order check, the launch link) build for no Mac target,
+  # so it is linted for Windows too, which compiles it without linking and needs no Windows toolchain beyond the target.
+  # It is linted for Android too, and the calls plugin with it, with the NDK's compiler for the crates whose build scripts
+  # compile C. The end-to-end checks of their Android code on an emulator, which build the Kotlin and run its unit tests,
+  # are scripts/android-e2e.ts and scripts/android-calls-e2e.ts, run by hand for an Android change.
+  rustup target list --installed | grep -qx x86_64-pc-windows-msvc || { echo "gates: no Windows target; run: rustup target add x86_64-pc-windows-msvc" >&2; exit 1; }
+  rustup target list --installed | grep -qx aarch64-linux-android || { echo "gates: no Android target; run: rustup target add aarch64-linux-android (README.md's \"Testing the Android app yourself\")" >&2; exit 1; }
+  android_clang="${NDK_HOME:-}/toolchains/llvm/prebuilt/darwin-x86_64/bin/aarch64-linux-android24-clang"
+  [ -x "$android_clang" ] || { echo "gates: no Android NDK compiler at ${android_clang}; set NDK_HOME to the NDK (README.md's \"Testing the Android app yourself\")" >&2; exit 1; }
+  if builds tauri/window/plugin; then
+    (cd tauri/window/plugin \
+      && cargo clippy --locked --quiet --all-targets -- -D warnings \
+      && cargo clippy --locked --quiet --target aarch64-apple-ios-sim -- -D warnings \
+      && cargo clippy --locked --quiet --target x86_64-pc-windows-msvc -- -D warnings \
+      && cargo test --locked --quiet)
+  fi
+  for plugin in tauri/window/plugin tauri/calls/plugin; do
+    builds "$plugin" || continue
+    (cd "$plugin" \
+      && CC_aarch64_linux_android="$android_clang" AR_aarch64_linux_android="$(dirname "$android_clang")/llvm-ar" \
+        cargo clippy --locked --quiet --target aarch64-linux-android -- -D warnings)
+  done
+  # Each Swift build keeps caches of compiled Apple modules, over 1 GB in all, which Xcode makes again when a build needs them.
+  find "$CARGO_TARGET_DIR" -type d \( -name SDKExplicitPrecompiledModules -o -name ModuleCache.noindex \) -path '*/out/swift-rs/*' -prune -exec rm -rf {} +
+  # Only a landing's pass is noted: what a thread's run passed may hold plugin changes that never reach main.
+  if [ "$landing" = --landing ]; then
+    bun scripts/plugins-to-build.ts passed "$tools" "$plugins"
+  fi
+else
+  # The folders of closed checkouts still go, and this checkout gets none.
+  bun scripts/rust-build-folder.ts --sweep
+fi

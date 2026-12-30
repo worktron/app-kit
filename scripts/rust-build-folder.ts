@@ -1,13 +1,14 @@
 // The Rust build folder the gates use for the checkout they run in, printed alone on standard output for gates.sh's
 // CARGO_TARGET_DIR, after a sweep of the folders no gates run needs any more. Each sweep's delete is one `gates:` line
-// on standard error, so the folder's path is the only thing the gates read.
+// on standard error, so the folder's path is the only thing the gates read. `--sweep` sweeps and does nothing else, for a
+// gates run that builds no plugin: it makes and marks no folder and prints none.
 //
 // Each checkout has a folder of its own. Every plugin is the root package of its own workspace, so Cargo names its build
 // alike in every checkout, and judges that build fresh when it is newer than the sources its dep-info lists, which it
 // reads in the checkout running the build. With one folder for every checkout, a checkout whose sources were older than
 // another checkout's build compiled, linted and tested that other checkout's plugin code, and a second checkout could
 // replace a test program while the first was running it. A full build into an empty folder leaves 7.5 GB, and took 10 and 19
-// minutes in two runs on a busy Mac (2026-12-30), which is what a checkout's first gates run pays; later runs build only
+// minutes in two runs on a busy Mac (2026-12-30), which is what a checkout's first gates run that builds every plugin pays; later runs build only
 // what changed, in about a minute with nothing changed and 95 seconds after an edit to two plugins. With Cargo's default
 // settings, on the same Mac when busier, those took 21, 4 and 7 minutes, and the folder held 12 GB.
 //
@@ -18,8 +19,8 @@
 //
 // The sweep keeps the disk bounded. A folder goes once its checkout is gone, meaning no git checkout is at the path it
 // recorded (a folder there is not enough: a stale test program once recreated one at a closed checkout's path), or once
-// no gates run has used it for IDLE_DAYS, since every run marks its own folder before the sweep. So the total is about
-// 7.5 GB for each checkout whose gates ran in the last IDLE_DAYS, and a run in progress never loses its folder. The one
+// no gates run has used it for IDLE_DAYS, since every run that builds a plugin marks its own folder before the sweep. So the total is at most about
+// 7.5 GB for each checkout whose gates built a plugin in the last IDLE_DAYS, and a run in progress never loses its folder. The one
 // shared folder the gates used before, and copies of it made by hand beside it, go once nothing in them has changed for
 // a day, so a landing still running on the old gates keeps its folder until it is done.
 
@@ -33,7 +34,7 @@ export const RUST_BUILDS = 'Library/Caches/app-kit/rust-build';
 const KIT_CACHES = 'Library/Caches/app-kit';
 /** The old shared folder, `cargo-target`, and copies of it made beside it, such as `cargo-target-mac-back-forward`. */
 const OLD_SHARED = /^cargo-target(-.+)?$/;
-/** The file in each checkout's folder that names its checkout, written at the start of every gates run. */
+/** The file in each checkout's folder that names its checkout, written at the start of every gates run that builds a plugin. */
 export const CHECKOUT_RECORD = 'checkout';
 export const IDLE_DAYS = 3;
 const DAY = 24 * 60 * 60 * 1000;
@@ -64,17 +65,23 @@ export function rustBuildFolder({ home, checkout, now = Date.now(), log = () => 
   mkdirSync(folder, { recursive: true });
   writeFileSync(join(folder, CHECKOUT_RECORD), `${real}\n`);
   if (larger) remove(larger, "this checkout's Rust build folder: it was built with Cargo's larger default settings", log);
-  for (const name of readdirSync(root)) {
+  sweep({ home, now, log }, own);
+  return folder;
+}
+
+/** Deletes the folders no gates run needs any more, never the one named `own`. */
+export function sweep({ home, now = Date.now(), log = () => {} }: Omit<Options, 'checkout'>, own?: string) {
+  const root = join(home, RUST_BUILDS);
+  for (const name of existsSync(root) ? readdirSync(root) : []) {
     if (name === own) continue;
     const why = whyGone(join(root, name), now);
     if (why) remove(join(root, name), `the Rust build folder ${name}: ${why}`, log);
   }
   const caches = join(home, KIT_CACHES);
-  for (const name of readdirSync(caches)) {
+  for (const name of existsSync(caches) ? readdirSync(caches) : []) {
     const old = join(caches, name);
     if (OLD_SHARED.test(name) && quietForADay(old, now)) remove(old, `the old shared Rust build folder ${name}: nothing in it changed for a day, and each checkout now has its own`, log);
   }
-  return folder;
 }
 
 /**
@@ -152,8 +159,13 @@ function remove(folder: string, what: string, log: (line: string) => void) {
 if (import.meta.main) {
   const home = process.env.HOME;
   if (!home) throw new Error('rust-build-folder: HOME is not set');
+  const log = (line: string) => process.stderr.write(`${line}\n`);
+  if (process.argv[2] === '--sweep') {
+    sweep({ home, log });
+    process.exit(0);
+  }
   const top = Bun.spawnSync(['git', 'rev-parse', '--show-toplevel']);
   if (top.exitCode !== 0) throw new Error(`rust-build-folder: not in a git checkout: ${top.stderr.toString().trim()}`);
-  const folder = rustBuildFolder({ home, checkout: top.stdout.toString().trim(), log: (line) => process.stderr.write(`${line}\n`) });
+  const folder = rustBuildFolder({ home, checkout: top.stdout.toString().trim(), log });
   process.stdout.write(`${folder}\n`);
 }
