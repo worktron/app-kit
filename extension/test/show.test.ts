@@ -138,6 +138,32 @@ describe('showLink', () => {
     }
   })
 
+  describe('with the extension allowed in incognito', () => {
+    test('a link opens in a normal window when an incognito one was used last, and in a new one when there is no other', async () => {
+      const normal = addWindow()
+      addTab({ windowId: normal.id, url: 'https://example.com/other', active: true })
+      addWindow({ incognito: true, focused: true })
+      expect(await showLink('https://example.com/inbox')).toEqual({ how: 'new-tab' })
+      expect([...shim.tabs.values()].find((tab) => tab.url === 'https://example.com/inbox')?.windowId).toBe(normal.id)
+      expect(shim.windows.get(normal.id)?.focused).toBe(true)
+
+      reset({}, WITH_TABS)
+      const incognito = addWindow({ incognito: true })
+      expect(await showLink('https://example.com/inbox')).toEqual({ how: 'new-window' })
+      const opened = [...shim.tabs.values()].find((tab) => tab.url === 'https://example.com/inbox')
+      expect(opened?.windowId).not.toBe(incognito.id)
+    })
+
+    test('an incognito tab showing the link is never brought forward', async () => {
+      const normal = addWindow()
+      const incognito = addWindow({ incognito: true, focused: false })
+      const hidden = addTab({ windowId: incognito.id, url: 'https://example.com/inbox', incognito: true })
+      expect(await showLink('https://example.com/inbox')).toEqual({ how: 'new-tab' })
+      expect(shim.tabs.get(hidden.id)?.active).toBe(false)
+      expect([...shim.tabs.values()].filter((tab) => tab.windowId === normal.id)).toHaveLength(1)
+    })
+  })
+
   test('a refusal from Chrome is answered failed, never thrown', async () => {
     addTab({ url: 'https://example.com/other', active: true })
     const refused = spyOn(chrome.tabs, 'create').mockImplementation(async () => {

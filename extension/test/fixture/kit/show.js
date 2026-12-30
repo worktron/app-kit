@@ -3,7 +3,8 @@
 // window raised (and brought back when minimized), before a new tab opens.
 // Otherwise, or when Chrome will not bring that tab forward, it opens in a new
 // tab of the profile's last focused window, or in a new window when the
-// profile has none, and that window is focused.
+// profile has none, and that window is focused. An extension allowed in
+// incognito sees those windows and tabs too; a link is never shown in one.
 //
 // Chrome gives a tab's address only to an extension holding the "tabs"
 // permission or access to that page's site, and ignores tabs.query's url
@@ -64,9 +65,14 @@ async function bringForward(tabId, windowId) {
   }
 }
 
+/** The last focused window, never an incognito one, where the person is signed out: then the normal one opened last. */
 async function lastFocusedWindow() {
   try {
-    return await chrome.windows.getLastFocused({ windowTypes: ["normal"] });
+    const last = await chrome.windows.getLastFocused({ windowTypes: ["normal"] });
+    if (!last.incognito) return last;
+    // Chrome does not say which window was focused before it.
+    const windows = await chrome.windows.getAll({ windowTypes: ["normal"] });
+    return windows.filter((window) => !window.incognito).at(-1) ?? null;
   } catch {
     // Chrome throws when the profile has no window.
     return null;
@@ -117,7 +123,7 @@ async function show(address, { skip = () => false, open = (_url, opening) => ope
       console.warn("showLink: the addresses of open tabs are not readable; the manifest needs the tabs permission or access to the sites it shows");
     }
     const tabs = await chrome.tabs.query({});
-    const existing = tabs.find((tab) => (tab.url === address || tab.pendingUrl === address) && !skip(tab));
+    const existing = tabs.find((tab) => (tab.url === address || tab.pendingUrl === address) && !tab.incognito && !skip(tab));
     const said = unreadable ? { tabsUnreadable: /** @type {const} */ (true) } : {};
     if (existing?.id !== undefined && (await bringForward(existing.id, existing.windowId))) return { how: "existing-tab", ...said };
     const window = await lastFocusedWindow();

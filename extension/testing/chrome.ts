@@ -51,7 +51,7 @@ export type Tab = {
   [property: string]: unknown
 }
 
-export type ChromeWindow = { id: number; focused: boolean; state: string; type: string; tabs?: Tab[] }
+export type ChromeWindow = { id: number; focused: boolean; state: string; type: string; incognito?: boolean; tabs?: Tab[] }
 
 export type Port = {
   name: string
