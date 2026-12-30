@@ -1940,3 +1940,16 @@ Not proven: what a release build does. Rust does not check that sum there, so th
 To reproduce: in tests/opened_window.rs, ask for the large popup with left=-30000 and run it on Windows.
 
 Fix: read the place WebView2 hands over as a signed number before it is given to the window, and have the test ask for a negative one again.
+
+## error-for-log-in-node · A browser test can import server code that logs through the kit's errorForLog
+Written by: argon-watcher/app-kit-catch-up
+
+Goal: `app-kit/server/error-for-log` loads in plain Node, so an app that takes it, as v0.112.2 asks, does not lose its browser suite.
+
+Why: Playwright's runner leaves files under node_modules to Node, which refuses TypeScript there, and one refused import stops the whole suite before its first test. The README says so of the Playwright steps, which are plain JavaScript for that reason. `errorForLog` and `failedQuery` go into the server code that catches database errors, which is code a browser test imports to seed its data. On argon-watcher's move to v0.115.0 (2026-12-30) four browser test files reached it and all browser tests stopped with "Stripping types is currently unsupported for files under node_modules"; argon-watcher worked around it in 6191eea. A search of each project's main that day found files under `e2e/` importing `server/` in six projects besides argon-watcher: getter and caticorn, which use the helper already, and lifeform, metamax, neighbors and sightline, which do not yet. Whether any of those reaches the helper was not checked.
+
+How: ship `server/error-for-log` as JavaScript with its types beside it, as `web/playwright.js` and `web/first-paint.js` are. It imports nothing, so nothing else has to move. `age-in-playwright` asks the same of `web/age.ts`, and the two can be done together.
+
+Done when: a test runs plain Node on an import of `app-kit/server/error-for-log` from under a node_modules folder and reads `failedQuery`'s answer; the helper's own tests pass unchanged; an app's typecheck still sees its types; and the CHANGES.md entry says an app that worked around this can stop.
+Do not touch: what the helper prints.
+Touches: `server/error-for-log/`, `package.json` (exports), `README.md`.
