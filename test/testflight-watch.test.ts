@@ -377,6 +377,24 @@ describe('a build Apple refused after its upload', () => {
   });
 });
 
+test('a comparison git fails is a failure tried again in an hour, never a landing that changed nothing', async () => {
+  uploaded(firstCommit);
+  const change = commit(origin, { 'src/app.ts': 'export const coast = true;\n' });
+  const at2 = `build ${countOf(change)} (${shortOf(change)})`;
+  const broken = runner();
+  const { run } = broken;
+  broken.run = async (command, options) => (command[0] === 'git' && command[1] === 'diff' ? exit(128, 'fatal: unable to read tree\n') : run(command, options));
+  await pass(broken);
+  expect(logLines()).toEqual([`${at(START)} failed: comparing ${at2} with build 1: fatal: unable to read tree; trying again in an hour`]);
+  expect(failures).toBe(1);
+  clock += 59 * MINUTE;
+  await pass();
+  expect(logLines()).toHaveLength(1);
+  clock += MINUTE;
+  await pass();
+  expect(logLines().slice(1)).toEqual([`${at(clock)} uploading ${at2}: app files changed since build 1 (src/app.ts)`, `${at(clock)} uploaded ${at2}, processed`]);
+});
+
 test('without the token in the keychain it waits, reads no key, and checks again after an hour', async () => {
   token = false;
   const stand = await pass();

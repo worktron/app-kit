@@ -43,6 +43,7 @@ import {
   appAddress,
   appKind,
   buildLog,
+  changedFiles,
   checkOutMain,
   cloneGit,
   countsAsApp,
@@ -337,7 +338,8 @@ async function watchApp(url: string, state: string, options: WatchOptions): Prom
     newest !== null && newest <= count
       ? await commitForNumber(newest, mainLine, async (commit) => Number((await git(['rev-list', '--count', commit])).out))
       : null;
-  const changed = newestCommit && newestCommit !== head ? (await git(['diff', '--name-only', '--no-renames', newestCommit, head])).out.split('\n').filter(Boolean) : [];
+  const changed = newestCommit && newestCommit !== head ? await changedFiles(git, newestCommit, head) : [];
+  if ('error' in changed) return failed('comparison', `failed: comparing ${at} with build ${newest}: ${changed.error}; ${retry}`);
   const decision = decide({ newest, newestCommit, head: { commit: head, count }, changed, kind, folder: address.folder, excluded, shared: address.shared, newestExpires, allRefused: listed.length > 0 && newest === null, now: now() });
   line(decision.reason);
   if (!decision.upload) return judged();

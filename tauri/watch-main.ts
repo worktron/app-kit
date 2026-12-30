@@ -227,6 +227,13 @@ export function cloneGit(run: Run, checkout: string, folder: string, env: Env): 
   };
 }
 
+/** The files changed between two commits, each named from the repository's root, or why git could not say. */
+export async function changedFiles(git: Git, from: string, to: string): Promise<string[] | { error: string }> {
+  const diff = await git(['diff', '--name-only', '--no-renames', from, to]);
+  if (!diff.ok) return { error: lastLine(diff.out) };
+  return diff.out.split('\n').filter(Boolean);
+}
+
 /**
  * Fetches main into the clone, or clones it the first time, and gives whether that worked. A fetch is cheap, so a
  * failing one is tried every pass, with a line when it starts failing and one when it works again.

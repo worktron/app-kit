@@ -53,6 +53,7 @@ import {
   appKind,
   appName,
   buildLog,
+  changedFiles,
   checkOutMain,
   cloneGit,
   countsAsApp,
@@ -321,8 +322,9 @@ async function watchApp(url: string, state: string, options: WatchOptions, known
   } else if (!/release not found/.test(last.out)) {
     return failed('releases', `failed: gh could not read ${repository}'s last release: ${lastLine(last.out)}; ${retry}`);
   }
-  const changedSince = async (commit: string) => (await git(['diff', '--name-only', '--no-renames', commit, head])).out.split('\n').filter(Boolean);
-  const changed = lastCommit && lastCommit !== head ? await changedSince(lastCommit) : [];
+  const notCompared = (commit: string, error: string) => failed('comparison', `failed: comparing ${short} with ${commit.slice(0, 7)}: ${error}; ${retry}`);
+  const changed = lastCommit && lastCommit !== head ? await changedFiles(git, lastCommit, head) : [];
+  if ('error' in changed) return notCompared(lastCommit ?? '', changed.error);
   const kind = appKind(readFileSync(join(appFolder, CONFIG), 'utf8'));
   const windowsWorkflow = windowsAlone ? readWindowsWorkflow(checkout) : null;
   const workflow = typeof windowsWorkflow === 'string' ? `.github/workflows/${windowsWorkflow}` : undefined;
@@ -334,7 +336,9 @@ async function watchApp(url: string, state: string, options: WatchOptions, known
     failed('releases', decision.reason, true);
     return false;
   }
-  const afterHeld = decision.release && heldBuild ? decideAfterHeld({ held: heldBuild, changed: await changedSince(heldBuild.commit), kind, folder: address.folder, workflow, nowMs: now() }) : null;
+  const sinceHeld = decision.release && heldBuild ? await changedFiles(git, heldBuild.commit, head) : [];
+  if ('error' in sinceHeld) return notCompared(heldBuild?.commit ?? '', sinceHeld.error);
+  const afterHeld = decision.release && heldBuild ? decideAfterHeld({ held: heldBuild, changed: sinceHeld, kind, folder: address.folder, workflow, nowMs: now() }) : null;
   if (afterHeld && !afterHeld.build) {
     line(`skipped: ${short} is not built: ${afterHeld.reason}`);
     return judged(null, afterHeld.tryAt);

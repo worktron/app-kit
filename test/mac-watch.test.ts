@@ -64,6 +64,7 @@ beforeEach(() => {
   lastRelease = released('v0.1.3', firstCommit);
   releaseAnswer = () => ok('[mac release] releasing Example App 0.1.4 from abc1234\n[mac release] published Example App 0.1.4: https://github.com/example/example-releases/releases/tag/v0.1.4\n');
   githubAnswer = () => exit(1, 'no stand-in GitHub for this test\n');
+  compareFails = null;
   tokenMisses = [];
   waits = [];
   spent = 0;
@@ -71,10 +72,14 @@ beforeEach(() => {
 
 afterEach(() => place.done());
 
+/** The commit git fails to compare with another, as when it is killed; none when null. */
+let compareFails: string | null = null;
+
 function runner() {
   const settings = { kitHasWatch, lastRelease, releaseAnswer, githubAnswer };
   return standInRunner((command, options) => {
     const line = command.join(' ');
+    if (compareFails && line.startsWith('git diff ') && command.includes(compareFails)) return exit(128, 'fatal: unable to read tree\n');
     if (line.startsWith('gh api graphql ')) {
       const field = (name: string) => command.find((arg) => arg.startsWith(`${name}=`))?.slice(name.length + 1) ?? null;
       return settings.githubAnswer(field('owner')!, field('after'), options);
@@ -168,6 +173,20 @@ test('a landing that changes only docs, plans, tests, Rust test modules, check s
   expect(stand.named('mac release')).toEqual([]);
   // Nothing was installed for a skip.
   expect(stand.named('bun install')).toEqual([]);
+});
+
+test('a comparison git fails is a failure tried again in an hour, never a landing that changed nothing', async () => {
+  commit(origin, { 'src/app.ts': 'export const changed = true;\n' });
+  compareFails = firstCommit;
+  await pass();
+  expect(logLines()).toEqual([`${at(START)} failed: comparing ${short(head())} with ${short(firstCommit)}: fatal: unable to read tree; trying again in an hour`]);
+  expect(failures).toBe(1);
+  compareFails = null;
+  clock += 59 * MINUTE;
+  await pass();
+  expect(logLines()).toHaveLength(1);
+  clock += MINUTE;
+  expect((await pass()).named('mac release')).toHaveLength(1);
 });
 
 test('two landings between passes are judged together, and an app change followed by a docs landing still releases', async () => {
@@ -383,6 +402,18 @@ describe('after a build that was held', () => {
     expect(record().heldBuild).toBeNull();
     clock += HOUR;
     expect(await releases()).toBe(1);
+  });
+
+  test('a comparison with the held commit that git fails is tried again in an hour, and keeps the wait', async () => {
+    const heldCommit = await held();
+    commit(origin, { 'README.md': 'more\n' });
+    compareFails = heldCommit;
+    expect(await releases()).toBe(0);
+    expect(logLines().at(-1)).toBe(`${at(clock)} failed: comparing ${short(head())} with ${short(heldCommit)}: fatal: unable to read tree; trying again in an hour`);
+    compareFails = null;
+    clock += HOUR;
+    expect(await releases()).toBe(0);
+    expect(logLines().at(-1)).toContain(`${short(head())} is not built: the build of ${short(heldCommit)} was held and no app files changed since`);
   });
 
   test('a step that fails before the build keeps the wait, so its retry in an hour builds nothing', async () => {
