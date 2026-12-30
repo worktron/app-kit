@@ -302,6 +302,56 @@ test('a request the app cancels while its answer arrives fails as cancelled, and
   expect(serverReachable()).toBe(true);
 });
 
+test('an answer that ends as cancelled when the app cancelled nothing is one cut off partway', async () => {
+  cutOff(200, new DOMException('The operation was aborted.', 'AbortError'));
+  const error = await request('/api/tasks', { signal: new AbortController().signal }).catch((e: unknown) => e);
+  expect(error).toMatchObject({ name: 'ApiError', status: 0 });
+  expect(serverReachable()).toBe(false);
+});
+
+/** A server that never answers, whose request fails as a browser's does when cancelled: with the reason given. */
+function neverAnswers() {
+  globalThis.fetch = mock(
+    (_url: string | URL | Request, init?: RequestInit) =>
+      new Promise((_resolve, reject) => {
+        const signal = init?.signal;
+        if (signal?.aborted) reject(signal.reason);
+        else signal?.addEventListener('abort', () => reject(signal.reason));
+      }),
+  ) as unknown as typeof fetch;
+}
+
+test('a request the app cancels with a reason of its own fails with that reason, and says nothing of the server', async () => {
+  neverAnswers();
+  for (const reason of [new Error('the screen was closed'), 'moved on', new DOMException('Too slow', 'TimeoutError')]) {
+    const cancel = new AbortController();
+    const asked = request('/api/tasks', { signal: cancel.signal }).catch((e: unknown) => e);
+    cancel.abort(reason);
+    expect(await asked).toBe(reason);
+    expect(serverReachable()).toBe(true);
+  }
+});
+
+test('cancelled with its own reason while the answer arrives, or while the token is asked for with no connection, it is the same', async () => {
+  const reason = new Error('the screen was closed');
+  cutOff(200);
+  const reading = new AbortController();
+  const read = request('/api/tasks', { signal: reading.signal }).catch((e: unknown) => e);
+  await new Promise((resolve) => setTimeout(resolve));
+  reading.abort(reason);
+  expect(await read).toBe(reason);
+  expect(serverReachable()).toBe(true);
+
+  let refuse: (error: Error) => void = () => undefined;
+  setCurrentSession(session({ token: () => new Promise<string | null>((_resolve, reject) => (refuse = reject)) }));
+  const asking = new AbortController();
+  const asked = request('/api/tasks', { signal: asking.signal }).catch((e: unknown) => e);
+  asking.abort(reason);
+  refuse(new NoConnectionError());
+  expect(await asked).toBe(reason);
+  expect(serverReachable()).toBe(true);
+});
+
 test("a proxy's 502 marks the server unreachable", async () => {
   answer({ status: 502, body: 'Bad gateway' });
   await request('/api/tasks').catch(() => undefined);

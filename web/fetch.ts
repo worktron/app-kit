@@ -75,12 +75,11 @@ function unreachable(): ApiError {
 }
 
 /**
- * What a request with no answer, or one cut off partway, fails with: as cancelled when it was, which says nothing of the
- * server, and otherwise with the server marked unreachable.
+ * What a request with no answer, or one cut off partway, fails with. One the app cancelled fails with the reason the app
+ * gave, whatever the browser made of it, and says nothing of the server; any other marks the server unreachable.
  */
-function noAnswer(error: unknown): unknown {
-  if (error instanceof DOMException && error.name === 'AbortError') return error;
-  return unreachable();
+function noAnswer(init: RequestInit): unknown {
+  return init.signal?.aborted ? init.signal.reason : unreachable();
 }
 
 async function send(path: string, init: RequestInit, fresh: boolean): Promise<{ res: Response; token: string | null; own: boolean }> {
@@ -89,7 +88,7 @@ async function send(path: string, init: RequestInit, fresh: boolean): Promise<{ 
   const asking =
     asked instanceof Promise
       ? await asked.catch((error: unknown) => {
-          throw error instanceof NoConnectionError ? unreachable() : error;
+          throw error instanceof NoConnectionError ? noAnswer(init) : error;
         })
       : asked;
   // Read again as the fetch starts, since the page's base address may have changed while the token was asked for.
@@ -98,8 +97,8 @@ async function send(path: string, init: RequestInit, fresh: boolean): Promise<{ 
   const response = fetchWith(path, init, token);
   try {
     return { res: await response, token, own };
-  } catch (error) {
-    throw noAnswer(error);
+  } catch {
+    throw noAnswer(init);
   }
 }
 
@@ -125,8 +124,8 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
   // so a fresh one may still answer.
   if (res.status === 401 && session && (first.token || init.keepalive)) res = (await send(path, init, true)).res;
   if (isProxyFailure(res.status)) markUnreachable();
-  const text = await res.text().catch((error: unknown) => {
-    throw noAnswer(error);
+  const text = await res.text().catch(() => {
+    throw noAnswer(init);
   });
   // Back only once the whole answer is here: said at its headers, an answer cut off each time would have the app load
   // again, and be cut off again, with no wait between.
