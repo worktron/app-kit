@@ -152,7 +152,7 @@ export async function start(folder: string, print: (line: string) => void = cons
       const last = lines.at(-1)?.task ?? 0
       if (!lines.some(({ act }) => act?.do === 'report')) return over(`${'why' in end ? end.why : 'they ended without handing in what stood in their way'}, on task ${last} of ${run.people[who]}`)
       if (picturesOpened(folder, who) === 0) return over('they never opened a picture, so they never saw the app')
-      if ('why' in end) print(`[people] ${who} gave no report in words: ${end.why}`)
+      if ('why' in end) return over(`they gave no report in words: ${end.why}`)
       print(`[people] ${who} handed in their report after ${lines.filter(({ act }) => act && ON_THE_APP.has(act.do)).length} acts`)
       return true
     }

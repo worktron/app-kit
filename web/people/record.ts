@@ -27,6 +27,7 @@ export function whyNoRecord(folder: string, run: Run): string[] {
     if (open.length > 0) why.push(`${who} never finished or gave up task ${open.join(', ')}`)
     else if (!lines.some(({ act }) => act?.do === 'report')) why.push(`${who} never handed in their report`)
     else if (picturesOpened(folder, who) === 0) why.push(`${who} never opened a picture, so they never saw the app`)
+    else if (!existsSync(join(folder, who, 'report.md'))) why.push(`${who} gave no report in words`)
   }
   // The findings of a run cut short are nobody's to settle for a record that will not be written.
   if (why.length > 0) return why

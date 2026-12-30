@@ -3,6 +3,8 @@
 // The run itself, in a browser with two people, is web/e2e/people.e2e.ts.
 import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test'
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { readAct } from '../web/people/acts.ts'
@@ -17,7 +19,7 @@ import { sameThing, type Decided, type RecordLine } from '../web/people/person.t
 import { localTime, RECORD, writeRecord } from '../web/people/record.ts'
 import { logTo, type Run } from '../web/people/run-folder.ts'
 import { newFolder, serve } from '../web/people/serve.ts'
-import { agentCommand, agentEnv, byLine, replyIn, withoutPictures } from '../web/people/start.ts'
+import { agentCommand, agentEnv, byLine, replyIn, start, withoutPictures } from '../web/people/start.ts'
 
 const scratch = mkdtempSync(join(tmpdir(), 'people-'))
 afterAll(() => rmSync(scratch, { recursive: true, force: true }))
@@ -80,6 +82,7 @@ function wholeRun({ except = '' } = {}) {
   for (const who of ['front-desk', 'doctor']) {
     mkdirSync(join(run, who))
     writeFileSync(join(run, who, 'run.jsonl'), opened(except === `${who} pictures`))
+    if (except !== `${who} words`) writeFileSync(join(run, who, 'report.md'), 'That was my day.\n')
   }
   did('front-desk', 0, 0, { do: 'start' })
   did('front-desk', 1, 1, { do: 'tap', words: 'Check in' }, { pictures: ['002.png'] })
@@ -192,6 +195,20 @@ test('every problem, task given up and screen that confused someone is a finding
   const path = join(run, 'findings.md')
   writeFileSync(path, readFileSync(path, 'utf8').replace(/^\| 3 \|.*\n/m, ''))
   expect(unsettledIn(run)).toBe('findings.md no longer holds each finding once: look at 3')
+})
+
+test('what the designer found is shown by a picture that is there', () => {
+  wholeRun()
+  setUp({ designer: true })
+  mkdirSync(join(run, 'designer/agent'), { recursive: true })
+  writeFileSync(join(run, 'designer/agent/doctor-001.png'), '')
+  const found = (picture: string) => writeFileSync(join(run, 'designer/agent/problems.json'), JSON.stringify([{ what: 'The names run together.', picture, effect: 'annoyed' }]))
+  for (const picture of ['doctor-010.png', '../../doctor/report.md', '']) {
+    found(picture)
+    expect(() => writeFindings(run)).toThrow(`number 1: there is no picture called "${picture}" beside it`)
+  }
+  found('doctor-001.png')
+  expect(writeFindings(run).count).toBe(4)
 })
 
 test('a mark that parts the table\'s cells is kept out of every cell, so any finding can be settled', () => {
@@ -333,6 +350,39 @@ test('a run where someone never handed in their report writes no record', () => 
   wholeRun({ except: 'doctor report' })
   writeFindings(run)
   expect(refusal()).toBe('No record is written: doctor never handed in their report.')
+})
+
+test('a run where someone gave no report in words writes no record', () => {
+  wholeRun({ except: 'doctor words' })
+  writeFindings(run)
+  expect(refusal()).toBe('No record is written: doctor gave no report in words.')
+})
+
+test('someone whose agent ends after handing in their problems, with no report in words, has not got to the end', async () => {
+  setUp({ people: { doctor: 1 }, played: ['doctor'], until: new Date(Date.now() + 60_000).toISOString() })
+  mkdirSync(join(run, 'doctor/agent'), { recursive: true })
+  did('doctor', 1, 1, { do: 'finish', answer: 'Seen.', why: 'It said so.' })
+  did('doctor', 2, 2, { do: 'report', problems: [], instead: 'Yes.' })
+  writeFileSync(join(run, 'doctor/brief.md'), 'You are the doctor.')
+  const bin = join(run, 'bin')
+  mkdirSync(bin)
+  writeFileSync(join(bin, 'opened'), opened())
+  writeFileSync(join(bin, 'claude'), `#!/bin/sh\ncat > /dev/null\ncat '${join(bin, 'opened')}'\n`, { mode: 0o755 })
+  // The tests' simulated page asks as a page of another origin would.
+  const acts = createServer((_, answer) => answer.setHeader('access-control-allow-origin', '*').end('ok'))
+  await new Promise<void>((listening) => acts.listen(0, '127.0.0.1', listening))
+  writeFileSync(join(run, 'serving.json'), JSON.stringify({ acts: `http://127.0.0.1:${(acts.address() as AddressInfo).port}` }))
+  const path = process.env.PATH
+  process.env.PATH = `${bin}:${path}`
+  const said: string[] = []
+  try {
+    expect(await start(run, (line) => said.push(line))).toBe(1)
+  } finally {
+    process.env.PATH = path
+    acts.closeAllConnections()
+    acts.close()
+  }
+  expect(said).toEqual(['[people] doctor began', '[people] doctor did not get to the end: they gave no report in words: it ended with no reply. The run stops here and writes no record.'])
 })
 
 test('a run where someone could open none of their pictures writes no record, since they never saw the app', () => {

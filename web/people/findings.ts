@@ -1,7 +1,7 @@
 // What a run's people found, so that nothing found is left in a report nobody reads to the end: one list, worst first, in
 // which every line must come to an outcome.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { EFFECTS, PROBLEM, wrongIn, type Effect, type Problem } from './acts.ts'
 import type { Decided, RecordLine } from './person.ts'
 import { linesOf, readRun, type Run } from './run-folder.ts'
@@ -97,6 +97,8 @@ export function foundIn(folder: string, run: Run): Finding[] {
   for (const [index, problem] of problems.entries()) {
     const wrong = wrongIn(problem, { ...PROBLEM, picture: { check: (value) => (typeof value === 'string' ? null : 'takes the name of a picture') } })
     if (wrong) throw new Error(`${path}: number ${index + 1}: ${wrong}`)
+    const { picture } = problem as Problem
+    if (!picture.endsWith('.png') || basename(picture) !== picture || !existsSync(join(dirname(path), picture))) throw new Error(`${path}: number ${index + 1}: there is no picture called "${picture}" beside it; name the one it means`)
   }
   return worstFirst([...found, ...(problems as Problem[]).map(({ effect, what, words, picture }): Finding => ({ effect, who: 'the designer', what, words: words ?? '', picture }))])
 }

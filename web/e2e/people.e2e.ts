@@ -135,13 +135,15 @@ const server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: async (request
   if (pathname === '/cart') { if (request.method === 'POST') cart.push(await request.text()); return Response.json(cart) }
   if (pathname === '/pay') return Response.redirect(process.env.PAYMENT_SITE, 302)
   // The way in goes through a sign-in on another site.
+  if (pathname === '/welcome') console.log('opened by their link')
   if (pathname === '/welcome') return Response.redirect(process.env.PAYMENT_SITE + 'sign-in', 302)
   if (pathname === '/logo') return Response.redirect(process.env.PAYMENT_SITE + 'logo.png', 302)
-  return new Response('<!doctype html><body><img src="/logo"><img src="https://pictures.example.com/tea.png"><h1>Shop</h1><button onclick="const buy = new XMLHttpRequest(); buy.open(\\'POST\\', \\'/cart\\', false); buy.send(\\'Green tea\\')">Buy green tea</button><p><a href="/pay">Pay now</a></p>', { headers: { 'content-type': 'text/html' } })
+  return new Response('<!doctype html><body><img src="/logo"><img src="https://pictures.example.com/tea.png"><h1>Shop</h1><script>const buy = () => { const order = new XMLHttpRequest(); order.open(\\'POST\\', \\'/cart\\', false); order.send(\\'Green tea\\') }</script><button onclick="buy()">Buy green tea</button><form onsubmit="buy(); return false"><input placeholder="A note"><input type="submit" value="Order green tea"></form><p><a href="/pay">Pay now</a></p>', { headers: { 'content-type': 'text/html' } })
 } })
 console.log('ready http://127.0.0.1:' + server.port)
 `;
-const SHOPPERS = `let failed = false
+const SHOPPERS = `let opening = 0
+let failed = false
 const tea = { name: 'Green tea', as: 'Green tea, 20 bags' }
 export default {
   app: 'Shop',
@@ -153,24 +155,29 @@ export default {
   outside: async (url, { address }) => { if (url.pathname !== '/sign-in') throw new Error('no such page'); return '<a href="' + address + '">Go to the shop</a>' },
   picture: () => { throw new Error('no such picture') },
   truth: async ({ address }) => {
+    // Asked before their first act, then once their first page is open.
+    opening += 1
+    if (opening === 2) throw new Error('the cart could not be read yet')
     const cart = await (await fetch(address + '/cart')).json()
     if (cart.length > 0 && !failed) { failed = true; throw new Error('the cart could not be read') }
     return cart
   },
-  buying: { things: () => [{ name: tea.name, as: [tea.as] }], tapped: (label) => (label === 'Buy green tea' ? [tea] : []), got: (cart) => cart.map(() => tea) },
+  buying: { things: () => [{ name: tea.name, as: [tea.as] }], tapped: (label) => (/^(Buy|Order) green tea$/.test(label) ? [tea] : []), got: (cart) => cart.map(() => tea) },
   people: { shopper: { persona: '.claude/personas/shopper.md', link: '/welcome' } },
 }
 `;
 const SHOPPER = `#!/usr/bin/env bun
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 const end = (reply) => console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: reply }))
-if (existsSync('pictures.md')) { writeFileSync('problems.json', JSON.stringify([{ what: 'Nothing says what tea costs.', words: 'Buy green tea', picture: 'shopper-001.png', effect: 'hesitated' }])); end('Not yet.'); process.exit(0) }
+if (existsSync('pictures.md')) { writeFileSync('problems.json', JSON.stringify([{ what: 'Nothing says what tea costs.', words: 'Buy green tea', picture: /shopper-[0-9a-z-]+[.]png/.exec(readFileSync('pictures.md', 'utf8'))[0], effect: 'hesitated' }])); end('Not yet.'); process.exit(0) }
 const command = /^(\\/\\S+) act\\.json$/m.exec(await Bun.stdin.text())[1]
 const said = []
 const act = async (one) => { writeFileSync('act.json', JSON.stringify(one)); said.push(await new Response(Bun.spawn([command, 'act.json'], { stdout: 'pipe', stderr: 'inherit' }).stdout).text()) }
 const thought = { lastTap: 'It did what I asked.', sure: 4, confusion: 'none' }
 await act({ do: 'start' })
-const file_path = /: (\\/\\S+\\.png)$/m.exec(said[0])[1]
+// Their first screen could not be shown, so it comes with their next act.
+await act({ do: 'start' })
+const file_path = /: (\\/\\S+\\.png)$/m.exec(said[1])[1]
 for (const [type, part] of [['assistant', { type: 'tool_use', id: 'look', name: 'Read', input: { file_path } }], ['user', { type: 'tool_result', tool_use_id: 'look', is_error: false }]]) console.log(JSON.stringify({ type, message: { content: [part] } }))
 await act({ do: 'reopen' })
 await act({ do: 'tap', words: 'Go to the shop', ...thought })
@@ -185,12 +192,16 @@ const tapOnceThere = async (words) => {
 }
 await tapOnceThere('Buy green tea')
 const refusals = [said.at(-1)]
+const refused = async (one) => { await act({ ...one, ...thought }); refusals.push(said.at(-1)) }
+await refused({ do: 'tap', words: 'Order green tea' })
+await act({ do: 'tap', words: 'A note', ...thought })
+await refused({ do: 'press', key: 'Enter' })
 await decide('no')
-await act({ do: 'tap', words: 'Buy green tea', ...thought })
-refusals.push(said.at(-1))
+await refused({ do: 'tap', words: 'Buy green tea' })
+await refused({ do: 'press', key: 'Enter' })
 await decide('yes')
-await act({ do: 'tap', words: 'Buy green tea', ...thought })
-writeFileSync('../told.json', JSON.stringify({ first: said[0], refusals, bought: said.at(-1) }))
+await act({ do: 'press', key: 'Enter', ...thought })
+writeFileSync('../told.json', JSON.stringify({ first: said[1], refusals, bought: said.at(-1) }))
 await act({ do: 'wait', seconds: 1, ...thought })
 await act({ do: 'tap', words: 'Pay now', ...thought })
 await tapOnceThere('Another website opened here. This copy goes no further.')
@@ -380,9 +391,13 @@ test('a redirect never leaves the app, nothing is bought unasked, and an act who
 
     const told = JSON.parse(readFileSync(join(made.run, 'shopper/told.json'), 'utf8')) as { first: string; refusals: string[]; bought: string };
     // The way in led to the page in the other site's place, and so did opening the app again from there.
-    expect(told.first).toMatch(/^Task 1: Buy tea and pay for it\.\nPicture of your computer: /);
-    expect(told.refusals[0]).toContain('Nothing was done: first say, with a "decide", whether you would really buy this: Green tea.');
-    expect(told.refusals[1]).toContain('Nothing was done: that would buy Green tea, to which you said "no".');
+    expect(told.first).toMatch(/\nTask 1: Buy tea and pay for it\.\nPicture of your computer: /);
+    // A failed first screen was shown again, and their link, which can work only once, was not opened for it a second time.
+    expect(readFileSync(join(made.run, 'serve.log'), 'utf8').match(/opened by their link/g)).toHaveLength(2);
+    // By a button, a form's button and Enter in the form's box alike.
+    expect(told.refusals).toHaveLength(5);
+    for (const refusal of told.refusals.slice(0, 3)) expect(refusal).toContain('Nothing was done: first say, with a "decide", whether you would really buy this: Green tea.');
+    for (const refusal of told.refusals.slice(3)) expect(refusal).toContain('Nothing was done: that would buy Green tea, to which you said "no".');
     expect(told.bought).toContain('That was done, but no picture of it could be taken. Before you do it again, do a "wait"');
 
     // The tap on the words of the page in the payment site's place was done, so they were on the screen, and going back from
@@ -394,7 +409,8 @@ test('a redirect never leaves the app, nothing is bought unasked, and an act who
       { do: 'start', failed: false },
       { do: 'reopen', buys: [], failed: false, onApp: false, later: [] },
       { do: 'tap', buys: [], failed: false, onApp: 'on its way', later: [] },
-      { do: 'tap', buys: ['Green tea'], failed: true },
+      { do: 'tap', buys: [], failed: false, onApp: true, later: [] },
+      { do: 'press', buys: ['Green tea'], failed: true },
       { do: 'wait', buys: [], failed: false, onApp: true, later: ['Green tea'] },
       { do: 'tap', buys: [], failed: false, onApp: 'on its way', later: ['Green tea'] },
       { do: 'tap', buys: [], failed: false, onApp: false, later: ['Green tea'] },

@@ -29,7 +29,7 @@ export type Buyable = { name: string; as: string[] }
 /** What the app sells, as far as a run needs it: which taps buy something, and what was bought. */
 export type Buying<Truth> = {
   things: (truth: Truth) => Buyable[]
-  /** What tapping the thing with this label would buy, each as it is shown; none when it buys nothing. */
+  /** What pressing the thing with this label would buy, each as it is shown; none when it buys nothing. */
   tapped: (label: string, truth: Truth) => { name: string; as: string }[]
   /** What is bought or on its way there, such as what a cart holds: its name on their screen, which can change, and the product, which can't. */
   got: (truth: Truth) => { name: string; as: string }[]
@@ -170,10 +170,19 @@ const placeAt = (url: string) => {
   return `${origin}${pathname}`
 }
 
-/** What a tap at this place would press, by its name to a screen reader, else its words. Runs in the page. */
-function labelAt({ x, y }: { x: number; y: number }): string {
-  const pressed = document.elementFromPoint(x, y)?.closest<HTMLElement>('a, button, [role="button"], [role="menuitem"]')
-  return (pressed?.getAttribute('aria-label') ?? pressed?.innerText ?? '').replace(/\s+/g, ' ').trim()
+/**
+ * What a tap at this place would press, or with no place the Enter key, by its name to a screen reader, else its words.
+ * Enter in a form's box presses the form's own button. Runs in the page.
+ */
+function labelOf(at: { x: number; y: number } | null): string {
+  const on = at ? document.elementFromPoint(at.x, at.y) : document.activeElement
+  let pressed = on?.closest<HTMLElement>('a, button, input[type="submit"], input[type="button"], input[type="image"], [role="button"], [role="menuitem"]')
+  if (!at && !pressed && on instanceof HTMLInputElement && on.form) {
+    const { form } = on
+    pressed = [...document.querySelectorAll<HTMLButtonElement | HTMLInputElement>('button, input')].find((one) => one.form === form && (one.type === 'submit' || one.type === 'image'))
+  }
+  const words = pressed instanceof HTMLInputElement ? pressed.value || pressed.alt : pressed?.innerText
+  return (pressed?.getAttribute('aria-label') ?? words ?? '').replace(/\s+/g, ' ').trim()
 }
 
 /** Whether two names are of the same thing: the same words, or one holding the other whole, since a person shortens what they read. */
@@ -586,7 +595,7 @@ export class SimulatedPerson<Truth = unknown> {
   private async perform(act: Exclude<Act, { do: 'start' | 'finish' | 'give up' | 'decide' | 'report' }>, truth: Truth) {
     if (act.do === 'tap') await this.tap(act, truth)
     else if (act.do === 'type') await this.type(act.text, act.replace === true)
-    else if (act.do === 'press') await this.page.keyboard.press(act.key)
+    else if (act.do === 'press') await this.press(act.key, truth)
     else if (act.do === 'scroll') await this.scroll(act.to, act.point)
     else if (act.do === 'back') await this.back()
     else if (act.do === 'wait') await Bun.sleep(act.seconds * 1000)
@@ -623,8 +632,8 @@ export class SimulatedPerson<Truth = unknown> {
   private async handOver(): Promise<string> {
     await this.waited(this.task)
     // They open the app as their day begins, not as the run does, which can be hours before their first task and show a day
-    // that others have changed since.
-    if (this.task === 1) for (const seat of this.seats.values()) await this.openFirst(seat)
+    // that others have changed since. One already opened by a handover that then failed stays, since a link can work only once.
+    if (this.task === 1) for (const seat of this.seats.values()) if (!seat.door) await this.openFirst(seat)
     if (this.announced !== this.task) this.setup.onTask?.(this.task)
     this.announced = this.task
     const { seen, told } = await this.look()
@@ -666,7 +675,21 @@ export class SimulatedPerson<Truth = unknown> {
       if (places.length > 1) throw new Refused(`"${words}" is on the screen ${places.length} times. Say which with "point".`)
       at = places[0]!
     }
-    const label = await this.looking(() => this.page.evaluate(labelAt, at))
+    const label = await this.toPress(at, truth)
+    this.tapped = label.slice(0, 80)
+    this.touched = { page: this.page, at }
+    if (SCREENS[this.device].hasTouch) await this.page.touchscreen.tap(at.x, at.y)
+    else await this.page.mouse.click(at.x, at.y)
+  }
+
+  private async press(key: string, truth: Truth) {
+    if (key === 'Enter') await this.toPress(null, truth)
+    await this.page.keyboard.press(key)
+  }
+
+  /** The words of what a tap at this place, or Enter, is about to press, refused while it would buy what they have not said yes to. */
+  private async toPress(at: { x: number; y: number } | null, truth: Truth): Promise<string> {
+    const label = await this.looking(() => this.page.evaluate(labelOf, at))
     const buys = this.setup.buying?.tapped(label, truth) ?? []
     const answer = ({ name, as }: { name: string; as: string }) => this.decided.get(name)?.get(as)
     this.asked = buys.filter((one) => answer(one) !== 'yes')
@@ -674,10 +697,7 @@ export class SimulatedPerson<Truth = unknown> {
     if (undecided.length > 0) throw new Refused(askWhether(undecided.map(({ name }) => name)))
     if (this.asked.length > 0) throw new Refused(`that would buy ${this.asked.map((one) => `${one.name}, to which you said "${answer(one)}"`).join(', and ')}. If you changed your mind, say so first, with another "decide".`)
     this.buys = buys.map(({ name }) => name)
-    this.tapped = label.slice(0, 80)
-    this.touched = { page: this.page, at }
-    if (SCREENS[this.device].hasTouch) await this.page.touchscreen.tap(at.x, at.y)
-    else await this.page.mouse.click(at.x, at.y)
+    return label
   }
 
   private async type(text: string, replace: boolean) {
