@@ -1,6 +1,6 @@
 import { PGlite } from '@electric-sql/pglite';
 import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
-import { afterEach, beforeAll, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
 import { eq, sql } from 'drizzle-orm';
 import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
@@ -198,41 +198,50 @@ describe('openDb', () => {
     await db.close();
   });
 
-  // A real database folder: the first open writes some thousand files, starting from the ready-made database rather than
-  // making one, which took five times the processor time; the second reads them back, never loading files over them.
-  test('starts a new PGlite folder from the ready-made empty database and keeps it across opens, migrating it only once', async () => {
-    const folder = await mkdtemp(join(tmpdir(), 'app-kit-postgres-'));
-    try {
-      const first = await openDb(folder, options);
-      expect(await systemId(first)).toMatchObject({ rows: await readyMadeSystemId() });
-      await first.insert(schema.notes).values({ body: 'kept', length: 4 });
-      await first.close();
-      const again = await openDb(folder, options);
-      expect(await again.select({ body: schema.notes.body }).from(schema.notes)).toEqual([{ body: 'kept' }]);
-      expect(logged).toEqual(Array(2).fill(`database: opened PGlite in ${folder}, migrated`));
-      await again.close();
-    } finally {
-      await rm(folder, { recursive: true, force: true });
-    }
-  });
-
-  // PGlite makes only the last folder of its path, so a fresh checkout with no `.data` stopped an app at start.
-  test('opens a folder whose parent folders do not exist, making them private to the account', async () => {
-    const folder = await mkdtemp(join(tmpdir(), 'app-kit-postgres-'));
+  // A real database folder, in one whose parent does not exist. Starting it writes PGlite's thousand or so files and
+  // removing it deletes them, seconds each on a busy Mac beside a fifth of a second of database work, and two tests that
+  // each did both ran past Bun's five seconds. So it is made once for them here and removed after, each held to the
+  // fifteen seconds a test may take.
+  describe('in a new folder', () => {
     const modeOf = async (path: string) => (await stat(path)).mode & 0o777;
-    const before = await modeOf(folder);
-    const location = join(folder, 'missing', 'db');
-    try {
-      const db = await openDb(location, options);
-      await db.insert(schema.notes).values({ body: 'made', length: 4 });
-      expect(await db.select({ body: schema.notes.body }).from(schema.notes)).toEqual([{ body: 'made' }]);
-      expect(logged).toEqual([`database: opened PGlite in ${location}, migrated`]);
-      await db.close();
-      expect([await modeOf(join(folder, 'missing')), await modeOf(location)]).toEqual([0o700, 0o700]);
-      expect(await modeOf(folder)).toBe(before);
-    } finally {
-      await rm(folder, { recursive: true, force: true });
-    }
+    let parent: string;
+    let location: string;
+    let modeBefore: number;
+    let firstId: unknown;
+    let firstLogged: unknown[];
+    beforeAll(async () => {
+      parent = await mkdtemp(join(tmpdir(), 'app-kit-postgres-'));
+      location = join(parent, 'missing', 'db');
+      modeBefore = await modeOf(parent);
+      const said = spyOn(console, 'log').mockImplementation(() => {});
+      try {
+        const first = await openDb(location, options);
+        firstId = await systemId(first);
+        await first.insert(schema.notes).values({ body: 'kept', length: 4 });
+        await first.close();
+        firstLogged = said.mock.calls.flat();
+      } finally {
+        said.mockRestore();
+      }
+    }, 15_000);
+    afterAll(() => rm(parent, { recursive: true, force: true }), 15_000);
+
+    // The first open starts from the ready-made database rather than making one, which took five times the processor
+    // time; the second reads its files back, never loading files over them.
+    test('starts a new PGlite folder from the ready-made empty database and keeps it across opens, migrating it only once', async () => {
+      expect(firstId).toMatchObject({ rows: await readyMadeSystemId() });
+      const again = await openDb(location, options);
+      expect(await again.select({ body: schema.notes.body }).from(schema.notes)).toEqual([{ body: 'kept' }]);
+      expect([...firstLogged, ...logged]).toEqual(Array(2).fill(`database: opened PGlite in ${location}, migrated`));
+      await again.close();
+    });
+
+    // PGlite makes only the last folder of its path, so a fresh checkout with no `.data` stopped an app at start.
+    test('opens a folder whose parent folders do not exist, making them private to the account', async () => {
+      expect(firstLogged).toEqual([`database: opened PGlite in ${location}, migrated`]);
+      expect([await modeOf(join(parent, 'missing')), await modeOf(location)]).toEqual([0o700, 0o700]);
+      expect(await modeOf(parent)).toBe(modeBefore);
+    });
   });
 
   test('opens a postgres:// URL through postgres-js, migrates it and says where, without the password', async () => {
