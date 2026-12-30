@@ -95,18 +95,18 @@ describe('writePublicPages', () => {
     expect(JSON.parse(await readFile(join(folder, 'public-pages.json'), 'utf8'))).toEqual(['/privacy', '/terms']);
   });
 
-  test('a page that renders no words, and a font the build lacks, stop the build', async () => {
-    const other = await builtFolder();
-    try {
-      const empty = build(other, 'empty');
-      expect(empty.exitCode).toBe(1);
-      expect(empty.stderr).toContain('/privacy renders no words');
-      const font = build(other, 'missing-font');
-      expect(font.exitCode).toBe(1);
-      expect(font.stderr).toContain('the build has no font file nowhere-latin.woff2');
-    } finally {
-      await rm(other, { recursive: true, force: true });
-    }
+  // One build to a test from here on: each is a process of its own, which a busy Mac can take seconds to start, and two
+  // in one test ran past Bun's five seconds for a test (2026-12-29 and 2026-12-30).
+  test('a page that renders no words stops the build', () => {
+    const run = build(folder, 'empty');
+    expect(run.exitCode).toBe(1);
+    expect(run.stderr).toContain('/privacy renders no words');
+  });
+
+  test('a font the build lacks stops the build', () => {
+    const run = build(folder, 'missing-font');
+    expect(run.exitCode).toBe(1);
+    expect(run.stderr).toContain('the build has no font file nowhere-latin.woff2');
   });
 
   test('inside a page, where the styles would go into the page and not the file, it refuses', () => {
