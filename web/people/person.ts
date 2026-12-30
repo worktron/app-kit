@@ -10,8 +10,8 @@
 import { appendFileSync, existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Browser, BrowserContext, CDPSession, Page, Request } from '@playwright/test'
-import { ON_THE_APP, readAct, type Act, type Decision, type Device, type Point } from './acts.ts'
-import type { Day, Ending, TaskOf } from './day.ts'
+import { ON_THE_APP, readAct, type Act, type Decision, type Device, type Point } from './acts'
+import type { Day, Ending, TaskOf } from './day'
 
 export type Task = {
   words: string
