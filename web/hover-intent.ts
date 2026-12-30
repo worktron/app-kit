@@ -14,7 +14,7 @@ import { useEffect, useRef } from 'react';
  *    point, not summed.
  * 3. What it opens or focuses, and selecting a row that opens something, waits for a hold: within HOLD_PX for the
  *    surface's wait (LIST_WAIT_MS in a list, FOCUS_WAIT_MS for focus), then `onHold`. A sweep on the way somewhere
- *    else opens nothing.
+ *    else opens nothing. A move onto another target after that hold is a hold of its own, however short the move.
  * 4. A key pressed and the window losing the keyboard put it back to 1: the keyboard's choice stands until the pointer
  *    travels again. A click always acts, at once; that is the surface's own.
  *
@@ -68,6 +68,8 @@ export class HoverIntent<T> {
   /** Where the hold being timed started, and what is under the pointer now. */
   private still: Point | null = null;
   private target: { value: T; at: Point } | null = null;
+  /** What the hold at `still` was last answered for; null until it is. */
+  private answered: { value: T } | null = null;
   /** What `onOver` last heard, so it hears each change once. */
   private over: T | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -100,15 +102,28 @@ export class HoverIntent<T> {
     }
     this.target = { value: target, at: p };
     this.light(target);
-    // Within the hold being timed, or the one already answered: a drift there is the same pause, never a second one.
-    if (this.still && distance(p, this.still) <= HOLD_PX) return;
+    if (this.still && distance(p, this.still) <= HOLD_PX) {
+      // A drift within the hold being timed, or on what it was already answered for, is the same pause, never a second
+      // one. Over another target it is a hold there, or what is lit and what is open would stay two different rows.
+      if (this.answered && Object.is(target, this.answered.value)) this.stopTimer();
+      else if (this.timer === undefined) this.startWait();
+      return;
+    }
     this.still = p;
+    this.answered = null;
+    this.startWait();
+  }
+
+  /** Times the hold from now: `onHold` hears whatever the pointer is over when the wait ends. */
+  private startWait(): void {
     this.stopTimer();
     const schedule = this.options.schedule ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
     this.timer = schedule(() => {
       this.timer = undefined;
       const t = this.target;
-      if (t) this.options.onHold(t.value, t.at);
+      if (!t) return;
+      this.answered = { value: t.value };
+      this.options.onHold(t.value, t.at);
     }, this.options.waitMs);
   }
 

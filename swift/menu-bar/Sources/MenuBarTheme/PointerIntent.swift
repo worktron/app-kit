@@ -8,7 +8,8 @@ import Foundation
 /// 2. Once it has travelled 16 points in a straight line from there, it has `reached`: the line under it lights at once
 ///    and follows it from line to line, as a menu's highlight does.
 /// 3. What it opens waits until it holds within 6 points for 100ms, so a sweep across rows on the way to a side page
-///    opens nothing on the way. A click acts at once.
+///    opens nothing on the way. A move onto another line after that hold is a hold of its own, however short the move. A
+///    click acts at once.
 ///
 /// Pure: the panel feeds it moves and ticks.
 public struct PointerIntent: Sendable {
@@ -43,9 +44,11 @@ public struct PointerIntent: Sendable {
         answered = false
     }
 
-    /// True once per hold, when the pointer has reached and then held long enough: what it rests on opens now.
-    public mutating func tick(at time: TimeInterval) -> Bool {
-        guard reached, still != nil, !answered, time - since >= Self.wait else { return false }
+    /// True once per hold, when the pointer has reached and then held long enough: what it rests on opens now. With
+    /// `elsewhere`, that the pointer is over another line than the last hold was answered for, a hold already answered is
+    /// one again: the panel asks only once the pointer has been still for the wait.
+    public mutating func tick(at time: TimeInterval, elsewhere: Bool = false) -> Bool {
+        guard reached, still != nil, !answered || elsewhere, time - since >= Self.wait else { return false }
         answered = true
         return true
     }

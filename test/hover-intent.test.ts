@@ -113,6 +113,26 @@ describe('a pointer that has travelled lights at once and acts on a hold', () =>
     expect(h.held.map((s) => s.target)).toEqual(['row 6', 'row 7']);
   });
 
+  test('a short move onto another row after a hold holds on that row too, and one back onto the row it held does not', () => {
+    const h = harness();
+    h.intent.move({ x: 500, y: 300 }, 'row 5');
+    h.intent.move({ x: 500, y: 340 }, 'row 6');
+    h.elapse();
+    h.intent.move({ x: 500, y: 340 + HOLD_PX }, 'row 7'); // over a row's edge, no further than a drift
+    expect(h.lit).toEqual(['row 6', 'row 7']);
+    expect(h.live()).toBe(1);
+    h.elapse();
+    expect(h.held.map((s) => s.target)).toEqual(['row 6', 'row 7']);
+    h.intent.move({ x: 501, y: 344 }, 'row 7');
+    expect(h.live()).toBe(0);
+    // Across the edge and back before the wait is up: it rests on what it already held.
+    h.intent.move({ x: 500, y: 341 }, 'row 6');
+    h.intent.move({ x: 500, y: 345 }, 'row 7');
+    expect(h.live()).toBe(0);
+    h.elapse();
+    expect(h.held.map((s) => s.target)).toEqual(['row 6', 'row 7']);
+  });
+
   test('a list scrolled under a still pointer moves what is lit, and holds on nothing the pointer never moved to', () => {
     const h = harness();
     h.intent.move({ x: 500, y: 300 }, 'row 5');

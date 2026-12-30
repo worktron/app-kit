@@ -665,6 +665,25 @@ import Testing
         #expect(panel.state.sidePage == AnyHashable("b"))
     }
 
+    @Test func aShortMoveOntoAnotherRowOpensThatRowsSidePageAfterItsOwnHold() {
+        let panel = linksPanel()
+        rest(panel, on: "a")
+        #expect(panel.state.sidePage == AnyHashable("a"))
+        // Over the edge into row b, no further from where it held than a resting hand drifts.
+        move(panel, to: 20 + PointerIntent.hold, at: 2)
+        panel.state.pointerOver = "b"
+        #expect(panel.state.selected == AnyHashable("b"))
+        #expect(panel.state.sidePage == AnyHashable("a"))
+        panel.pointerHeld(at: 2 + PointerIntent.wait)
+        #expect(panel.state.sidePage == AnyHashable("b"))
+        // And onto a row with no page, which closes it.
+        move(panel, to: 20 + PointerIntent.hold - 1, at: 3)
+        panel.state.pointerOver = "c"
+        panel.pointerHeld(at: 3 + PointerIntent.wait)
+        #expect(panel.state.sidePage == nil)
+        #expect(panel.state.selected == AnyHashable("c"))
+    }
+
     @Test func eachSidePageOpensAtItsTop() throws {
         // Both pages are taller than the screen, so each scrolls.
         let short = NSRect(x: 0, y: 800, width: 1440, height: 200)

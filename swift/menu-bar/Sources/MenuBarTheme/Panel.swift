@@ -25,6 +25,8 @@ public final class MenuBarPanel: NSPanel {
     /// A row's side page's width: the list's unless the app gives one, as a narrower page beside a wide list.
     private let sideWidth: CGFloat
     private var intent = PointerIntent()
+    /// The line the pointer's last hold was answered for: on another, a short move is a hold of its own.
+    private var heldOn: AnyHashable?
     private var intentTimer: Timer?
     private var monitors: [Any] = []
     /// The icon's rect in screen coordinates while open: a click there is the icon's own, never "outside".
@@ -228,7 +230,10 @@ public final class MenuBarPanel: NSPanel {
     }
 
     func pointerHeld(at time: TimeInterval) {
-        if intent.tick(at: time), let over = state.pointerOver { state.pointed(at: over) }
+        let over = state.pointerOver
+        guard intent.tick(at: time, elsewhere: over != heldOn) else { return }
+        heldOn = over
+        if let over { state.pointed(at: over) }
     }
 
     /// The panel opened, a key was pressed or the keyboard went elsewhere: the pointer's next report is where it rests,
