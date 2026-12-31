@@ -2,6 +2,13 @@
 
 What an app does when it moves to each version, newest first, written by the landing from each change's Urgency and Apps lines. A version not listed asks nothing of an app. The kit starts no upgrades: each app keeps itself current by reading this, when it is next worked on, from the oldest version any of its package.json files installs, and taking in what that work needs. Urgency says what a version asks: now (a security hole, lost data, or something broken people hit; take it first, and its landing names the apps on an older version to the owner and files a catch-up ticket in each), next round (something an app must change or will want, taken when the app is next worked on) or rides along (nothing for an app to do). scripts/owed.ts lists the now and next round versions an app has not taken, for metamax's landing of the app's code to hold on once one is more than 14 days old.
 
+## v0.116.2
+
+Urgency: next round
+
+- nothing to change; an app that reads Apple Messages takes this version so old texts with no chat stop delaying new ones, and a test of its own that expects a text with no chat to wait dates that text within the last five minutes
+- nothing to change; an app that shows its own words for onerror's audio-capture may say the microphone stopped, since it now also ends a dictation that a call, Siri or a headset change cut off
+
 ## v0.116.1
 
 Urgency: next round
