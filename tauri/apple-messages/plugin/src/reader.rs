@@ -132,12 +132,15 @@ fn readable(text: &str) -> String {
 
 // ── Contacts ────────────────────────────────────────────────────────
 
-/// The Mac's contacts, by the last 10 digits of a phone and by email.
+/// The Mac's contacts, by the last 10 digits of a phone and by email, and
+/// by the whole number for a sender those 10 digits find on no card.
 /// All or nothing: a partial read must not pass for a whole one, since a
 /// sender missing from it would look unknown (and, later, be offered STOP).
 #[derive(Debug, Default)]
 pub struct Contacts {
     by_key: HashMap<String, Option<String>>,
+    /// Each card's whole number (see `whole_number`) and name.
+    numbers: Vec<(String, Option<String>)>,
 }
 
 impl Contacts {
@@ -209,6 +212,9 @@ impl Contacts {
         for row in rows {
             let (nickname, first, last, phone, email) = row?;
             let name = card_name(nickname, first, last);
+            if let Some(number) = phone.as_deref().and_then(whole_number) {
+                self.numbers.push((number, name.clone()));
+            }
             let key = match (phone, email) {
                 (Some(p), _) => phone_key(&p),
                 (_, Some(e)) => email_key(&e),
@@ -227,8 +233,25 @@ impl Contacts {
 
     /// Some(name or None) when the handle is on a card; None when not.
     pub fn lookup(&self, handle: &str) -> Option<Option<String>> {
-        let key = if handle.contains('@') { email_key(handle) } else { phone_key(handle) }?;
-        self.by_key.get(&key).cloned()
+        if handle.contains('@') {
+            return self.by_key.get(&email_key(handle)?).cloned();
+        }
+        self.by_key.get(&phone_key(handle)?).cloned().or_else(|| self.by_whole_number(handle))
+    }
+
+    /// The card whose number is the sender's with or without a country code:
+    /// one ends with the whole of the other. Many countries' numbers are
+    /// shorter than 10 digits, so the last 10 of a text's sender take in its
+    /// country code, which a card saved as dialed at home does not have.
+    /// When cards with different names fit, no name is given, so the number
+    /// is shown instead of a guess.
+    fn by_whole_number(&self, handle: &str) -> Option<Option<String>> {
+        let sender = whole_number(handle)?;
+        let mut fits = self.numbers.iter().filter(|(card, _)| card.ends_with(&sender) || sender.ends_with(card.as_str())).peekable();
+        fits.peek()?;
+        let mut names = fits.filter_map(|(_, name)| name.as_ref());
+        let first = names.next();
+        Some(first.filter(|first| names.all(|name| name == *first)).cloned())
     }
 }
 
@@ -248,6 +271,19 @@ fn phone_key(phone: &str) -> Option<String> {
         return None;
     }
     Some(digits[digits.len().saturating_sub(10)..].to_string())
+}
+
+/// Every digit of a number, without the zeros at its front (dialed only at
+/// home, or to call abroad), also written "(0)" after a country code, or its
+/// extension: what follows a letter, comma, semicolon or # after the first
+/// digit. None under 8 digits, too few to tell one person's number from the
+/// end of another's.
+fn whole_number(phone: &str) -> Option<String> {
+    let from_first_digit = phone.trim_start_matches(|c: char| !c.is_ascii_digit());
+    let number = from_first_digit.split(|c: char| c.is_alphabetic() || matches!(c, ',' | ';' | '#')).next()?;
+    let digits: String = number.replace("(0)", "").chars().filter(char::is_ascii_digit).collect();
+    let digits = digits.trim_start_matches('0');
+    (digits.len() >= 8).then(|| digits.to_string())
 }
 
 fn email_key(email: &str) -> Option<String> {
@@ -751,16 +787,17 @@ mod tests {
         rowid
     }
 
+    /// The columns the reader uses, from Contacts' own tables.
+    const CONTACTS_TABLES: &str =
+        "CREATE TABLE ZABCDRECORD (Z_PK INTEGER PRIMARY KEY, ZNICKNAME TEXT, ZFIRSTNAME TEXT, ZLASTNAME TEXT, ZCONTAINERWHERECONTACTISME INTEGER);
+         CREATE TABLE ZABCDPHONENUMBER (Z_PK INTEGER PRIMARY KEY, ZOWNER INTEGER, ZFULLNUMBER TEXT);
+         CREATE TABLE ZABCDEMAILADDRESS (Z_PK INTEGER PRIMARY KEY, ZOWNER INTEGER, ZADDRESSNORMALIZED TEXT);";
+
     fn contacts_fixture(root: &Path, in_sources: bool) {
         let dir = if in_sources { root.join("Sources/ABC-123") } else { root.to_path_buf() };
         std::fs::create_dir_all(&dir).unwrap();
         let conn = Connection::open(dir.join("AddressBook-v22.abcddb")).unwrap();
-        conn.execute_batch(
-            "CREATE TABLE ZABCDRECORD (Z_PK INTEGER PRIMARY KEY, ZNICKNAME TEXT, ZFIRSTNAME TEXT, ZLASTNAME TEXT, ZCONTAINERWHERECONTACTISME INTEGER);
-             CREATE TABLE ZABCDPHONENUMBER (Z_PK INTEGER PRIMARY KEY, ZOWNER INTEGER, ZFULLNUMBER TEXT);
-             CREATE TABLE ZABCDEMAILADDRESS (Z_PK INTEGER PRIMARY KEY, ZOWNER INTEGER, ZADDRESSNORMALIZED TEXT);",
-        )
-        .unwrap();
+        conn.execute_batch(CONTACTS_TABLES).unwrap();
         if in_sources {
             conn.execute_batch(
                 "INSERT INTO ZABCDRECORD VALUES (1, NULL, 'Priya', 'Raman', NULL), (2, NULL, NULL, NULL, NULL), (3, NULL, 'Me', 'Myself', 7);
@@ -817,6 +854,103 @@ mod tests {
         let c = Contacts::load(&root).unwrap();
         assert_eq!(c.lookup("+12015550134"), Some(Some("Priya Raman".into())));
         assert_eq!(c.lookup("+12015550177"), None, "a stranger is no contact");
+    }
+
+    /// One account's cards, each a first name (none for a card without one) and a phone as a person typed it.
+    fn cards(label: &str, cards: &[(Option<&str>, &str)]) -> (TestDir, Contacts) {
+        let root = tempdir(label);
+        let conn = Connection::open(root.join("AddressBook-v22.abcddb")).unwrap();
+        conn.execute_batch(CONTACTS_TABLES).unwrap();
+        for (owner, (first, phone)) in (1_i64..).zip(cards) {
+            conn.execute("INSERT INTO ZABCDRECORD (Z_PK, ZFIRSTNAME) VALUES (?1, ?2)", params![owner, first]).unwrap();
+            conn.execute("INSERT INTO ZABCDPHONENUMBER (ZOWNER, ZFULLNUMBER) VALUES (?1, ?2)", params![owner, phone]).unwrap();
+        }
+        drop(conn);
+        let contacts = Contacts::load(&root).unwrap();
+        (root, contacts)
+    }
+
+    fn named(name: &str) -> Option<Option<String>> {
+        Some(Some(name.into()))
+    }
+
+    #[test]
+    fn a_card_saved_as_dialed_at_home_names_a_text_from_abroad() {
+        let (_root, c) = cards(
+            "contacts-abroad",
+            &[
+                (Some("Camille"), "01 99 00 12 34"),
+                (Some("Isla"), "0491 570 156"),
+                (Some("Ingrid"), "21 55 01 34"),
+                (Some("Mateo"), "0056 2 2555 0134"),
+                (Some("Lucie"), "+33 (0)1 99 00 56 78"),
+            ],
+        );
+        assert_eq!(c.lookup("+33199001234"), named("Camille"), "France: the zero is dialed only at home");
+        assert_eq!(c.lookup("+61491570156"), named("Isla"), "Australia");
+        assert_eq!(c.lookup("+4721550134"), named("Ingrid"), "Norway: 8 digits, the fewest that match");
+        assert_eq!(c.lookup("+56225550134"), named("Mateo"), "a card with the code for calling abroad");
+        assert_eq!(c.lookup("+33199005678"), named("Lucie"), "both the country code and the zero dialed at home");
+        assert_eq!(c.lookup("0199001234"), named("Camille"), "a sender without its country code");
+        assert_eq!(c.lookup("+33199001235"), None, "a stranger's number one digit away");
+        assert_eq!(sender_of("+33199001234", Ok(&c)), (Some("Camille".into()), "contact"));
+    }
+
+    #[test]
+    fn an_extension_on_a_card_is_ignored() {
+        let (_root, c) = cards(
+            "contacts-extension",
+            &[
+                (Some("Priya"), "+1 (201) 555-0134 ext. 12"),
+                (Some("Noor"), "201-555-0135 x7"),
+                (Some("Camille"), "01 99 00 12 34,,56"),
+                (Some("Luis"), "+1 201 555 0136;9"),
+                (Some("Ada"), "2015550137#22"),
+            ],
+        );
+        assert_eq!(c.lookup("+12015550134"), named("Priya"));
+        assert_eq!(c.lookup("+12015550135"), named("Noor"));
+        assert_eq!(c.lookup("+33199001234"), named("Camille"));
+        assert_eq!(c.lookup("+12015550136"), named("Luis"));
+        assert_eq!(c.lookup("+12015550137"), named("Ada"));
+    }
+
+    #[test]
+    fn a_number_that_fits_two_contacts_is_shown_instead_of_a_guess() {
+        let (_root, c) = cards(
+            "contacts-two",
+            &[
+                (Some("Camille"), "01 99 00 12 34"),
+                (Some("Freja"), "99 00 12 34"),
+                (Some("Isla"), "0491 570 156"),
+                (Some("Isla"), "491 570 156"),
+                (None, "491570156"),
+                (Some("Short"), "555 0134"),
+            ],
+        );
+        assert_eq!(c.lookup("+33199001234"), Some(None), "still a contact, with no name");
+        assert_eq!(sender_of("+33199001234", Ok(&c)), (None, "contact"), "never called unknown");
+        assert_eq!(c.lookup("+4599001234"), named("Freja"), "only one of the two fits");
+        assert_eq!(c.lookup("+61491570156"), named("Isla"), "one person on two cards, and a card with no name");
+        assert_eq!(c.lookup("+4725550134"), None, "7 digits are too few to tell");
+    }
+
+    #[test]
+    fn everyone_named_by_the_last_10_digits_keeps_their_name() {
+        let (_root, c) = cards(
+            "contacts-kept",
+            &[
+                (Some("Sofia"), "+54 11 5555 0134"),
+                (Some("Diego"), "+52 55 5555 0134"),
+                (Some("Home"), "201-555-0134"),
+                (Some("Priya"), "+1 201 555 0134"),
+                (Some("Lee"), "555 0134"),
+            ],
+        );
+        assert_eq!(c.lookup("+5491155550134"), named("Sofia"), "Argentina puts a 9 in a mobile's number");
+        assert_eq!(c.lookup("+5215555550134"), named("Diego"), "Mexico put a 1 in one");
+        assert_eq!(c.lookup("+12015550134"), named("Home"), "two cards with one number: the first, as before");
+        assert_eq!(c.lookup("5550134"), named("Lee"), "a short number in full");
     }
 
     #[test]
