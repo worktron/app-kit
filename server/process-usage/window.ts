@@ -94,7 +94,9 @@ const DEEPEST_TREE = 64;
  * alive at both, at any depth, and a child figure never goes under zero. A process new at the second reading counts
  * whole. One macOS will not read (another user's) counts the change in `ps`'s time, and has no child time.
  *
- * A pid is the same process at both readings only when its startedAt matches: macOS reuses pids within minutes.
+ * A pid is the same process at both readings only when its startedAt matches: macOS reuses pids within minutes. One the
+ * reader could read at the first and not at the second has no startedAt then, and is another process when `ps` shows it
+ * with less time than before.
  *
  * `readableUid` is the uid the reader runs as, whose processes it can read; null when the reader failed and `ps` is all
  * there is. A process of that uid that `ps` listed and the reader then could not read ended between the two: it is
@@ -113,14 +115,21 @@ export function coresBetween(
   const alive = (reading: MachineReading) => reading.rows.filter((r) => !readable(r) || reading.usage.has(r.pid));
   const before = new Map(first.rows.map((r) => [r.pid, r]));
   const now = alive(second);
-  const after = new Set(now.map((r) => r.pid));
+  const after = new Map(now.map((r) => [r.pid, r]));
   const sameProcess = (pid: number) => {
     const a = first.usage.get(pid);
     const b = second.usage.get(pid);
     return !!a && !!b && a.startedAt === b.startedAt;
   };
-  /** Alive at the second reading as another process, the first one having ended. */
-  const reused = (pid: number) => first.usage.has(pid) && second.usage.has(pid) && !sameProcess(pid);
+  /**
+   * Alive at the second reading as another process, the first one having ended. One the reader cannot read now is another
+   * user's, or the same process turned root's by running sudo, say: a process's time never goes down, so less of it is another.
+   */
+  const reused = (pid: number) => {
+    const r = after.get(pid);
+    if (!r || !first.usage.has(pid)) return false;
+    return second.usage.has(pid) ? !sameProcess(pid) : r.cpuSeconds < (before.get(pid)?.cpuSeconds ?? 0);
+  };
 
   const own = new Map<number, number>();
   const child = new Map<number, number>();
