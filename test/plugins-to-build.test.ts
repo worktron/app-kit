@@ -208,8 +208,10 @@ describe("the gates' own lines", () => {
   });
 
   test('the next one builds none and makes no build folder, and still deletes those of closed checkouts', () => {
-    twoPlugins();
-    put(join(home, BUILT_WITH), note);
+    // Where the first landing ran, with every plugin and the note it left there.
+    top = join(shared, 'repository');
+    home = join(shared, 'home');
+    rmSync(join(home, RUST_BUILDS), { recursive: true });
     put(join(home, RUST_BUILDS, 'closed-12345678/checkout'), `${join(place, 'closed')}\n`);
     const none = run();
     expect(none.code, none.said).toBe(0);
