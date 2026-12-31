@@ -2060,3 +2060,10 @@ Goal: the next owned app that reads Gmail or another restricted Google permissio
 - Log how long each new grant says it lasts, as Argon's `[gmail:callback] grant …` line does. It is what settled this.
 
 Done when: the `google` skill and app-kit's `server/google` guidance say these in the order an app meets them (publish, brand, then verification only when strangers use the app), and app-kit's Google connect logs a new grant's stated lifetime or says none was stated, held by a unit test.
+
+## dashboard-remote-code-gone · Fault: The Store dashboard read and fill fail on the remote code question, which Google's page no longer asks
+Written by: getter/getter-extension-job
+
+Goal: on 2026-12-30 the Privacy page of a published Manifest V3 item had no remote code question, so `app-kit extension dashboard read` and `fill` (v0.115.0) printed `failed Privacy: "No, I am not using Remote code" shows nothing (no such box)` and exited 1, though `fill` had saved every other box and read it back. A fill that did its whole job looks failed, and a later real failure would be taken for this one. The field is always wanted (extension/dashboard/fields.ts, the Remote code answer) and a missing control always counts as a difference (extension/dashboard/readback.ts). Not known: whether Google dropped the question for every item or only for some, such as those already published.
+
+Done when: with a page that has no remote code question and a listing that answers No, read and fill say in a note that Google does not ask it there and exit 0; a listing that answers Yes, or any other missing box, still fails. A test with a stand-in page holds each.
