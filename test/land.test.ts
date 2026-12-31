@@ -400,6 +400,22 @@ test('a ticket the public check refuses has the gates run again, and red gates p
   expect(head).toEqual({ branch: 'change', sha: before });
 });
 
+test('a ticket the public check refuses after the last try is what the stop names, and nothing is pushed', async () => {
+  const { work } = await scratch();
+  await branch(work, 'change', release('A change', 'patch'));
+  let ticket: string | undefined;
+  const { outcome } = await landIn(work, {
+    tries: 1,
+    runGates: async (_, what) => {
+      if (what === 'all') ticket = await moveMain(work, '.claude/plans/backlog.md', 'A ticket with a personal fact\n');
+      return what === 'all';
+    },
+  });
+
+  expect(outcome).toEqual({ landed: false, reason: expect.stringContaining('the check of the plan files main gained (.claude/plans/backlog.md) did not pass') });
+  expect(await mainOnGitHub(work)).toBe(ticket!);
+});
+
 // A landing refused and the one after its fix are each a test of their own, here and below: the first leaves everything as it
 // was, which it holds, and two landings in one test shared one 5-second limit, which they ran out of on a busy Mac.
 sideBySide('gates red on a branch main has moved past: the branch is as it was, not rebased', async () => {

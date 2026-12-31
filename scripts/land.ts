@@ -406,21 +406,23 @@ export async function land({ cwd, runGates = runGatesScript, tries = 3, log = ()
         log(`version ${mainVersion} becomes ${version}, with the README's install lines${forApps.lines.length ? ` and ${forApps.lines.length} Apps line${forApps.lines.length === 1 ? '' : 's'} in CHANGES.md` : ''}`)
       }
 
-      const spent = stop(`main moved under each of ${tries} tries; land again`)
+      const spent = `main moved under each of ${tries} tries`
       if (plansOnly) {
-        if (runs++ === tries) return spent
+        if (runs++ === tries) return stop(`${spent}; land again`)
         log('the gates are skipped: only plan files change')
       } else {
         const since = gated && (await must('diff', '--name-only', '--no-renames', gated, own)).split('\n').filter(Boolean)
         let passed = false
+        let refused = ''
         if (since && since.every((path) => path.startsWith(PLANS))) {
           log(`only plan files changed since the gates passed on ${gated?.slice(0, 7)}: ${since.join(', ') || 'none'}; checking them for personal facts`)
           passed = await runGates(cwd, 'plans')
-          if (!passed) log('that check did not pass, so every gate runs again')
+          if (!passed) refused = `the check of the plan files main gained (${since.join(', ')}) did not pass`
         }
         const all = !passed
         if (all) {
-          if (runs++ === tries) return spent
+          if (runs++ === tries) return stop(`${spent}${refused && `, and ${refused}: its output above says why`}; land again`)
+          if (refused) log(`${refused}, so every gate runs again`)
           passed = await runGates(cwd, 'all')
         }
         const now = await here()

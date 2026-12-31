@@ -142,9 +142,10 @@ test("every feature names a README heading and only names the kit still has, so 
   const features = FEATURES.map((entry) => entry.feature);
   expect(new Set(features).size).toBe(features.length);
   const names = [...new Set(FEATURES.flatMap((entry) => entry.names).filter((name) => !name.startsWith('app-kit/')))];
-  // The kit's own code, outside this list and the tests that read it, searched here for each name as a whole word: git
+  // The kit's own code, outside this list, the tests that read it and the plans, which name what is gone or only wanted
+  // (and which a landing pushes without this test when a ticket arrives, scripts/land.ts), searched here for each name as a whole word: git
   // grep for all the names at once takes seconds of processor time, past the test's limit on a busy Mac.
-  const code = gitIn(kit, '', 'ls-files', '-z', '--', ':(exclude)scripts/**', ':(exclude)test/**')
+  const code = gitIn(kit, '', 'ls-files', '-z', '--', ':(exclude)scripts/**', ':(exclude)test/**', ':(exclude).claude/plans/**')
     .split('\0')
     .filter((file) => file && lstatSync(join(kit, file), { throwIfNoEntry: false })?.isFile())
     .map((file) => readFileSync(join(kit, file), 'utf8'))
