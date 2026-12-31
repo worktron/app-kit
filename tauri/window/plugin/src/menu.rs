@@ -2,7 +2,7 @@
 //! About, Check for Updates… when the app updates itself (updates.rs), Settings… (⌘,) and Sign Out when the app has
 //! them, Services, Hide and Quit; File's Close Window (⌘W); the Edit
 //! menu, without which a text field loses ⌘C and ⌘V, with Find… (⌘F), Find Next (⌘G) and Find Previous (⇧⌘G) in its
-//! Find submenu, which the plugin carries out in the window's find bar (find.rs), or, for an app whose page has its own
+//! Find submenu, which the plugin carries out in the find bar of the window in front (find.rs), or, for an app whose page has its own
 //! search (`find_handed_to_page`), Find… handed to the page and the find bar on Find in Page… (⇧⌘F); View's zoom, Reload (⌘R) and full screen; History's Back (⌘[) and
 //! Forward (⌘]), where Safari and Chrome keep them; and Window's Minimize (⌘M), Zoom and Bring All to Front, where
 //! macOS lists the open windows. Close Window, Minimize and the rest of macOS's own items are macOS's, with its shortcuts
@@ -94,9 +94,10 @@ impl AppMenu {
         self
     }
 
-    /// Find… (⌘F) handed to the page, for an app whose page has its own search: the window comes forward and the page
-    /// hears `find`, after the find bar is closed if it was open, so the page takes the keys. The find bar moves to Find
-    /// in Page… (⇧⌘F), with Find Next (⌘G) and Find Previous (⇧⌘G) as they were.
+    /// Find… (⌘F) handed to the page, for an app whose page has its own search: the page in the window in front, the main
+    /// one or a popup's, hears `find`, or with neither in front the main window comes forward and its page hears it. An
+    /// open find bar closes first, so the page takes the keys. The find bar moves to Find in Page… (⇧⌘F), with Find Next
+    /// (⌘G) and Find Previous (⇧⌘G) as they were.
     pub fn find_handed_to_page(mut self) -> Self {
         self.find_handed_to_page = true;
         self
@@ -311,9 +312,9 @@ fn go<R: Runtime>(window: &tauri::WebviewWindow<R>, way: Way) {
 }
 
 /// Carries out the plugin's own menu items: Reload, Back and Forward in the window in front, or nothing with the kit's
-/// Settings window there; the kit's Settings window; and Settings, Sign Out and Find… handed to the page, with the window
-/// brought forward, since each can be chosen with it closed. Find… closes
-/// the find bar first, so the page's own search takes the keys. The zoom is `change_zoom`'s.
+/// Settings window there; the kit's Settings window; and Settings, Sign Out and Find… handed to the page. Settings and Sign
+/// Out are the main window's page's, brought forward since each can be chosen with it closed; Find… goes to the page of the
+/// window in front, a popup's too, and closes the find bar first, so the page's own search takes the keys. The zoom is `change_zoom`'s.
 /// It runs inside the plugin's event handler, where no window may be built (`settings::open_after_event`).
 pub(crate) fn menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
     if id == SETTINGS_WINDOW_ITEM {
@@ -337,16 +338,19 @@ pub(crate) fn menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
         }
         return;
     }
-    let Some(window) = app.get_webview_window(crate::MAIN) else { return };
-    if let Some(command) = page_command(id) {
-        log::info!("{command} chosen from the menu, bringing the window forward and handing it to the page");
+    let Some(command) = page_command(id) else { return };
+    let front = if command == FIND { crate::front::label(app) } else { None };
+    let label = crate::front::searched(front.as_deref());
+    let Some(window) = app.get_webview_window(label) else { return };
+    log::info!("{command} chosen from the menu, bringing the window forward and handing it to the page{}", crate::front::named(label));
+    if label == crate::MAIN {
         crate::show(app);
-        if command == FIND {
-            // Sent ahead of the script, which runs after it: both reach the web view in the order sent.
-            crate::find::close_for_the_page(&window);
-        }
-        let _ = window.eval(page_script(command));
     }
+    if command == FIND {
+        // Sent ahead of the script, which runs after it: both reach the web view in the order sent.
+        crate::find::close_for_the_page(&window);
+    }
+    let _ = window.eval(page_script(command));
 }
 
 #[cfg(test)]

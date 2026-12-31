@@ -112,7 +112,7 @@ use tauri::menu::{MenuItem, MenuItemBuilder};
 
 /// The window's label. The plugin acts on this window only, so a second window an app opens closes, keeps its zoom
 /// and follows its own links. The one exception is the Mac menu's Reload, Back and Forward, which act on whichever window
-/// is in front (front.rs).
+/// is in front, and Find, which acts on one a page opened too (front.rs).
 pub const MAIN: &str = "main";
 
 /// The start of the label of each window a page of the site opens as a popup (`Site::opened_window`): `opened-1`,
@@ -574,6 +574,8 @@ impl Site {
                 #[cfg(any(target_os = "macos", target_os = "windows"))]
                 if is_opened(webview.label()) && payload.event() == PageLoadEvent::Finished {
                     let _ = webview.eval(opened_label_script(webview.label()));
+                    #[cfg(target_os = "macos")]
+                    find::page_loaded(webview);
                 }
             })
             .on_event(move |app, event| run_event(app, event, &for_events))
@@ -768,7 +770,7 @@ pub fn history_items<R: Runtime, M: Manager<R>>(manager: &M) -> tauri::Result<[M
 
 /// Edit's Find… (⌘F), Find Next (⌘G) and Find Previous (⇧⌘G), for an app that builds its own menu bar instead of
 /// `AppMenu`, which puts them in a Find submenu of Edit, as Safari and TextEdit have them. The plugin carries them out:
-/// a find bar at the top right of the window finds words on the page with WebKit's own find, every match marked and
+/// a find bar at the top right of the window in front finds words on the page with WebKit's own find, every match marked and
 /// counted (find.rs).
 #[cfg(target_os = "macos")]
 pub fn find_items<R: Runtime, M: Manager<R>>(manager: &M) -> tauri::Result<[MenuItem<R>; 3]> {
@@ -916,6 +918,8 @@ fn run_event<R: Runtime>(app: &AppHandle<R>, event: &RunEvent, site: &Site) {
         }
         #[cfg(target_os = "macos")]
         RunEvent::WindowEvent { label, event, .. } if on_main(label) => mac_window_event(app, event),
+        #[cfg(target_os = "macos")]
+        RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } if is_opened(label) => find::window_closed(label),
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => show(app),
         #[cfg(target_os = "macos")]

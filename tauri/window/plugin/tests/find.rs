@@ -14,25 +14,35 @@
 // Last, the menu is swapped for the one an app whose page has its own search builds (`AppMenu::find_handed_to_page`):
 // Find in Page… opens the bar, and Find… closes it, gives the web view the keys back and hands the page `find`.
 //
+// Before that menu, a popup the page opens is put in front (real_window/mod.rs says which window is, since macOS never
+// makes one of this process's the key window): Find… opens the bar in the popup's window and finds in its page, the bar
+// in the main window closes with its marks gone, and the main window stays behind; with that menu, Find… goes to the
+// popup's page. The popup's window is made off screen and transparent while still hidden, as the main one is.
+//
 // Not held here: a key pressed on the keyboard. A window in a process barred from the Dock can never be the key window,
 // so ⌘F, ⌘G and ⇧⌘G are chosen from the menu, whose shortcuts tests/menu.rs reads off the real menu bar.
 
 #[cfg(target_os = "macos")]
+mod real_window;
+
+#[cfg(target_os = "macos")]
 mod mac {
+    use super::real_window::{hide_from_every_screen, put_in_front};
+    use std::cell::RefCell;
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
     use std::path::{Path, PathBuf};
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
-    use objc2::rc::Retained;
+    use objc2::rc::{Retained, Weak};
     use objc2::runtime::{AnyClass, AnyObject, Sel};
     use objc2::{msg_send, sel, MainThreadMarker};
     use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSEventType, NSScreen, NSView, NSWindowStyleMask};
     use objc2_foundation::{NSPoint, NSRect, NSString};
     use tauri::webview::PageLoadEvent;
-    use tauri::{ActivationPolicy, AppHandle, Manager, Url, WebviewUrl, Wry};
-    use tauri_plugin_app_kit_window::{AppMenu, Site, FIND_BAR, FIND_COUNT, FIND_DONE, FIND_FIELD, MAIN};
+    use tauri::{ActivationPolicy, Manager, Url, WebviewUrl, WebviewWindow, Wry};
+    use tauri_plugin_app_kit_window::{AppMenu, Site, FIND_BAR, FIND_COUNT, FIND_DONE, FIND_FIELD, MAIN, OPENED_PREFIX};
 
     /// How long the test waits for a page, the bar or a count before it calls the step failed. Each takes well under a
     /// second; this only keeps a broken window from holding the test run forever.
@@ -91,6 +101,9 @@ mod mac {
         <input id=\"search\">\
         <script>addEventListener(\"app-kit-menu\", (event) => { search.focus(); document.title = \"heard \" + event.detail; });</script>";
     const FRAME: &str = "<!doctype html><p>The agent's copy of the notice</p>";
+    /// The popup's page: three matches of a word of its own, and none of the main page's.
+    const POPUP: &str = "<!doctype html><title>Films</title><p>The first reel, the second reel and the last reel.</p>\
+        <script>addEventListener(\"app-kit-menu\", (event) => { document.title = \"heard \" + event.detail; });</script>";
 
     fn serve(listener: TcpListener) {
         for stream in listener.incoming() {
@@ -98,7 +111,11 @@ mod mac {
             let mut request = String::new();
             let _ = BufReader::new(&stream).read_line(&mut request);
             let path = request.split_whitespace().nth(1).unwrap_or("/").to_string();
-            let body = if path == "/frame" { FRAME } else { PAGE };
+            let body = match path.as_str() {
+                "/frame" => FRAME,
+                "/films" => POPUP,
+                _ => PAGE,
+            };
             let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
             let _ = stream.write_all(head.as_bytes());
             let _ = stream.write_all(body.as_bytes());
@@ -186,6 +203,46 @@ mod mac {
         bar.isHidden() && is_web_view
     }
 
+    /// Whether the bar is in `window`, open with its field taking the keys, and no other window holds one.
+    fn bar_open_in(window: &WebviewWindow<Wry>) -> bool {
+        let wanted = window.ns_window().expect("the window's NSWindow") as usize;
+        on_main(move |mtm| {
+            let bars: Vec<usize> = NSApplication::sharedApplication(mtm)
+                .windows()
+                .iter()
+                .filter(|window| window.contentView().is_some_and(|view| find_view(&view, FIND_BAR).is_some()))
+                .map(|window| Retained::as_ptr(&window) as usize)
+                .collect();
+            bars == [wanted] && bar_open(mtm)
+        })
+    }
+
+    fn wait_for_bar_in(what: &str, window: &WebviewWindow<Wry>) {
+        let started = Instant::now();
+        while !bar_open_in(window) {
+            if started.elapsed() > GIVE_UP_AFTER {
+                finish(1, &format!("failed: {what}"));
+            }
+            std::thread::sleep(LOOK_EVERY);
+        }
+        println!("ok: {}", what.replace("never opened", "opens"));
+    }
+
+    /// Whether `front` is ordered in front of `behind` on screen, both being shown.
+    fn ordered_in_front(front: &WebviewWindow<Wry>, behind: &WebviewWindow<Wry>) -> bool {
+        let (front, behind) = (front.ns_window().unwrap() as usize, behind.ns_window().unwrap() as usize);
+        on_main(move |mtm| {
+            let ordered: Retained<objc2_foundation::NSArray<AnyObject>> = unsafe { msg_send![&*NSApplication::sharedApplication(mtm), orderedWindows] };
+            let place = |wanted: usize| ordered.iter().position(|window| Retained::as_ptr(&window) as usize == wanted);
+            matches!((place(front), place(behind)), (Some(front), Some(behind)) if front < behind)
+        })
+    }
+
+    thread_local! {
+        /// The popup's web view, held weakly, on the main thread.
+        static POPUP_VIEW: RefCell<Weak<AnyObject>> = RefCell::new(Weak::default());
+    }
+
     fn count(mtm: MainThreadMarker) -> String {
         bar_view(mtm, FIND_COUNT).map_or(String::new(), |count| {
             let text: Retained<NSString> = unsafe { msg_send![&*count, stringValue] };
@@ -219,18 +276,26 @@ mod mac {
         finish(1, &format!("failed: {what}: the count said {last:?}, not {expected:?}"));
     }
 
-    /// The page's title, which the page sets to "heard <item>" once the menu hands it an item.
-    fn page_title(handle: &AppHandle<Wry>) -> String {
+    /// The title of the page in `window`, which the page sets to "heard <item>" once the menu hands it an item.
+    fn page_title(window: &WebviewWindow<Wry>) -> String {
         let (sent, answer) = mpsc::channel::<String>();
-        handle
-            .get_webview_window(MAIN)
-            .expect("the window")
+        window
             .with_webview(move |platform| {
                 let title: Option<Retained<NSString>> = unsafe { msg_send![platform.inner() as *mut AnyObject, title] };
                 let _ = sent.send(title.map_or(String::new(), |title| title.to_string()));
             })
             .unwrap();
         answer.recv_timeout(GIVE_UP_AFTER).unwrap_or_else(|_| finish(1, "failed: the web view never gave its title"))
+    }
+
+    fn wait_for_title(window: &WebviewWindow<Wry>, expected: &str) {
+        let started = Instant::now();
+        while page_title(window) != expected {
+            if started.elapsed() > GIVE_UP_AFTER {
+                finish(1, &format!("failed: the page in {} never heard find, its title is {:?}", window.label(), page_title(window)));
+            }
+            std::thread::sleep(LOOK_EVERY);
+        }
     }
 
     /// Whether the menu bar holds Edit > Find > Find in Page….
@@ -359,11 +424,11 @@ mod mac {
         println!("ok: the bar's picture is at {}", path.display());
     }
 
-    /// WebKit's own picture of the page, with the matches marked, written out and searched for the marks' yellow.
-    fn picture_of_page(handle: &AppHandle<Wry>) {
-        let path = pictures_folder().join("find-page.png");
+    /// WebKit's own picture of the page in `window`, written out as `name` and searched for the marks' yellow, which it
+    /// must hold when `marked` and must not otherwise.
+    fn picture_of_page(window: &WebviewWindow<Wry>, name: &str, marked: bool) {
+        let path = pictures_folder().join(name);
         let (sent, answer) = mpsc::channel::<Result<(), String>>();
-        let window = handle.get_webview_window(MAIN).expect("the window");
         let path_for_block = path.clone();
         window
             .with_webview(move |platform| {
@@ -390,8 +455,11 @@ mod mac {
                                 }
                             }
                         }
-                        if yellow < 20 {
+                        if marked && yellow < 20 {
                             return Err(format!("the page's picture holds no marked match ({yellow} yellow points)"));
+                        }
+                        if !marked && yellow > 0 {
+                            return Err(format!("the page's picture still holds marked matches ({yellow} yellow points)"));
                         }
                         Ok(())
                     })();
@@ -401,10 +469,81 @@ mod mac {
             })
             .unwrap();
         match answer.recv_timeout(GIVE_UP_AFTER) {
-            Ok(Ok(())) => println!("ok: the page's picture shows the matches marked, at {}", path.display()),
+            Ok(Ok(())) => println!("ok: the page's picture shows {}, at {}", if marked { "the matches marked" } else { "no match marked" }, path.display()),
             Ok(Err(why)) => finish(1, &format!("failed: {why}; the picture is at {}", path.display())),
             Err(_) => finish(1, "failed: WebKit never answered with a picture of the page"),
         }
+    }
+
+    /// With the popup in front the bar opens there and finds in its page, and the main window stays behind with its own
+    /// search closed; a page loading in the other window leaves the search alone, and one in the popup is searched
+    /// again. With the main window in front the bar comes back to it.
+    fn find_in_the_window_in_front(main: &WebviewWindow<Wry>, popup: &WebviewWindow<Wry>, loaded_in: &dyn Fn(&str, &str, &str)) {
+        choose(&["Edit", "Find", "Find…"]);
+        wait_for_bar_in("Find… with no window in front never opened the bar in the main window", main);
+        type_words("notice");
+        wait_for_count("the word in the main window's page", "1 of 12");
+
+        popup.show().unwrap();
+        popup.set_focus().unwrap();
+        put_in_front(Some(popup));
+        wait_until_ordered(popup, main);
+        choose(&["Edit", "Find", "Find…"]);
+        wait_for_bar_in("Find… with a popup in front never opened the bar in the popup's window", popup);
+        if !ordered_in_front(popup, main) {
+            finish(1, "failed: Find… with a popup in front brought the main window forward");
+        }
+        println!("ok: the main window stays behind the popup");
+        picture_of_page(main, "find-page-behind.png", false);
+        hold_off_screen("once Find… opened the bar in the popup");
+        type_words("reel");
+        wait_for_count("the word in the popup's page", "1 of 3");
+        choose(&["Edit", "Find", "Find Next"]);
+        wait_for_count("Find Next in the popup's page", "2 of 3");
+        picture_of_page(popup, "find-popup.png", true);
+
+        main.reload().unwrap();
+        loaded_in(MAIN, "/", "the main window's page reloaded behind the popup");
+        choose(&["Edit", "Find", "Find Next"]);
+        wait_for_count("a page loading in the main window leaves the popup's search where it was, so Find Next goes on to the last", "3 of 3");
+        popup.reload().unwrap();
+        loaded_in(popup.label(), "/films", "the popup's page reloaded with the bar open");
+        wait_for_count("after the popup's page reloads the words are found again on it", "1 of 3");
+
+        put_in_front(Some(main));
+        choose(&["Edit", "Find", "Find Next"]);
+        wait_for_bar_in("Find Next with the main window in front never opened the bar in the main window", main);
+        press(sel!(cancelOperation:));
+        wait_until("Escape never closed the bar in the main window", bar_closed);
+    }
+
+    fn wait_until_ordered(front: &WebviewWindow<Wry>, behind: &WebviewWindow<Wry>) {
+        let started = Instant::now();
+        while !ordered_in_front(front, behind) {
+            if started.elapsed() > GIVE_UP_AFTER {
+                finish(1, "failed: the popup was never ordered in front of the main window");
+            }
+            std::thread::sleep(LOOK_EVERY);
+        }
+    }
+
+    /// A popup closed with the bar open in it takes the bar along, so nothing keeps its page running, and Find… then
+    /// opens the bar in the main window.
+    fn close_the_popup_with_the_bar_in_it(main: &WebviewWindow<Wry>, popup: &WebviewWindow<Wry>) {
+        choose(&["Edit", "Find", "Find in Page…"]);
+        wait_for_bar_in("Find in Page… with a popup in front never opened the bar in the popup's window", popup);
+        popup
+            .with_webview(|platform| {
+                let view = unsafe { Retained::retain(platform.inner() as *mut AnyObject) }.expect("the popup's web view");
+                POPUP_VIEW.with(|kept| *kept.borrow_mut() = Weak::from_retained(&view));
+            })
+            .unwrap();
+        put_in_front(None);
+        popup.close().unwrap();
+        wait_until("the closed popup's web view was kept, so its page would run on", |_| POPUP_VIEW.with(|kept| kept.borrow().load().is_none()));
+        println!("ok: a popup closed with the bar open in it is let go");
+        choose(&["Edit", "Find", "Find in Page…"]);
+        wait_for_bar_in("Find in Page… once the popup closed never opened the bar in the main window", main);
     }
 
     pub fn main() {
@@ -412,15 +551,15 @@ mod mac {
         let address: Url = format!("http://127.0.0.1:{}/", listener.local_addr().unwrap().port()).parse().unwrap();
         std::thread::spawn(move || serve(listener));
 
-        let (loaded, loads) = mpsc::channel::<Url>();
+        let (loaded, loads) = mpsc::channel::<(String, Url)>();
         let watcher = tauri::plugin::Builder::<Wry>::new("find-test")
             .on_page_load(move |webview, payload| {
-                if webview.label() == MAIN && payload.event() == PageLoadEvent::Finished {
-                    let _ = loaded.send(payload.url().clone());
+                if payload.event() == PageLoadEvent::Finished {
+                    let _ = loaded.send((webview.label().to_string(), payload.url().clone()));
                 }
             })
             .build();
-        let site = Site::new(address.clone());
+        let site = Site::new(address.clone()).on_window_opened(hide_from_every_screen);
         let window_site = site.clone();
         let mut context = tauri::test::mock_context(tauri::test::noop_assets());
         context.config_mut().identifier = "com.example.find".into();
@@ -441,14 +580,22 @@ mod mac {
 
         let handle = app.handle().clone();
         std::thread::spawn(move || {
-            let loaded_page = |what: &str| loop {
+            let loaded_in = |label: &str, path: &str, what: &str| loop {
                 match loads.recv_timeout(GIVE_UP_AFTER) {
-                    Ok(url) if url.path() == "/" => return,
+                    Ok((loaded, url)) if loaded == label && url.path() == path => return,
                     Ok(_) => continue,
                     Err(_) => finish(1, &format!("failed: {what} never finished loading")),
                 }
             };
+            let loaded_page = |what: &str| loaded_in(MAIN, "/", what);
             loaded_page("the page");
+            let main = handle.get_webview_window(MAIN).expect("the window");
+            // Opened before the main window is put off every screen, since wry asks which screen the window a page's
+            // window.open comes from is on, and stops the app when it is on none (wry 0.57.1 to 0.57.4).
+            main.eval("window.open('/films', 'films', 'popup,width=640,height=480')").unwrap();
+            let popup_label = format!("{OPENED_PREFIX}1");
+            loaded_in(&popup_label, "/films", "the popup's page");
+            let popup = handle.get_webview_window(&popup_label).expect("the popup's window");
             put_off_screen();
             hold_off_screen("before Find… was chosen");
 
@@ -473,7 +620,7 @@ mod mac {
             wait_for_count("Enter in the field steps to the next, whatever modifiers the app's last other event carried", "2 of 12");
 
             picture_of_bar();
-            picture_of_page(&handle);
+            picture_of_page(&main, "find-page.png", true);
             hold_off_screen("while the matches were marked");
 
             type_words("zzzz");
@@ -499,27 +646,36 @@ mod mac {
             wait_until("Done never closed the bar", bar_closed);
             println!("ok: Done closes the bar");
 
+            find_in_the_window_in_front(&main, &popup, &loaded_in);
+            put_in_front(None);
+
             // An app whose page has its own search: the bar is on Find in Page…, and Find… goes to the page.
             handle.set_menu(AppMenu::new().find_handed_to_page().build(&handle).unwrap()).unwrap();
             wait_until("the menu with Find handed to the page never became the app's", has_find_in_page);
             choose(&["Edit", "Find", "Find in Page…"]);
             wait_until("Find in Page… never opened the find bar with its field taking the keys", bar_open);
             println!("ok: with Find handed to the page, Find in Page… opens the find bar");
-            if page_title(&handle) != "Lease renewal" {
+            if page_title(&main) != "Lease renewal" {
                 finish(1, "failed: the page heard of a menu item before Find… was chosen");
             }
             choose(&["Edit", "Find", "Find…"]);
             wait_until("Find… handed to the page never closed the find bar and gave the page back the keys", bar_closed);
-            let started = Instant::now();
-            while page_title(&handle) != "heard find" {
-                if started.elapsed() > GIVE_UP_AFTER {
-                    finish(1, &format!("failed: the page never heard find, its title is {:?}", page_title(&handle)));
-                }
-                std::thread::sleep(LOOK_EVERY);
-            }
+            wait_for_title(&main, "heard find");
             println!("ok: Find… handed to the page closes the open find bar, the web view takes the keys, and the page hears find");
 
-            let url = handle.get_webview_window(MAIN).unwrap().url().unwrap();
+            main.eval("document.title = 'Lease renewal'").unwrap();
+            wait_for_title(&main, "Lease renewal");
+            put_in_front(Some(&popup));
+            choose(&["Edit", "Find", "Find…"]);
+            wait_for_title(&popup, "heard find");
+            if page_title(&main) != "Lease renewal" {
+                finish(1, "failed: the main window's page heard find with the popup in front");
+            }
+            println!("ok: with a popup in front, Find… handed to the page goes to the popup's page alone");
+
+            close_the_popup_with_the_bar_in_it(&main, &popup);
+
+            let url = main.url().unwrap();
             if url.path() != "/" {
                 finish(1, &format!("failed: the window moved to {}", url.path()));
             }

@@ -6,7 +6,7 @@
 use std::sync::mpsc;
 use tauri::{AppHandle, Manager, Runtime};
 
-use crate::{MAIN, SETTINGS_WINDOW};
+use crate::{on_site_window, MAIN, SETTINGS_WINDOW};
 
 /// The label of the app's window in front: the one macOS sends keys to, or, while a panel such as About has them, the
 /// one behind it that macOS still counts as the app's main window. Asked of the window each page is in rather than of
@@ -42,6 +42,11 @@ pub(crate) fn moved(front: Option<&str>) -> Option<&str> {
     }
 }
 
+/// The window Find acts on with `front` in front: the main one or one its pages opened, and the main one otherwise.
+pub(crate) fn searched(front: Option<&str>) -> &str {
+    front.filter(|label| on_site_window(label)).unwrap_or(MAIN)
+}
+
 /// How a log line names the window an item acted on, after the words every app's log has had for the main window alone.
 pub(crate) fn named(label: &str) -> String {
     if label == MAIN { String::new() } else { format!(" in {label}") }
@@ -59,6 +64,14 @@ mod tests {
         assert_eq!(moved(Some("notes")), Some("notes"));
         assert_eq!(moved(Some(SETTINGS_WINDOW)), None);
         assert_eq!(moved(None), Some(MAIN));
+    }
+
+    #[test]
+    fn find_takes_the_main_window_or_a_popup_in_front_and_the_main_window_otherwise() {
+        assert_eq!(searched(Some("opened-2")), "opened-2");
+        for front in [Some(MAIN), Some(SETTINGS_WINDOW), Some("notes"), None] {
+            assert_eq!(searched(front), MAIN, "{front:?}");
+        }
     }
 
     #[test]

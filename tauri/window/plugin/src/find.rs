@@ -2,6 +2,9 @@
 //! open at the top right of the window, over the page: the words, "3 of 12", back and next, and Done. For an app whose
 //! page has its own search, Find… goes to the page and the bar opens on Find in Page… (⇧⌘F) instead (menu.rs).
 //!
+//! The window is the one in front, the main one or one its page opened (front.rs). There is one bar: opened in another
+//! window it leaves the one it was in, whose search ends there, and it goes with a popup's window that closes.
+//!
 //! The search is WebKit's own, the one Safari uses, through the calls WebKit's own test browser (MiniBrowser) makes:
 //! `_findString:options:maxCount:` marks every match and scrolls to the current one, and the find delegate it answers
 //! gives the count. The public `findString:withConfiguration:` gives neither a count nor every match marked, so it is
@@ -133,8 +136,9 @@ fn has_find(web_view: &AnyObject) -> bool {
     })
 }
 
-/// The bar, once Find… has built it, with the web view it finds in.
+/// The bar, once Find… has built it, with the web view it finds in and the label of the window that is in.
 struct Bar {
+    label: String,
     web_view: Retained<AnyObject>,
     panel: Retained<NSBox>,
     field: Retained<NSSearchField>,
@@ -229,18 +233,22 @@ fn shift_held() -> bool {
         .is_some_and(|event| event.r#type() == NSEventType::KeyDown && event.modifierFlags().contains(NSEventModifierFlags::Shift))
 }
 
-/// Carries out Find…, Find Next or Find Previous, chosen from the menu. Find… brings the window forward first, since
-/// Close Window only hides it; Find Next and Find Previous open the bar as Find… does when it is closed or has no words,
+/// Carries out Find…, Find Next or Find Previous, chosen from the menu, in the window in front. The main window comes
+/// forward first, since Close Window only hides it; a popup's is acted on only while it is in front. Find Next and Find Previous open the bar as Find… does when it is closed or has no words,
 /// so a step is never taken where nobody can see it.
 pub(crate) fn chosen<R: Runtime>(app: &AppHandle<R>, ask: Ask) {
-    log::info!("{}", ask.chosen_line());
-    crate::show(app);
-    let Some(window) = app.get_webview_window(crate::MAIN) else { return };
+    let front = crate::front::label(app);
+    let label = crate::front::searched(front.as_deref()).to_string();
+    log::info!("{}{}", ask.chosen_line(), crate::front::named(&label));
+    if label == crate::MAIN {
+        crate::show(app);
+    }
+    let Some(window) = app.get_webview_window(&label) else { return };
     let reached = window.with_webview(move |platform| {
         // The WKWebView, held by wry while this closure runs, and retained by the bar past it.
         let web_view = platform.inner() as *mut AnyObject;
         if let Some(web_view) = unsafe { Retained::retain(web_view) } {
-            act(web_view, ask);
+            act(web_view, label, ask);
         }
     });
     if reached.is_err() {
@@ -248,23 +256,23 @@ pub(crate) fn chosen<R: Runtime>(app: &AppHandle<R>, ask: Ask) {
     }
 }
 
-fn act(web_view: Retained<AnyObject>, ask: Ask) {
+fn act(web_view: Retained<AnyObject>, label: String, ask: Ask) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let was_open = BAR.with(|bar| {
         let mut bar = bar.borrow_mut();
         let same = bar.as_ref().is_some_and(|bar| Retained::as_ptr(&bar.web_view) == Retained::as_ptr(&web_view));
         if !same {
             if let Some(old) = bar.take() {
-                old.panel.removeFromSuperview();
+                old.leave();
             }
-            *bar = build(web_view, mtm);
+            *bar = build(web_view, label, mtm);
             if bar.is_none() {
                 // A warning, which the release's menu check fails on, since Find would do nothing.
                 log::warn!("find: the find bar could not be built over this window's page, so Find does nothing");
             }
         }
         let Some(bar) = bar.as_ref() else { return false };
-        let was_open = !bar.panel.isHidden();
+        let was_open = bar.is_open();
         bar.panel.setHidden(false);
         if let Some(window) = bar.panel.window() {
             window.makeFirstResponder(Some(&bar.field));
@@ -289,11 +297,50 @@ fn act(web_view: Retained<AnyObject>, ask: Ask) {
     }
 }
 
-/// A page has loaded in the window, as after Reload or following a link: with the bar open on words, they are found
+impl Bar {
+    fn is_open(&self) -> bool {
+        !self.panel.isHidden()
+    }
+
+    /// Ends the search on the page: the marks go, the current match stays selected as Safari leaves it, and an open bar
+    /// is put away with the page taking the keys again.
+    fn end(&self) {
+        if self.available {
+            let _: () = unsafe { msg_send![&*self.web_view, _hideFindUI] };
+        }
+        let was_open = self.is_open();
+        self.panel.setHidden(true);
+        if let Some(window) = self.panel.window().filter(|_| was_open) {
+            let web_view: &NSView = unsafe { &*(Retained::as_ptr(&self.web_view) as *const NSView) };
+            window.makeFirstResponder(Some(web_view));
+        }
+    }
+
+    /// Takes the bar out of its window for good, as another window's takes its place.
+    fn leave(self) {
+        self.end();
+        self.panel.removeFromSuperview();
+    }
+}
+
+/// A popup's window has closed: a bar in it goes too, since the bar holds the page's web view, whose page would
+/// otherwise run on with no window.
+pub(crate) fn window_closed(label: &str) {
+    BAR.with(|bar| {
+        let mut bar = bar.borrow_mut();
+        if bar.as_ref().is_some_and(|bar| bar.label == label) {
+            *bar = None;
+            log::info!("find: {label} closed, and the find bar in it went with it");
+        }
+    });
+}
+
+/// A page has loaded in a window, as after Reload or following a link: with the bar open there on words, they are found
 /// again on the new page, from its first match.
 pub(crate) fn page_loaded<R: Runtime>(webview: &tauri::Webview<R>) {
-    let _ = webview.with_webview(|_| {
-        let open = BAR.with(|bar| bar.borrow().as_ref().is_some_and(|bar| !bar.panel.isHidden()));
+    let label = webview.label().to_string();
+    let _ = webview.with_webview(move |_| {
+        let open = BAR.with(|bar| bar.borrow().as_ref().is_some_and(|bar| bar.label == label && bar.is_open()));
         if open {
             search(Way::Next);
         }
@@ -320,30 +367,22 @@ fn search(way: Way) {
     });
 }
 
-/// Closes the bar: the marks go, the current match stays selected as Safari leaves it, and the page takes the keys
-/// again.
+/// Closes the bar.
 fn close() {
     BAR.with(|bar| {
-        let bar = bar.borrow();
-        let Some(bar) = bar.as_ref() else { return };
-        if bar.available {
-            let _: () = unsafe { msg_send![&*bar.web_view, _hideFindUI] };
-        }
-        bar.panel.setHidden(true);
-        if let Some(window) = bar.panel.window() {
-            let web_view: &NSView = unsafe { &*(Retained::as_ptr(&bar.web_view) as *const NSView) };
-            window.makeFirstResponder(Some(web_view));
+        if let Some(bar) = bar.borrow().as_ref() {
+            bar.end();
         }
     });
     log::info!("find: the find bar closed");
 }
 
-/// Find… handed to the page (`AppMenu::find_handed_to_page`): an open bar closes first, giving the web view the keys
-/// back, since while the bar's field holds them the page's own search field cannot take them. A closed bar is left as
+/// Find… handed to the page (`AppMenu::find_handed_to_page`): an open bar closes first, in whichever window it is, giving
+/// the web view the keys back, since while the bar's field holds them the page's own search field cannot take them. A closed bar is left as
 /// it is. Sent through the web view, ahead of the page's script, which reaches it after.
 pub(crate) fn close_for_the_page<R: Runtime>(window: &tauri::WebviewWindow<R>) {
     let reached = window.with_webview(|_| {
-        let open = BAR.with(|bar| bar.borrow().as_ref().is_some_and(|bar| !bar.panel.isHidden()));
+        let open = BAR.with(|bar| bar.borrow().as_ref().is_some_and(Bar::is_open));
         if open {
             close();
         }
@@ -384,7 +423,7 @@ fn rect(x: f64, y: f64, width: f64, height: f64) -> NSRect {
 /// Builds the bar over the web view, hidden: a panel in the window's colors with a hairline edge and a soft shadow,
 /// holding the search field, the count, back and next, and Done. It sits at the top right of the window's content,
 /// below the title bar, and stays there as the window is resized.
-fn build(web_view: Retained<AnyObject>, mtm: MainThreadMarker) -> Option<Bar> {
+fn build(web_view: Retained<AnyObject>, label: String, mtm: MainThreadMarker) -> Option<Bar> {
     let view: &NSView = unsafe { &*(Retained::as_ptr(&web_view) as *const NSView) };
     // SAFETY: the view is the window's live web view, on the main thread.
     let parent = unsafe { view.superview() }?;
@@ -470,7 +509,7 @@ fn build(web_view: Retained<AnyObject>, mtm: MainThreadMarker) -> Option<Bar> {
     panel.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin | keep_to_top);
     parent.addSubview(&panel);
 
-    Some(Bar { web_view, panel, field, count, _delegate: delegate, available })
+    Some(Bar { label, web_view, panel, field, count, _delegate: delegate, available })
 }
 
 #[cfg(test)]
