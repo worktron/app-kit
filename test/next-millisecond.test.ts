@@ -106,27 +106,18 @@ describe('the clock reads a later millisecond at once', () => {
     expect(Date.now()).toBe(running)
   })
 
-  test('a time more than a second ahead is refused, and the clock does not jump to it later', async () => {
-    const at = Date.now() + 1020
-    expect(() => nextMillisecond(at)).toThrow('more than 1000 ms ahead')
-    // Within a second of it now, where a time still held would be read.
-    await Bun.sleep(25)
-    expect(Date.now()).toBeLessThan(performance.timeOrigin + performance.now() + 100)
-  })
-
   test("a Date.now of the test's own is the test's to move: the call says so, and leaves the clock under it as it was", () => {
-    const refused = (reads: number) => {
-      const own = spyOn(Date, 'now').mockReturnValue(reads)
+    const refused = () => {
+      const own = spyOn(Date, 'now').mockReturnValue(5)
       try { expect(() => nextMillisecond()).toThrow('put its own Date.now in place') } finally { own.mockRestore() }
     }
-    refused(Date.now() + 500)
-    expect(Date.now()).toBeLessThan(performance.timeOrigin + performance.now() + 100)
+    refused()
     setSystemTime(new Date(JAN))
-    refused(5)
+    refused()
     expect(Date.now()).toBe(JAN)
     jest.useFakeTimers()
     jest.setSystemTime(new Date(JAN))
-    refused(5)
+    refused()
     expect(Date.now()).toBe(JAN)
   })
 })

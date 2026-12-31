@@ -60,6 +60,31 @@ test("a Date.now the test puts in place is the test's, and putting the old one b
   expect(days(Date.now())).toBe(40)
 })
 
+test('a running clock is held at a later time until it gets there, and a time it refuses is not jumped to later', () => {
+  // The running clock, moved on by the test alone.
+  let time = Real.UTC(2026, 0, 1)
+  const running = spyOn(Real, 'now').mockImplementation(() => time)
+  try {
+    const clock = moveClock()
+    const held = time + 900
+    clock.past(held)
+    expect(Date.now()).toBe(held + 1)
+    time += 500
+    expect(Date.now()).toBe(held + 1)
+    time += 500
+    expect(Date.now()).toBe(time)
+
+    const far = time + 1500
+    expect(() => clock.past(far)).toThrow('more than 1000 ms ahead')
+    time += 600
+    expect(Date.now()).toBe(time)
+
+    const own = spyOn(Date, 'now').mockReturnValue(time + 500)
+    try { expect(() => clock.past(time + 500)).toThrow('put its own Date.now in place') } finally { own.mockRestore() }
+    expect(Date.now()).toBe(time)
+  } finally { running.mockRestore() }
+})
+
 test('fake timers start on the moved clock and stay on it past five seconds; a time set under them is the test\'s', () => {
   moveClock().ahead(40 * DAY)
   jest.useFakeTimers()
