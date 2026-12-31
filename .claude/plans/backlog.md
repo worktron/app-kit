@@ -2114,3 +2114,18 @@ To check: never on the owner's screen by eye. Have the test read its own activat
 
 Done when: each of the seven tests is Prohibited from launch, a check holds that, and a run of the plugin's tests puts nothing in the Dock.
 Touches: tauri/window/plugin/tests/.
+
+## start-page-old-web-view · Fault: the start page stays blank on an Android phone whose web view is old
+Written by: app-kit/health-readings-keep-arriving
+
+What happens: on an Android 9 emulator (Google's plain API 28 image, whose Android System WebView is 66.0.3359.158, from 2018) the fixture app opened with the window plugin's bars drawn, and the page between them stayed blank: no words, no Try again, and it never went on to the site, which answered. The app's log has `Uncaught SyntaxError: Unexpected token .` twice as the page loads. Seen on each of 2 loads of the page (the launch, and again after Android remade the window) in one run, on 2026-12-31.
+
+Read, not proven: tauri/window/start/index.html's script reads `settings?.mayRestart`, and optional chaining needs WebView 80; a script that does not parse runs nothing, so the page's words stay hidden. It also calls `AbortSignal.timeout`, which needs WebView 103: before that the call throws inside answers(), whose catch reads as "the site did not answer", so WebView 80 to 102 would say it cannot reach a site that is up. The second syntax error's script was not traced; the log gives lines 529 and 804, past the end of index.html, so at least some of what fails to parse is a script the shell adds to the page, Tauri's or the kit's.
+
+Ruled out: the bar colouring, which logged its success before the page loaded, and the current Android version, where scripts/android-e2e.ts passes on the same code.
+
+How often: unknown. Google Play updates the web view by itself on most phones, so this needs one that never took an update.
+
+Reproduce: an emulator on `system-images;android-28;default;arm64-v8a` with test/fixtures/android-app installed, then `adb logcat | grep Tauri/Console`.
+
+Done when: the oldest web view the kit takes is decided and written in the README; on it the start page shows its words and goes on to the site, or, when Tauri's own scripts cannot run there, the app says in words that the phone's web view needs an update; and a test holds the start page's script to what that web view can parse.
