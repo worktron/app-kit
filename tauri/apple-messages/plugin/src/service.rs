@@ -60,6 +60,9 @@ pub struct Installed {
 /// Opens the app, with a link for it when there is one.
 pub type Open = fn(&Path, Option<&str>) -> Result<(), String>;
 
+/// Longer than any install takes: its two downloads are given ten minutes each.
+const LONGEST_INSTALL: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
 /// One install at a time in this app: a second click while the first downloads waits for it, then opens what it put in place.
 static INSTALLING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -121,6 +124,7 @@ impl Installer {
     /// Open the installed service, or install the latest release and open it.
     pub fn install(&self) -> Result<Installed, String> {
         let _one = INSTALLING.lock().unwrap_or_else(|e| e.into_inner());
+        self.folders.iter().for_each(|f| clear_interrupted(f));
         if self.installed().is_some() {
             let app = self.checked()?;
             log::info!("[apple-messages] Messages Service is installed at {}; opening it", app.display());
@@ -128,10 +132,8 @@ impl Installer {
             return Ok(Installed { done: "opened", path: app.display().to_string() });
         }
         let folder = self.folders.iter().find(|f| writable(f)).ok_or("no Applications folder this app can write to")?;
-        // A folder of this install's own beside the destination, so the last step is a rename on one volume. Only this
-        // app's installs use the name, one at a time, so what is there is an interrupted earlier one's.
-        let staging = folder.join(format!(".{SERVICE_APP_NAME}.installing-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&staging);
+        // A folder of this install's own beside the destination, so the last step is a rename on one volume.
+        let staging = folder.join(format!("{}{}", staging_prefix(), std::process::id()));
         std::fs::create_dir(&staging).map_err(|e| format!("cannot make {}: {e}", staging.display()))?;
         let result = self.install_into(folder, &staging);
         let _ = std::fs::remove_dir_all(&staging);
@@ -171,6 +173,37 @@ impl Installer {
         log::info!("[apple-messages] handed a connect link to Messages Service at {}", app.display());
         Ok(())
     }
+}
+
+/// What an install's staging folder is named, before the pid of the app installing.
+fn staging_prefix() -> String {
+    format!(".{SERVICE_APP_NAME}.installing-")
+}
+
+/// Removes the staging folders that installs left in `folder` when their app quit under them: this app's own, since it
+/// installs one at a time, one whose process has ended, and one older than any install takes, whose pid may by now be
+/// another program's. One that another app is installing through stays.
+fn clear_interrupted(folder: &Path) {
+    let prefix = staging_prefix();
+    let Ok(entries) = std::fs::read_dir(folder) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().and_then(|n| n.strip_prefix(&prefix)).and_then(|pid| pid.parse::<u32>().ok()) else { continue };
+        let modified = entry.metadata().and_then(|m| m.modified());
+        let old = modified.is_ok_and(|at| at.elapsed().is_ok_and(|age| age > LONGEST_INSTALL));
+        if pid != std::process::id() && !old && runs(pid) {
+            continue;
+        }
+        match std::fs::remove_dir_all(entry.path()) {
+            Ok(()) => log::info!("[apple-messages] removed {}, which an interrupted install left", entry.path().display()),
+            Err(e) => log::warn!("[apple-messages] could not remove {}, which an interrupted install left: {e}", entry.path().display()),
+        }
+    }
+}
+
+/// Whether a process has this pid. When `ps` cannot be asked, it is taken to, so nothing in use is removed.
+fn runs(pid: u32) -> bool {
+    Command::new("/bin/ps").args(["-p", &pid.to_string()]).output().map_or(true, |out| out.status.success())
 }
 
 /// The archive the manifest names for this Mac.
@@ -372,6 +405,47 @@ mod tests {
         assert_eq!(done, Installed { done: "installed", path: app.display().to_string() });
         assert_eq!(std::fs::read_dir(&apps).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>(), vec![app.file_name().unwrap()]);
         assert_eq!(opened(&d.0), vec![app]);
+    }
+
+    /// The staging folder an install by the process `pid` makes, with a partial download in it.
+    fn left_behind(apps: &Path, pid: u32) -> PathBuf {
+        let folder = apps.join(format!(".{SERVICE_APP_NAME}.installing-{pid}"));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("release.tar.gz"), b"half a down").unwrap();
+        folder
+    }
+
+    #[test]
+    fn the_next_install_removes_what_interrupted_ones_left_and_no_running_ones() {
+        let d = dir("interrupted");
+        let (apps, home_apps) = (d.0.join("Applications"), d.0.join("home/Applications"));
+        let mut quit = Command::new("/usr/bin/true").spawn().unwrap();
+        quit.wait().unwrap();
+        // Another app installing right now, stood in for by a process that waits until this test closes its input.
+        let mut installing = Command::new("/bin/cat").stdin(std::process::Stdio::piped()).spawn().unwrap();
+        let interrupted = [left_behind(&apps, quit.id()), left_behind(&home_apps, quit.id())];
+        let running = left_behind(&apps, installing.id());
+        // Its pid now belongs to a process that runs, as after a restart of the Mac, and no install takes this long.
+        let old = left_behind(&home_apps, installing.id());
+        std::fs::File::open(&old).unwrap().set_modified(std::time::SystemTime::now() - 2 * LONGEST_INSTALL).unwrap();
+        let someones = apps.join(format!(".{SERVICE_APP_NAME}.installing-notes"));
+        std::fs::create_dir(&someones).unwrap();
+
+        let latest = release(&d.0, SERVICE_BUNDLE_ID);
+        let i = Installer { folders: vec![apps.clone(), home_apps.clone()], latest_json: latest, requirement: ad_hoc(), open: record };
+        let done = i.install();
+        let left: Vec<bool> = [&interrupted[0], &interrupted[1], &old, &running, &someones].iter().map(|f| f.exists()).collect();
+        // An install that finds the service in place clears them too: it is the only one that runs once it is installed.
+        left_behind(&apps, quit.id());
+        let again = i.install();
+        let left_again = interrupted[0].exists();
+        drop(installing.stdin.take());
+        installing.wait().unwrap();
+
+        assert_eq!(done.unwrap().done, "installed");
+        assert_eq!(left, vec![false, false, false, true, true]);
+        assert_eq!(again.unwrap().done, "opened");
+        assert!(!left_again);
     }
 
     #[test]
