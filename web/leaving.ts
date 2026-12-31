@@ -2,6 +2,7 @@
  * Whether the page is being left for another one, which is on its way. Until it arrives this page still runs, and
  * Safari's engine has already cancelled what it was downloading, so an import fails that no deploy removed. A reload
  * then would cancel the move and bring the old page back, so the kit does not reload by itself a page that is being left.
+ * The page's requests are cancelled too, so one that fails then does not say the server cannot be reached (fetch.ts).
  */
 
 /** The window, with the Navigation API where the browser has it. */
@@ -20,7 +21,10 @@ export const LEAVING_MS = 60_000;
 /** When the page began to be left, and the navigate event that said so, which the app can still cancel. */
 let leaving: { at: number; navigate?: Event } | null = null;
 
-/** Whether the page is being left, once watchLeaving has been called. */
+/**
+ * Whether the page is being left, once watchLeaving has been called, as reloadOnFailedLoad does. An app that reads by
+ * itself asks this first: Safari refuses a request that starts while the page is being left, and logs it as an error.
+ */
 export const pageLeaving = () => leaving !== null && Date.now() - leaving.at < LEAVING_MS && !leaving.navigate?.defaultPrevented;
 
 /** Watches for the page being left. Returns the function that stops watching. */

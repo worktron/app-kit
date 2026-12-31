@@ -1,7 +1,9 @@
-import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
+import { afterEach, beforeEach, expect, mock, setSystemTime, test } from 'bun:test';
 import { waitFor } from '@testing-library/react';
+import { pageLeaving } from '../web';
 import { ApiError, request, SIGN_IN_LOOP_MS } from '../web/fetch';
 import { onReconnect, resetConnection, serverReachable } from '../web/connection';
+import { LEAVING_MS, watchLeaving } from '../web/leaving';
 import { setCurrentSession, type CurrentSession } from '../web/sign-in/current';
 import { NoConnectionError } from '../web/sign-in/provider';
 
@@ -350,6 +352,66 @@ test('cancelled with its own reason while the answer arrives, or while the token
   refuse(new NoConnectionError());
   expect(await asked).toBe(reason);
   expect(serverReachable()).toBe(true);
+});
+
+/** Does `during` with the kit watching a window whose page has begun to be left. */
+async function whileLeaving(during: (win: EventTarget) => Promise<void>) {
+  const win = new EventTarget();
+  const stop = watchLeaving(win);
+  try {
+    win.dispatchEvent(new Event('beforeunload'));
+    expect(pageLeaving()).toBe(true);
+    await during(win);
+  } finally {
+    stop();
+  }
+}
+
+test('a request that fails while the page is being left fails as any does, and says nothing of the server', async () => {
+  const failure = { name: 'ApiError', status: 0, message: 'The server could not be reached.' };
+  await whileLeaving(async () => {
+    // Cancelled before any answer, while the answer arrives, and while the token is asked for.
+    expect(await request('/api/tasks').catch((e: unknown) => e)).toMatchObject(failure);
+    expect(serverReachable()).toBe(true);
+    cutOff(200, new TypeError('Load failed'));
+    expect(await request('/api/tasks').catch((e: unknown) => e)).toMatchObject(failure);
+    expect(serverReachable()).toBe(true);
+    setCurrentSession(session({ token: () => Promise.reject(new NoConnectionError()) }));
+    expect(await request('/api/tasks').catch((e: unknown) => e)).toMatchObject(failure);
+    expect(serverReachable()).toBe(true);
+  });
+});
+
+test('a page that stays after all says the server cannot be reached at the next request that fails, after a click or after a minute', async () => {
+  await whileLeaving(async (win) => {
+    await request('/api/tasks').catch(() => undefined);
+    expect(serverReachable()).toBe(true);
+    win.dispatchEvent(new Event('click'));
+    await request('/api/tasks').catch(() => undefined);
+    expect(serverReachable()).toBe(false);
+  });
+  resetConnection();
+  try {
+    setSystemTime(new Date('2026-01-01T12:00:00Z'));
+    await whileLeaving(async () => {
+      setSystemTime(new Date(Date.now() + LEAVING_MS - 1));
+      await request('/api/tasks').catch(() => undefined);
+      expect(serverReachable()).toBe(true);
+      setSystemTime(new Date(Date.now() + 1));
+      await request('/api/tasks').catch(() => undefined);
+      expect(serverReachable()).toBe(false);
+    });
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("a proxy's 502 is an answer, so it marks the server unreachable even while the page is being left", async () => {
+  await whileLeaving(async () => {
+    answer({ status: 502, body: 'Bad gateway' });
+    await request('/api/tasks').catch(() => undefined);
+    expect(serverReachable()).toBe(false);
+  });
 });
 
 test("a proxy's 502 marks the server unreachable", async () => {

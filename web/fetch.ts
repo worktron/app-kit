@@ -1,4 +1,5 @@
 import { isProxyFailure, markReachable, markUnreachable } from './connection';
+import { pageLeaving } from './leaving';
 import { currentSession } from './sign-in/current';
 import { NoConnectionError } from './sign-in/provider';
 
@@ -68,15 +69,20 @@ function fetchWith(path: string, init: RequestInit, token: string | null | undef
   return fetch(path, { ...init, headers });
 }
 
-/** Marks the server unreachable, for the line that says so, and gives the error the request fails with. */
+/**
+ * Marks the server unreachable, for the line that says so, and gives the error the request fails with. While the page is
+ * being left it marks nothing: the browser cancels the page's requests then, which says nothing of the server. A page that
+ * stays after all hears of a server that is down from the next request that fails.
+ */
 function unreachable(): ApiError {
-  markUnreachable();
+  if (!pageLeaving()) markUnreachable();
   return new ApiError('The server could not be reached.', 0, null);
 }
 
 /**
  * What a request with no answer, or one cut off partway, fails with. One the app cancelled fails with the reason the app
- * gave, whatever the browser made of it, and says nothing of the server; any other marks the server unreachable.
+ * gave, whatever the browser made of it, and says nothing of the server; any other marks the server unreachable, unless
+ * the page is being left.
  */
 function noAnswer(init: RequestInit): unknown {
   return init.signal?.aborted ? init.signal.reason : unreachable();

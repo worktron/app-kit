@@ -14,6 +14,7 @@ export { startWebPush, turnOffWebPush, turnOnWebPush, webPushState, WORKER_ADDRE
 export { PullToRefresh, PULL_DISTANCE, type PullToRefreshProps } from './PullToRefresh';
 export { usePullPastTop, pullPastTopTakes, PULL_PAST, type PullPastTopOptions } from './pull-past-top';
 export { reloadOnFailedLoad } from './preload';
+export { pageLeaving } from './leaving';
 export { RELOAD_GUARD_MS } from './crash-reload';
 export { ErrorBoundary } from './ErrorBoundary';
 export { NotFound } from './NotFound';

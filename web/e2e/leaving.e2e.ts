@@ -2,8 +2,8 @@ import { expect, test, webkit, type Browser } from '@playwright/test';
 import { signInByCode } from '../../authentication/stand-in/playwright';
 import { webkitWithoutDockIcon } from '../playwright-webkit.js';
 
-// A page left while a screen's code is still downloading, in Safari's engine, which cancels the download the moment the
-// leaving starts, so the import fails while the next page is still on its way. Chromium lets the download run on.
+// A page left while a screen's code is still downloading, or a read is on its way, in Safari's engine, which cancels both the
+// moment the leaving starts, so they fail while the next page is still on its way. Chromium lets them run on.
 
 let browser: Browser;
 test.beforeAll(async () => {
@@ -59,3 +59,34 @@ for (const { on, silenced } of devices) {
     await context.close();
   });
 }
+
+// Chromium cancels a read only as the next page takes the left one's place, so nothing it draws of it is seen.
+test('a page reloaded while a read is on its way does not say the server cannot be reached', async ({ baseURL }) => {
+  const context = await browser.newContext({ baseURL });
+  const page = await context.newPage();
+  // Signed in on a screen that reads nothing, then on the list, whose read never gets its answer.
+  await page.goto('/items/1');
+  await signInByCode(page, 'ana@example.com');
+  await page.route('**/api/items', () => {});
+  const asked = page.waitForRequest('**/api/items');
+  await page.goto('/');
+  await asked;
+
+  // The reload's page is held, so the page being left stays up and draws what its cancelled read came to.
+  let answer = () => {};
+  const answered = new Promise<void>((resolve) => (answer = resolve));
+  await page.route(
+    (url) => url.pathname === '/',
+    async (route) => {
+      await answered;
+      await route.continue();
+    },
+  );
+  const reloaded = page.reload({ waitUntil: 'commit' });
+  // The list draws its failure after the line would have been drawn.
+  await expect(page.getByText('The server could not be reached.')).toBeVisible();
+  expect(await page.getByText('Cannot reach the server.').count()).toBe(0);
+  answer();
+  await reloaded;
+  await context.close();
+});
