@@ -402,6 +402,13 @@ test("a page with its own search hears Find… under its own name, and the other
   expect(chosen).toEqual(['find']);
 });
 
+/**
+ * When a menu item is chosen: now, or a millisecond after the choice before it. A page knows a choice it took by its item
+ * and its time, across the tests of this file too, and two of them can run within one millisecond, as no two clicks do.
+ */
+let lastChosen = 0;
+const chosenNow = () => (lastChosen = Math.max(Date.now(), lastChosen + 1));
+
 /** What the Mac window does as Settings… or Sign Out is chosen: keeps it on the page, then hands it over. */
 function chooseKept(item: string, chosen: number) {
   page[MENU_KEPT_FLAG] = { item, chosen, until: chosen + 10_000 };
@@ -417,7 +424,7 @@ function keepAgain(item: string, chosen: number) {
 test('a menu item chosen before the page listened runs once it does, and only once', () => {
   const signedOut: string[] = [];
   const listen = (name: string) => renderHook(() => useWindowMenu(MENU_SIGN_OUT, () => signedOut.push(name)));
-  const chosen = Date.now();
+  const chosen = chosenNow();
   chooseKept(MENU_SIGN_OUT, chosen);
   listen('first page');
   expect(signedOut).toEqual(['first page']);
@@ -439,14 +446,14 @@ test('a menu item chosen before the page listened runs once it does, and only on
 test('a menu item kept on a page that already listens, which loaded after it was chosen, runs there', () => {
   let settings = 0;
   renderHook(() => useWindowMenu(MENU_SETTINGS, () => settings++));
-  keepAgain(MENU_SETTINGS, Date.now());
+  keepAgain(MENU_SETTINGS, chosenNow());
   expect(settings).toBe(1);
 });
 
 test('only the last of two menu items chosen while the page loads runs', () => {
   const ran: string[] = [];
   chooseKept(MENU_SIGN_OUT, Date.now() - 1000);
-  chooseKept(MENU_SETTINGS, Date.now());
+  chooseKept(MENU_SETTINGS, chosenNow());
   renderHook(() => {
     useWindowMenu(MENU_SIGN_OUT, () => ran.push('sign-out'));
     useWindowMenu(MENU_SETTINGS, () => ran.push('settings'));
