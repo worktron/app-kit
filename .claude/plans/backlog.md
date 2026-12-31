@@ -2067,3 +2067,10 @@ Written by: getter/getter-extension-job
 Goal: on 2026-12-30 the Privacy page of a published Manifest V3 item had no remote code question, so `app-kit extension dashboard read` and `fill` (v0.115.0) printed `failed Privacy: "No, I am not using Remote code" shows nothing (no such box)` and exited 1, though `fill` had saved every other box and read it back. A fill that did its whole job looks failed, and a later real failure would be taken for this one. The field is always wanted (extension/dashboard/fields.ts, the Remote code answer) and a missing control always counts as a difference (extension/dashboard/readback.ts). Not known: whether Google dropped the question for every item or only for some, such as those already published.
 
 Done when: with a page that has no remote code question and a listing that answers No, read and fill say in a note that Google does not ask it there and exit 0; a listing that answers Yes, or any other missing box, still fails. A test with a stand-in page holds each.
+
+## dashboard-dock-icon · Fault: The Store dashboard's hidden Chrome puts a Dock icon on the screen each time it runs
+Written by: getter/getter-extension-job
+
+Goal: `app-kit extension dashboard read` and `fill` start the real Google Chrome with `--headless=new` (extension/dashboard/chrome.ts). No window opens, but on 2026-12-30 metamax saw a second Chrome icon appear in the owner's Dock on each of two runs. The kit's `withoutDockIcon` gives Playwright's Chromium a copy marked as a background app; this path uses Google Chrome itself, for the owner's signed-in profile, so it gets no such copy.
+
+Done when: a read and a fill on a signed-in profile put nothing in the Dock, held by the kit's own check for Dock icons, and the profile's Google sign-in still works; or the README says why Google Chrome cannot run without one.
