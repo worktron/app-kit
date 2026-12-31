@@ -2128,3 +2128,16 @@ How: when no query is in the chain, print each cause after the stack, as `failed
 Done when: a test finds the cause's words in what `errorForLog` returns for an error with a cause, at two levels deep; the tests that hold a query's values out still pass, one of them for an error whose cause is a failed query; and CHANGES.md tells apps that took `errorForLog` to take this version.
 
 Touches: `server/error-for-log/`, `CHANGES.md`.
+
+## reload-alarms-close-tab · Fault: the hand-run check of an extension's alarms stops before its first reload
+Written by: app-kit/tests-never-wait-on-clock
+
+Goal: `extension/e2e/reload-alarms.ts` runs again, so the 200-reload check on the next Chrome (`reload-alarms-next-chrome`) can be done.
+What fails: `bun extension/e2e/reload-alarms.ts --browser chromium --reloads 1` exits 1 about a minute in, with no cycle written: `The browser did not answer Target.closeTarget {"targetId":"..."} within 30 seconds`. No cycle had been recorded, and the script's first page is chrome://extensions, which it opens to turn on Developer mode, so that is probably the tab that does not close (`inPage`).
+How often: 2 of 2 runs on 2026-12-31, on Chrome 156.0.8078.4 (Playwright's Chromium), Bun 1.5.0 and macOS 27.2. The same Chrome version passed 200 reloads on 2026-11-08, so something other than Chrome's version changed.
+Ruled out: v0.117.0's change to the loop that stops the browser. The script as it was before that change fails the same way. The browser is stopped and nothing is left running in both.
+Unknown: the cause. Not checked: whether Chrome closes the tab and only the answer is lost, and whether Chrome for Testing does the same.
+No landing runs this script. The gate test "after a self-reload, an alarm starts the stopped worker and its job runs" (`extension/e2e/harness.e2e.ts`) is another path, and passes.
+Done when: one reload with each browser ends with its report and exit 0, and the cause is written in the commit.
+Needs: none.
+Touches: `extension/e2e/reload-alarms.ts`.
