@@ -87,7 +87,16 @@ test("an app with browser tests names the kit's clock check in their settings, a
   const config = (setup: string) => ({ 'playwright.config.ts': `import { defineConfig } from '@playwright/test';\nexport default defineConfig({ testDir: 'e2e',${setup} });\n` });
   expect(await verdict(BROWSER, config(" globalSetup: 'app-kit/testing/clock-waits/playwright'"))).toBe('has');
   expect(await verdict(BROWSER, config(" globalSetup: ['app-kit/testing/clock-waits/playwright', './e2e/global-setup.ts']"))).toBe('has');
-  expect(await verdict(BROWSER, { ...config(" globalSetup: './e2e/global-setup.ts'"), 'e2e/global-setup.ts': "import refuseClockWaits from 'app-kit/testing/clock-waits/playwright';\n" })).toBe('has');
+  expect(await verdict(BROWSER, config(" testMatch: '**/*.e2e.ts', globalSetup: 'app-kit/testing/clock-waits/playwright', testIgnore: '**/*.slow.ts'"))).toBe('has');
+  const own = (text: string, setup = './e2e/global-setup.ts') => ({ ...config(` globalSetup: '${setup}'`), 'e2e/global-setup.ts': text });
+  const imported = "import refuseClockWaits from 'app-kit/testing/clock-waits/playwright';\n";
+  expect(await verdict(BROWSER, own(`${imported}export default async (config) => {\n  await refuseClockWaits(config);\n};\n`))).toBe('has');
+  expect(await verdict(BROWSER, own(`${imported}export default async (config) => {\n  await refuseClockWaits(config);\n};\n`, './e2e/global-setup'))).toBe('has');
+  expect(await verdict(BROWSER, own("export { default } from 'app-kit/testing/clock-waits/playwright';\n"))).toBe('has');
+  // Imported and never called, called in a file no configuration names, or commented out: nothing is refused.
+  expect(await verdict(BROWSER, own(imported))).toBe('lacks');
+  expect(await verdict(BROWSER, own(`${imported}export default (config) => refuseClockWaits(config);\n`, './e2e/other-setup.ts'))).toBe('lacks');
+  expect(await verdict(BROWSER, config("\n  // globalSetup: 'app-kit/testing/clock-waits/playwright',\n "))).toBe('lacks');
   expect(await verdict(BROWSER, config(" globalSetup: './e2e/global-setup.ts'"))).toBe('lacks');
   expect(await verdict(BROWSER, { 'client/e2e/playwright.config.ts': 'export default {};\n' })).toBe('lacks');
   expect(await verdict(BROWSER, { 'server/app.test.ts': "import { test } from 'bun:test';\n" })).toBe('not asked');

@@ -126,7 +126,16 @@ function statementEnd(code, i) {
   return j
 }
 
-/** @typedef {'clock' | 'fact' | 'neither'} EndedBy What can make a condition false: only the clock, a fact, or neither (always true, a count of the passes). */
+/** @typedef {'clock' | 'fact' | 'neither'} EndedBy What can make a condition false: only the clock, a fact (a count of the passes is one), or neither (always true, a count nothing reaches). */
+
+/** Passes no loop reaches in a test's time: `i < 1e9 && Date.now() < end` waits for the clock, `i < rows.length && …` does not. */
+const PAST_COUNTING = 1e6
+/**
+ * A count compared with a number too large to reach.
+ * @param {string} expr
+ */
+const neverCountedTo = (expr) =>
+  /\b(?:Infinity|MAX_SAFE_INTEGER|MAX_VALUE)\b/.test(expr) || [...expr.matchAll(/(?<![\w.])\d[\d_]*(?:\.\d+)?(?:e\+?\d+)?(?![\w.])/gi)].some((m) => Number(m[0].replaceAll('_', '')) >= PAST_COUNTING)
 
 /** @type {ReadonlySet<string>} */
 const NONE = new Set()
@@ -185,7 +194,7 @@ function reader(code) {
     if (expr === '' || /^(?:true|1)$/.test(expr)) return 'neither'
     // A bare read is a number, always true: `asleep && Date.now()` waits for the sleep and says when.
     if (onlyClock(expr, vars)) return /[<>]|[!=]=/.test(expr) || !onlyClock(expr, NONE) ? 'clock' : 'neither'
-    if (!/\w\s*\(/.test(expr) && [...counts].some((c) => new RegExp(`(?<![.\\w])${c}\\b`).test(expr))) return 'neither'
+    if (!/\w\s*\(/.test(expr) && [...counts].some((c) => new RegExp(`(?<![.\\w])${c}\\b`).test(expr))) return neverCountedTo(expr) ? 'neither' : 'fact'
     return 'fact'
   }
   return { reads, onlyClock, endedBy }
@@ -235,7 +244,7 @@ export function clockWaits(text, test, line = 1) {
   const loop = (at, to, cond, body, update) => {
     if (!reads(cond + body + update)) return
     const own = ownBody(body)
-    // A name the loop sets from the clock is the clock; one it counts its passes with is no fact.
+    // A name the loop sets from the clock is the clock; one it counts its passes with ends it only at a number it can reach.
     /** @type {Set<string>} */
     const vars = new Set()
     for (const m of (own + '\n' + update).matchAll(/(?<![.\w$])([A-Za-z_$][\w$]*)\s*[-+]?=(?![=>])\s*([^;\n]*)/g)) if (onlyClock(m[2] ?? '', NONE)) vars.add(m[1] ?? '')

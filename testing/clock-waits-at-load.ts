@@ -3,13 +3,12 @@
 // instead, and the run goes on to the next. The test start-up file turns it on (start-up.ts); a project with a start-up file
 // of its own calls it there, from `app-kit/testing/clock-waits/at-load`.
 import { plugin } from 'bun';
-import { existsSync, readFileSync } from 'node:fs';
-import { isAbsolute, relative, resolve } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { isAbsolute, relative } from 'node:path';
 import { clockWaitProblems } from './clock-waits.js';
 
 /** The files checked as they load: tests, and the setups named as such, with or without their ending. Reading every file a test imports would add about 100 ms to each process. */
 const CHECKED = /(?:[._](?:test|spec)|\.(?:e2e|pw)|-harness|(?:^|[/\\])fixtures)(?:\.[cm]?[jt]sx?)?$/;
-const ENDINGS = ['', '.ts', '.tsx', '.js', '.jsx', '.mts', '.cts', '.mjs', '.cjs'];
 
 const PLACED = Symbol.for('app-kit.clockWaitsAtLoad');
 const marks = globalThis as typeof globalThis & { [PLACED]?: true };
@@ -24,13 +23,26 @@ const marks = globalThis as typeof globalThis & { [PLACED]?: true };
 export function refuseClockWaitsAtLoad(root: string): void {
   if (marks[PLACED]) return;
   marks[PLACED] = true;
+  // Bun's own answer, so an alias of tsconfig.json or package.json is followed as Bun follows it; asking it comes back here.
+  let asking = false;
+  const fileOf = (path: string, from: string) => {
+    asking = true;
+    try {
+      return Bun.resolveSync(path, from);
+    } catch {
+      // Not found: Bun says so itself, for the import.
+      return '';
+    } finally {
+      asking = false;
+    }
+  };
   plugin({
     name: 'clock-waits',
     setup(build) {
       build.onResolve({ filter: CHECKED }, (args) => {
-        const named = isAbsolute(args.path) ? args.path : /^\.{1,2}\//.test(args.path) ? resolve(args.resolveDir, args.path) : null;
-        const file = named && ENDINGS.map((ending) => named + ending).find((path) => /\.[cm]?[jt]sx?$/.test(path) && existsSync(path));
-        if (!file) return undefined;
+        if (asking) return undefined;
+        const file = fileOf(args.path, args.resolveDir || root);
+        if (!isAbsolute(file) || file.includes('/node_modules/')) return undefined;
         const problems = clockWaitProblems(relative(root, file), readFileSync(file, 'utf8'));
         if (problems.length) throw new Error(problems.map((problem) => problem.message).join('\n'));
         return undefined;

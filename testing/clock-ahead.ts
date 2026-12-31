@@ -48,6 +48,8 @@ export function moveClock(): TestClock {
   const clock: TestClock = {
     ahead: (ms) => { offset = ms; held = 0 },
     past: (at) => {
+      // Already later: setting it to just after `at` would take it back.
+      if (Date.now() > at) return
       if (faked) jest.setSystemTime(new Real(at + 1))
       else if (testSet(realNow())) setSystemTime(new Real(at + 1))
       else { heldFrom = realNow(); held = at + 1 }

@@ -199,14 +199,33 @@ const TEST_START_UP: Feature = {
 
 // A loop that waits for the clock hangs a run past every limit. The start-up file refuses one in a unit test by itself; the
 // browser tests' settings and the lint's are the app's own to turn on, each one line.
+/** Code without its comments, so a setting commented out counts for nothing. A glob, `**\/*.e2e.ts`, starts none. */
+const uncommented = (text: string) => text.replace(/(^|[\s,;{([])\/\*[\s\S]*?\*\//g, '$1').replace(/(^|\s)\/\/[^\n]*/g, '$1')
 const PLAYWRIGHT_CONFIG = /(^|\/)playwright[^/]*\.config\.[cm]?[jt]s$/
 const BROWSER_CLOCK_WAITS: Feature = {
   feature: 'browser tests that wait for the clock refused before they run',
   readme: 'A test never waits for the clock',
   names: ['app-kit/testing/clock-waits/playwright'],
   appliesTo: (app) => app.tracked.some((path) => PLAYWRIGHT_CONFIG.test(path)),
-  // In the configuration, or in the app's own global setup, which may call it.
-  present: async (app) => has(app.grep('app-kit/testing/clock-waits/playwright', [':(glob)**/*.ts', ':(glob)**/*.js', ':(glob)**/*.mts', ':(glob)**/*.mjs', ':(exclude,glob)**/node_modules/**']).length > 0),
+  // Named as a configuration's global setup, alone or in its list, or called by a setup the configuration names. An import
+  // nothing calls refuses nothing.
+  present: async (app) => {
+    const setups = app.tracked.filter((path) => PLAYWRIGHT_CONFIG.test(path)).flatMap((path) => {
+      const setup = /\bglobalSetup\s*:\s*(\[[^\]]*\]|[^\n]*)/.exec(uncommented(app.show(path)))?.[1]
+      return setup ? [{ path, setup }] : []
+    })
+    const calls = (path: string) => {
+      const text = uncommented(app.show(path))
+      const name = /\bimport\s+(\w+)\s+from\s+['"]app-kit\/testing\/clock-waits\/playwright['"]/.exec(text)?.[1]
+      return (name !== undefined && new RegExp(`\\b${name}\\(`).test(text)) || /\bexport\s*\{\s*default\s*\}\s*from\s+['"]app-kit\/testing\/clock-waits\/playwright['"]/.test(text)
+    }
+    return has(setups.some(({ path, setup }) =>
+      setup.includes('app-kit/testing/clock-waits/playwright')
+      || [...setup.matchAll(/['"]([^'"\n]+)['"]/g)].some(([, named = '']) => {
+        const file = posix.join(posix.dirname(path), named)
+        return app.tracked.some((each) => (each === file || each.replace(/\.[cm]?[jt]s$/, '') === file) && calls(each))
+      })))
+  },
 }
 const OXLINT_CONFIG = /(^|\/)(\.oxlintrc\.jsonc?|oxlint\.config\.[cm]?[jt]s)$/
 const LINT_CLOCK_WAITS: Feature = {

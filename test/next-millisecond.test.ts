@@ -27,6 +27,21 @@ describe('the clock reads a later millisecond at once', () => {
     expect(Date.now()).toBeGreaterThan(at)
   })
 
+  test('past a time it already reads later than, it stays where it is: running, stopped, or under fake timers', () => {
+    const at = Date.now()
+    nextMillisecond(at + 50)
+    nextMillisecond(at)
+    expect(Date.now()).toBeGreaterThan(at + 50)
+    setSystemTime(new Date(JAN))
+    nextMillisecond(JAN - 10_000)
+    expect(Date.now()).toBe(JAN)
+    jest.useFakeTimers()
+    const saved = Date.now()
+    jest.advanceTimersByTime(10_000)
+    nextMillisecond(saved)
+    expect(Date.now()).toBe(saved + 10_000)
+  })
+
   test('stopped by setSystemTime, where a loop until it moved never ended (2026-12-30)', () => {
     setSystemTime(new Date(JAN))
     expect([step(), step()]).toEqual([1, 1])

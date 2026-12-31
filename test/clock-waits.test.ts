@@ -105,14 +105,20 @@ describe('refused in an app with the kit installed', () => {
   const loop = CLOCK.split('; ').join('\n');
   const file = (name: string, runner: string, body: string) => `import { test } from '${runner}';\nconsole.log('${name} loaded');\ntest('${name}', () => {\n${body}\nconsole.log('${name} ran');\n});\n`;
   beforeAll(() => {
+    // A name of its own, since the start-up file keeps this app's temporary files in /tmp/<name>-tests, removed after.
+    const name = `clock-waits-app-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+    made.push(`/tmp/${name}-tests`);
     app = folder({
-      'package.json': '{ "name": "clock-waits-app", "type": "module" }\n',
+      'package.json': `{ "name": "${name}", "type": "module", "imports": { "#helpers/*": "./server/*.ts" } }\n`,
+      'tsconfig.json': '{ "compilerOptions": { "paths": { "@/*": ["./server/*"] } } }\n',
       'bunfig.toml': '[test]\npreload = ["app-kit/testing/start-up"]\n',
       '.oxlintrc.json': '{ "jsPlugins": ["app-kit/testing/clock-waits/oxlint"], "rules": { "app-kit/clock-waits": "error" } }\n',
       'server/a.test.ts': file('a', 'bun:test', loop),
       'server/b-harness.ts': `console.log('harness loaded');\nexport function later() {\n${loop}\n}\n`,
       'server/b.test.ts': `import { later } from './b-harness';\n${file('b', 'bun:test', 'later();')}`,
       'server/c.test.ts': file('c', 'bun:test', ''),
+      'server/d.test.ts': `import { later } from '@/b-harness';\n${file('d', 'bun:test', 'later();')}`,
+      'server/e.test.ts': `import { later } from '#helpers/b-harness';\n${file('e', 'bun:test', 'later();')}`,
       'server/later.ts': `export function later() {\n${loop}\n}\n`,
     });
     // Copied, not linked: Node reads TypeScript through a link, since the file's real place is outside node_modules.
@@ -121,7 +127,6 @@ describe('refused in an app with the kit installed', () => {
     cpSync(join(kit, 'package.json'), join(modules, 'app-kit', 'package.json'));
     cpSync(join(kit, 'testing'), join(modules, 'app-kit', 'testing'), { recursive: true });
     symlinkSync(join(kit, 'node_modules', 'oxlint'), join(modules, 'oxlint'));
-    made.push('/tmp/clock-waits-app-tests');
   });
 
   /** One command in the app, with what it printed. */
@@ -140,6 +145,15 @@ describe('refused in an app with the kit installed', () => {
       expect(output).toMatch(says('server/b-harness.ts:4'));
       expect(output).toContain('c ran');
       expect(output).not.toMatch(/a loaded|harness loaded|b ran/);
+    }
+  }, 15_000);
+
+  test('a harness imported by an alias, of tsconfig.json or package.json, is refused too', async () => {
+    for (const name of ['d', 'e']) {
+      const { code, output } = await run(['bun', 'test', `./server/${name}.test.ts`]);
+      expect(code).not.toBe(0);
+      expect(output).toMatch(says('server/b-harness.ts:4'));
+      expect(output).not.toMatch(/harness loaded|(?:d|e) ran/);
     }
   }, 15_000);
 
