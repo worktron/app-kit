@@ -79,6 +79,10 @@ const FILES: Record<string, { mode: string; text: string | Buffer } | { submodul
   'package.json': { mode: '100644', text: JSON.stringify({ scripts: { icons: 'app-kit icons --toolbar-color "#333333"' }, dependencies: { 'react-router': '^7.18.1' }, 'app-kit': { 'mac-release': '.' } }) },
   '.github/workflows/windows-release.yml': { mode: '100644', text: 'jobs:\n  build:\n    runs-on: windows-latest\n' },
   '.github/workflows/test.yml': { mode: '100644', text: 'jobs:\n  test:\n    runs-on: [ "windows-2025" ]\n' },
+  // Browser tests and a lint, which the clock check's entries apply to: the settings name a setup file that calls the check.
+  'playwright.config.ts': { mode: '100644', text: "import { defineConfig } from '@playwright/test';\nexport default defineConfig({ testDir: 'e2e', globalSetup: './e2e/global-setup.ts' });\n" },
+  'e2e/global-setup.ts': { mode: '100644', text: "import refuseClockWaits from 'app-kit/testing/clock-waits/playwright';\nexport default (config) => refuseClockWaits(config);\n" },
+  '.oxlintrc.json': { mode: '100644', text: JSON.stringify({ jsPlugins: ['app-kit/testing/clock-waits/oxlint'], rules: { 'app-kit/clock-waits': 'error' } }) },
   // The path rules' edges, each holding every kind of line.
   'node_modules/kit/index.ts': { mode: '100644', text: EVERY_KIND },
   'packages/web/node_modules/kit/index.js': { mode: '100644', text: EVERY_KIND },
