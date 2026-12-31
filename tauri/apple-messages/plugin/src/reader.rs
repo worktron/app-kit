@@ -151,6 +151,10 @@ impl Contacts {
             Ok(entries) => {
                 for entry in entries {
                     let entry = entry.map_err(|e| format!("Sources: {e}"))?;
+                    // Each account is a folder. A plain file is a stray, such as the .DS_Store Finder leaves.
+                    if entry.file_type().map_err(|e| format!("{}: {e}", entry.path().display()))?.is_file() {
+                        continue;
+                    }
                     files.push(entry.path().join("AddressBook-v22.abcddb"));
                 }
             }
@@ -802,6 +806,17 @@ mod tests {
         let unchecked = Contacts::load(&root);
         std::fs::set_permissions(&account, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(unchecked.is_err(), "a database that cannot be checked is not absent");
+    }
+
+    #[test]
+    fn a_stray_file_among_the_accounts_is_ignored() {
+        let root = tempdir("contacts-stray");
+        contacts_fixture(&root, true);
+        // Finder leaves one in every folder a person opens.
+        std::fs::write(root.join("Sources/.DS_Store"), b"Bud1").unwrap();
+        let c = Contacts::load(&root).unwrap();
+        assert_eq!(c.lookup("+12015550134"), Some(Some("Priya Raman".into())));
+        assert_eq!(c.lookup("+12015550177"), None, "a stranger is no contact");
     }
 
     #[test]
