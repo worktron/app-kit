@@ -19,9 +19,20 @@ import { dirname, join } from 'node:path';
 
 /** The note of the tools every plugin last passed with, under the home folder. */
 export const BUILT_WITH = 'Library/Caches/app-kit/plugins-built-with';
-/** The files outside its folder that a plugin's build or tests read. test/plugins-to-build.test.ts finds them in the sources and holds this list to them. */
+/**
+ * The files outside its folder that a plugin's build or tests read, a page its tests bundle included, whose imports count
+ * as far as they stay in the piece's own folder: the code in web/ has its own tests, and would build the plugin for most
+ * branches. test/plugins-to-build.test.ts finds them in the sources and holds this list to them.
+ */
 export const READS_OUTSIDE: Record<string, string[]> = {
-  'tauri/window/plugin': ['tauri/window/start/index.html', 'tauri/window/start/settings.html', 'test/fixtures/mac-release/latest.json'],
+  'tauri/window/plugin': [
+    'tauri/window/index.ts',
+    'tauri/window/lines.tsx',
+    'tauri/window/names.ts',
+    'tauri/window/start/index.html',
+    'tauri/window/start/settings.html',
+    'test/fixtures/mac-release/latest.json',
+  ],
 };
 /** The scripts that decide how every plugin is built. */
 export const BUILT_BY = ['scripts/gates.sh', 'scripts/plugins-to-build.ts', 'scripts/rust-build-folder.ts'];

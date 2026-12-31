@@ -8,12 +8,15 @@
 //! macOS lists the open windows. Close Window, Minimize and the rest of macOS's own items are macOS's, with its shortcuts
 //! and its handling. The plugin carries out the zoom in the main window, and Reload, Back and Forward in the window in
 //! front (front.rs); Settings, Sign Out and a Find… handed to
-//! the page are the page's, which the window brings forward and tells (`MENU_EVENT`), unless the app asks for the kit's
+//! the page are the page's, which the window brings forward and tells (`MENU_EVENT`), keeping Settings and Sign Out ten
+//! seconds for a page still loading (`KeptChoice`), unless the app asks for the kit's
 //! own Settings window (`settings_window`, settings.rs), which the plugin opens.
 //! The page's names are tauri/window/names.ts's, and test/tauri-window.test.ts holds them to it.
 
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::menu::{AboutMetadata, Menu, MenuBuilder, MenuItem, MenuItemBuilder, SubmenuBuilder, WINDOW_SUBMENU_ID};
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::{AppHandle, Manager, Runtime, Webview};
 
 /// The window event that hands the page a menu item it carries out, with the item's name as its detail.
 const MENU_EVENT: &str = "app-kit-menu";
@@ -21,6 +24,13 @@ const MENU_EVENT: &str = "app-kit-menu";
 const SETTINGS: &str = "settings";
 const SIGN_OUT: &str = "sign-out";
 const FIND: &str = "find";
+/// The flag that holds Settings or Sign Out for a page that was still loading as it was chosen, and the window event that
+/// tells a page which has begun to listen since.
+const MENU_KEPT_FLAG: &str = "__APP_KIT_MENU_KEPT__";
+const MENU_KEPT_EVENT: &str = "app-kit-menu-kept";
+/// How long a choice is kept for a page still loading. After it the choice is forgotten, so nobody is signed out long
+/// after they asked.
+const KEPT_FOR: Duration = Duration::from_secs(10);
 
 const SETTINGS_ITEM: &str = "app-kit-settings";
 /// Settings… when it opens the kit's own Settings window rather than going to the page.
@@ -242,6 +252,147 @@ pub(crate) fn page_script(command: &str) -> String {
     format!("window.dispatchEvent(new CustomEvent({MENU_EVENT:?}, {{ detail: {command:?} }}));")
 }
 
+/// Settings or Sign Out, the last one chosen, with when: a page hears `MENU_EVENT` only once its code listens, so one
+/// chosen while the page loads, or while the start page still waits for the site, would do nothing. It is put on the page
+/// as it is chosen, and on each page that loads in the ten seconds after, and the page takes it once (index.ts). The
+/// window is not told that it did, so a page on a kit older than this, which never reads it, is never handed one twice.
+#[derive(Default)]
+pub(crate) struct KeptChoice(Mutex<Option<Kept>>);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Kept {
+    command: &'static str,
+    /// When it was chosen, by which a page knows a choice it took already.
+    chosen: SystemTime,
+    /// Whether no page has been handed it yet, since the one there as it was chosen was about to be replaced, as after
+    /// Reload with the site slow to answer: what that page did with it would go with the page.
+    waiting: bool,
+}
+
+/// What becomes of a choice waiting for a page, each time the window looks (`KeptChoice::look`).
+#[derive(Debug, PartialEq, Eq)]
+enum Look {
+    /// The next page is still on its way.
+    Wait,
+    /// None came, so the page that stayed is handed it.
+    HandOver,
+    /// Its ten seconds are over, and it is forgotten.
+    Forgotten,
+    /// A page has it, or another choice took its place.
+    Over,
+}
+
+impl KeptChoice {
+    /// Keeps `command`, chosen at `now`, in place of any kept before it; `waiting` when the page there is about to go.
+    fn keep(&self, command: &'static str, now: SystemTime, waiting: bool) {
+        *self.0.lock().unwrap() = Some(Kept { command, chosen: now, waiting });
+    }
+
+    /// Forgets the choice kept, and answers the script that takes it off the page.
+    fn forget(&self) -> String {
+        *self.0.lock().unwrap() = None;
+        format!("window.{MENU_KEPT_FLAG} = null;")
+    }
+
+    /// The choice kept, for a page that begins at `now`, while it is not ten seconds old.
+    fn for_page(&self, now: SystemTime) -> Option<(&'static str, SystemTime)> {
+        let mut kept = self.0.lock().unwrap();
+        let kept = kept.as_mut().filter(|kept| kept.lives(now))?;
+        kept.waiting = false;
+        Some((kept.command, kept.chosen))
+    }
+
+    /// Looks at the choice made at `chosen` while it waits for a page. `stayed` says that no page has been on its way for
+    /// two looks in a row: one that arrives between them has begun, and taken the choice, by the second.
+    fn look(&self, chosen: SystemTime, now: SystemTime, stayed: bool) -> Look {
+        let mut kept = self.0.lock().unwrap();
+        let Some(kept) = kept.as_mut().filter(|kept| kept.chosen == chosen && kept.waiting) else { return Look::Over };
+        if !kept.lives(now) {
+            kept.waiting = false;
+            return Look::Forgotten;
+        }
+        if !stayed {
+            return Look::Wait;
+        }
+        kept.waiting = false;
+        Look::HandOver
+    }
+}
+
+impl Kept {
+    fn lives(&self, now: SystemTime) -> bool {
+        now.duration_since(self.chosen).is_ok_and(|age| age < KEPT_FOR)
+    }
+}
+
+/// How far along WebKit says a load is until its page takes the place of the one before it.
+const NOT_ARRIVED: f64 = 0.1;
+
+/// Whether the page in `window` is about to be replaced: another is loading and the site has not answered with it. Called
+/// on the main thread, where the window answers before this goes on.
+fn leaving<R: Runtime>(window: &tauri::WebviewWindow<R>) -> bool {
+    let (sent, answer) = std::sync::mpsc::channel();
+    let _ = window.with_webview(move |platform| {
+        use objc2::msg_send;
+        use objc2::runtime::AnyObject;
+        // SAFETY: the WKWebView, held by wry for as long as this closure runs; the pointer is not kept past it.
+        let Some(view) = (unsafe { (platform.inner() as *const AnyObject).as_ref() }) else { return };
+        let (loading, progress): (bool, f64) = unsafe { (msg_send![view, isLoading], msg_send![view, estimatedProgress]) };
+        let _ = sent.send(loading && progress <= NOT_ARRIVED);
+    });
+    answer.try_recv().unwrap_or(false)
+}
+
+/// How often the window looks whether the page a choice waits for is still on its way.
+const LOOK_EVERY: Duration = Duration::from_millis(100);
+
+/// Follows `command`, chosen at `chosen` while the main window's page was about to be replaced, until the page that
+/// replaces it is handed it (`page_began`). When none comes, as with the site out of reach, the page that stayed is.
+fn follow<R: Runtime>(app: &AppHandle<R>, command: &'static str, chosen: SystemTime) {
+    log::info!("{command} waits for the page on its way to the window");
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let mut left_before = true;
+        loop {
+            std::thread::sleep(LOOK_EVERY);
+            let (sent, answer) = std::sync::mpsc::channel();
+            let looking = app.clone();
+            let asked = app.run_on_main_thread(move || {
+                let Some(window) = looking.get_webview_window(crate::MAIN) else { return };
+                let leaves = leaving(&window);
+                let look = looking.state::<KeptChoice>().look(chosen, SystemTime::now(), !leaves && !left_before);
+                if look == Look::HandOver {
+                    log::info!("no page came, so {command} goes to the one still in the window");
+                    let _ = window.eval(format!("{} {}", kept_script(command, chosen), page_script(command)));
+                }
+                if look == Look::Forgotten {
+                    log::info!("no page came in ten seconds, so {command} is forgotten");
+                }
+                let _ = sent.send((leaves, look));
+            });
+            // With no answer the window or the app is gone.
+            let Some((leaves, Look::Wait)) = asked.ok().and_then(|()| answer.recv().ok()) else { return };
+            left_before = leaves;
+        }
+    });
+}
+
+/// The script that puts `command`, chosen at `chosen`, on the page, with its times in milliseconds since 1970 as the
+/// page's own clock gives them.
+fn kept_script(command: &str, chosen: SystemTime) -> String {
+    let chosen = chosen.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+    let until = chosen + KEPT_FOR.as_millis();
+    format!("window.{MENU_KEPT_FLAG} = {{ item: {command:?}, chosen: {chosen}, until: {until} }};")
+}
+
+/// A page has begun to load in the main window: Settings or Sign Out chosen in the ten seconds before is put on it, and it
+/// is told, since its code may listen by the time this reaches it.
+pub(crate) fn page_began<R: Runtime>(webview: &Webview<R>) {
+    let Some((command, chosen)) = webview.app_handle().try_state::<KeptChoice>().and_then(|kept| kept.for_page(SystemTime::now())) else { return };
+    log::info!("{command} was chosen just before this page began to load, keeping it there in case no page took it");
+    let _ = webview.eval(format!("{} window.dispatchEvent(new Event({MENU_KEPT_EVENT:?}));", kept_script(command, chosen)));
+}
+
 /// Which way Back or Forward moves the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Way {
@@ -319,6 +470,10 @@ fn go<R: Runtime>(window: &tauri::WebviewWindow<R>, way: Way) {
 pub(crate) fn menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
     if id == SETTINGS_WINDOW_ITEM {
         log::info!("Settings chosen from the menu, opening the kit's Settings window");
+        // Only the last of two choices happens, so a Sign Out no page has taken yet is forgotten.
+        if let (Some(kept), Some(window)) = (app.try_state::<KeptChoice>(), app.get_webview_window(crate::MAIN)) {
+            let _ = window.eval(kept.forget());
+        }
         crate::settings::open_after_event(app);
         return;
     }
@@ -349,8 +504,19 @@ pub(crate) fn menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
     if command == FIND {
         // Sent ahead of the script, which runs after it: both reach the web view in the order sent.
         crate::find::close_for_the_page(&window);
+        let _ = window.eval(page_script(command));
+        return;
     }
-    let _ = window.eval(page_script(command));
+    let (chosen, waiting) = (SystemTime::now(), leaving(&window));
+    if let Some(kept) = app.try_state::<KeptChoice>() {
+        kept.keep(command, chosen, waiting);
+        if waiting {
+            follow(app, command, chosen);
+            return;
+        }
+    }
+    // Kept first, on the page before the page hears of it, so a page that listens takes it and none takes it again.
+    let _ = window.eval(format!("{} {}", kept_script(command, chosen), page_script(command)));
 }
 
 #[cfg(test)]
@@ -496,6 +662,54 @@ mod tests {
         });
         assert_eq!(lines.0, [crate::MAIN.to_string()]);
         assert!(!lines.1.iter().any(|line| line.contains("chosen") || line.contains("zoomed")), "{:?}", lines.1);
+    }
+
+    #[test]
+    fn the_last_of_settings_and_sign_out_is_kept_ten_seconds_for_a_page_still_loading() {
+        let at = |millis: u64| UNIX_EPOCH + Duration::from_millis(millis);
+        let kept = KeptChoice::default();
+        assert_eq!(kept.for_page(at(1_000)), None);
+        kept.keep(SIGN_OUT, at(1_000), false);
+        assert_eq!(kept_script(SIGN_OUT, at(1_000)), r#"window.__APP_KIT_MENU_KEPT__ = { item: "sign-out", chosen: 1000, until: 11000 };"#);
+        assert_eq!(kept.for_page(at(1_000)), Some((SIGN_OUT, at(1_000))));
+        kept.keep(SETTINGS, at(4_000), false);
+        assert_eq!(kept.for_page(at(13_999)), Some((SETTINGS, at(4_000))), "the last one alone, with its own ten seconds");
+        assert_eq!(kept.for_page(at(14_000)), None, "ten seconds on it is forgotten");
+        kept.keep(SIGN_OUT, at(20_000), false);
+        assert_eq!(kept.forget(), "window.__APP_KIT_MENU_KEPT__ = null;");
+        assert_eq!(kept.for_page(at(20_001)), None);
+    }
+
+    #[test]
+    fn one_chosen_as_the_page_was_about_to_go_waits_for_the_next_page_or_goes_to_the_one_that_stayed() {
+        let at = |millis: u64| UNIX_EPOCH + Duration::from_millis(millis);
+        let kept = KeptChoice::default();
+        kept.keep(SIGN_OUT, at(1_000), true);
+        assert_eq!(kept.look(at(1_000), at(1_100), false), Look::Wait);
+        assert_eq!(kept.for_page(at(1_150)), Some((SIGN_OUT, at(1_000))));
+        assert_eq!(kept.look(at(1_000), at(1_200), true), Look::Over, "the page that came has it");
+
+        kept.keep(SIGN_OUT, at(2_000), true);
+        assert_eq!(kept.look(at(2_000), at(2_200), true), Look::HandOver);
+        assert_eq!(kept.look(at(2_000), at(2_300), true), Look::Over, "handed over once");
+
+        kept.keep(SIGN_OUT, at(3_000), true);
+        kept.keep(SETTINGS, at(3_050), true);
+        assert_eq!(kept.look(at(3_000), at(3_100), true), Look::Over, "only the last one chosen happens");
+        assert_eq!(kept.look(at(3_050), at(13_050), true), Look::Forgotten);
+    }
+
+    #[test]
+    fn the_kits_settings_window_chosen_after_sign_out_forgets_it() {
+        // The mocked runtime loads no page, so this holds what the window keeps; tests/kept_choice.rs holds what a page
+        // does with it.
+        let kept = choose_from_menu(SIGN_OUT_ITEM, |_| {}, |app, _| {
+            let kept = || app.state::<KeptChoice>().for_page(SystemTime::now()).map(|(command, _)| command);
+            let before = kept();
+            menu_event(app, SETTINGS_WINDOW_ITEM);
+            Some((before, kept()))
+        });
+        assert_eq!(kept, (Some(SIGN_OUT), None));
     }
 
     #[test]

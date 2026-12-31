@@ -59,6 +59,8 @@ import {
   MAC_RELEASE_VARIABLE,
   OPEN_AT_LOGIN_COMMANDS,
   BRING_FORWARD_COMMAND,
+  MENU_KEPT_EVENT,
+  MENU_KEPT_FLAG,
   OPEN_AT_LOGIN_STATES,
   OPEN_HOST,
   openAppLink,
@@ -80,6 +82,8 @@ afterEach(() => {
   delete page[FULL_SCREEN_FLAG];
   delete page[NEWER_BUILD_FLAG];
   delete page[UPDATE_FLAG];
+  delete page[MENU_KEPT_FLAG];
+  sessionStorage.clear();
   delete page.__TAURI_INTERNALS__;
 });
 
@@ -123,6 +127,10 @@ test("the Mac menu hands the page Settings, Sign Out and Find under the names it
   expect(constant(rust, 'SETTINGS')).toBe(MENU_SETTINGS);
   expect(constant(rust, 'SIGN_OUT')).toBe(MENU_SIGN_OUT);
   expect(constant(rust, 'FIND')).toBe(MENU_FIND);
+  expect(constant(rust, 'MENU_KEPT_FLAG')).toBe(MENU_KEPT_FLAG);
+  expect(constant(rust, 'MENU_KEPT_EVENT')).toBe(MENU_KEPT_EVENT);
+  // What the hook reads of the choice kept, as the Rust writes it.
+  expect(rust).toContain('{{ item: {command:?}, chosen: {chosen}, until: {until} }}');
 });
 
 test("the menu check's lines are the words the release's judge reads, and each kit item's line is one the kit logs", () => {
@@ -392,6 +400,65 @@ test("a page with its own search hears Find… under its own name, and the other
   });
   choose(MENU_FIND);
   expect(chosen).toEqual(['find']);
+});
+
+/** What the Mac window does as Settings… or Sign Out is chosen: keeps it on the page, then hands it over. */
+function chooseKept(item: string, chosen: number) {
+  page[MENU_KEPT_FLAG] = { item, chosen, until: chosen + 10_000 };
+  window.dispatchEvent(new CustomEvent(MENU_EVENT, { detail: item }));
+}
+
+/** What the Mac window does as a page loads within ten seconds of the choice. */
+function keepAgain(item: string, chosen: number) {
+  page[MENU_KEPT_FLAG] = { item, chosen, until: chosen + 10_000 };
+  window.dispatchEvent(new Event(MENU_KEPT_EVENT));
+}
+
+test('a menu item chosen before the page listened runs once it does, and only once', () => {
+  const signedOut: string[] = [];
+  const listen = (name: string) => renderHook(() => useWindowMenu(MENU_SIGN_OUT, () => signedOut.push(name)));
+  const chosen = Date.now();
+  chooseKept(MENU_SIGN_OUT, chosen);
+  listen('first page');
+  expect(signedOut).toEqual(['first page']);
+  // The page reloads, as after signing out, and the window, which cannot know it was taken, keeps it there again.
+  cleanup();
+  keepAgain(MENU_SIGN_OUT, chosen);
+  listen('second page');
+  keepAgain(MENU_SIGN_OUT, chosen);
+  expect(signedOut).toEqual(['first page']);
+  // Chosen again, with the page listening, it runs again, once, and not on the page after.
+  chooseKept(MENU_SIGN_OUT, chosen + 5000);
+  expect(signedOut).toEqual(['first page', 'second page']);
+  cleanup();
+  keepAgain(MENU_SIGN_OUT, chosen + 5000);
+  listen('third page');
+  expect(signedOut).toEqual(['first page', 'second page']);
+});
+
+test('a menu item kept on a page that already listens, which loaded after it was chosen, runs there', () => {
+  let settings = 0;
+  renderHook(() => useWindowMenu(MENU_SETTINGS, () => settings++));
+  keepAgain(MENU_SETTINGS, Date.now());
+  expect(settings).toBe(1);
+});
+
+test('only the last of two menu items chosen while the page loads runs', () => {
+  const ran: string[] = [];
+  chooseKept(MENU_SIGN_OUT, Date.now() - 1000);
+  chooseKept(MENU_SETTINGS, Date.now());
+  renderHook(() => {
+    useWindowMenu(MENU_SIGN_OUT, () => ran.push('sign-out'));
+    useWindowMenu(MENU_SETTINGS, () => ran.push('settings'));
+  });
+  expect(ran).toEqual(['settings']);
+});
+
+test('a menu item chosen ten seconds before the page listened is forgotten', () => {
+  let signedOut = 0;
+  chooseKept(MENU_SIGN_OUT, Date.now() - 10_000);
+  renderHook(() => useWindowMenu(MENU_SIGN_OUT, () => signedOut++));
+  expect(signedOut).toBe(0);
 });
 
 // The Rust registers the Kotlin half by its package and class name, which Tauri's Android build finds only if they match

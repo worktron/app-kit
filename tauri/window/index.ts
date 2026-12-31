@@ -4,6 +4,8 @@ import {
   FULL_SCREEN_FLAG,
   MENU_EVENT,
   MENU_FIND,
+  MENU_KEPT_EVENT,
+  MENU_KEPT_FLAG,
   MENU_SETTINGS,
   MENU_SIGN_OUT,
   NEWER_BUILD_EVENT,
@@ -24,7 +26,8 @@ import {
  * loads or listens late still knows: whether the window is in full screen, where its close, minimize and zoom buttons
  * hide; whether a newer build of the app is installed, for the page to offer a restart into it; and where an update from the
  * app's releases stands, for the page to offer Update. Outside the Mac window none is ever set. It also hands the page
- * the menu items that are the page's, Settings…, Sign Out, and Find… for a page with its own search.
+ * the menu items that are the page's, Settings…, Sign Out, and Find… for a page with its own search, and keeps the first
+ * two for ten seconds for a page that is still loading.
  */
 
 export {
@@ -178,18 +181,62 @@ export { UpdateLine, useUpdate, updateMessage, takeUpdate, restartsTheApp, mayRe
 /** A menu item the page carries out: Settings…, Sign Out, or Find… for a page with its own search. */
 export type WindowMenuItem = typeof MENU_SETTINGS | typeof MENU_SIGN_OUT | typeof MENU_FIND;
 
+/** Where the choice a page has taken is noted, by its item and when it was chosen, so the page after it leaves it alone. */
+const KEPT_TAKEN_KEY = 'app-kit-menu-taken';
+/** The same, for a page where session storage is blocked: it lasts until the page reloads. */
+let keptTaken: string | null = null;
+
+function lastTaken(): string | null {
+  try {
+    return sessionStorage.getItem(KEPT_TAKEN_KEY) ?? keptTaken;
+  } catch {
+    return keptTaken;
+  }
+}
+
+/**
+ * Takes `item` if it is the choice the window keeps, made in the last ten seconds and not taken by this page or one
+ * before it, and says whether it did.
+ */
+function takeKept(item: WindowMenuItem): boolean {
+  const kept = read(MENU_KEPT_FLAG) as { item?: unknown; chosen?: unknown; until?: unknown } | null | undefined;
+  if (kept?.item !== item || typeof kept.until !== 'number' || Date.now() >= kept.until) return false;
+  const choice = `${item} ${kept.chosen}`;
+  if (lastTaken() === choice) return false;
+  keptTaken = choice;
+  try {
+    sessionStorage.setItem(KEPT_TAKEN_KEY, choice);
+  } catch {
+    // Blocked: the page remembers it until it reloads.
+  }
+  return true;
+}
+
 /**
  * Runs `act` each time `item` is chosen from the Mac window's menu, which `AppMenu` builds with `.settings()`,
- * `.sign_out()` or `.find_handed_to_page()`. The window has already come forward. Outside the Mac window it never runs.
+ * `.sign_out()` or `.find_handed_to_page()`. The window has already come forward. Settings… or Sign Out chosen while the
+ * page was still loading runs as soon as this hook does, if that is within ten seconds, and only the last one chosen.
+ * Outside the Mac window it never runs.
  */
 export function useWindowMenu(item: WindowMenuItem, act: () => void): void {
   const latest = useRef(act);
   latest.current = act;
   useEffect(() => {
     const listener = (event: Event) => {
-      if ((event as CustomEvent<unknown>).detail === item) latest.current();
+      if ((event as CustomEvent<unknown>).detail !== item) return;
+      takeKept(item);
+      latest.current();
     };
+    const keptListener = () => {
+      if (takeKept(item)) latest.current();
+    };
+    // The item may have been chosen before this listened, on this page or the one before it.
+    keptListener();
     window.addEventListener(MENU_EVENT, listener);
-    return () => window.removeEventListener(MENU_EVENT, listener);
+    window.addEventListener(MENU_KEPT_EVENT, keptListener);
+    return () => {
+      window.removeEventListener(MENU_EVENT, listener);
+      window.removeEventListener(MENU_KEPT_EVENT, keptListener);
+    };
   }, [item]);
 }

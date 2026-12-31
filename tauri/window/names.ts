@@ -77,6 +77,15 @@ export const MENU_SIGN_OUT = 'sign-out';
 export const MENU_FIND = 'find';
 
 /**
+ * The flag the Mac window sets as Settings… or Sign Out is chosen, and again as each page loads in the ten seconds after,
+ * with the event it dispatches then (plugin/src/menu.rs): `{ item, chosen, until }`, the item and when it was chosen and
+ * is forgotten, in milliseconds since 1970. A page that was still loading when the item was chosen takes it from here
+ * once it listens. A page on a kit older than this never reads it, and hears `MENU_EVENT` alone.
+ */
+export const MENU_KEPT_FLAG = '__APP_KIT_MENU_KEPT__';
+export const MENU_KEPT_EVENT = 'app-kit-menu-kept';
+
+/**
  * Where the window hands the kit's start page its settings before the page's script runs (Site::start_page_window):
  * `{ address, health, name, background, text }`, the site's address, its health route's path, the app's name and its
  * two colors, and `mayRestart: true` for an app that works in the background on Windows, whose start page then answers

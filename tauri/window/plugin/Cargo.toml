@@ -101,6 +101,11 @@ harness = false
 name = "find"
 harness = false
 
+# tests/kept_choice.rs chooses Settings and Sign Out while a real web view loads, which macOS runs only on the main thread.
+[[test]]
+name = "kept_choice"
+harness = false
+
 # tests/open_link.rs sends the app's open link to a real window, which macOS runs only on the main thread.
 [[test]]
 name = "open_link"

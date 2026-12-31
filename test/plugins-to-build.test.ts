@@ -150,6 +150,20 @@ test('every file a plugin reads outside its folder is listed, and no other', () 
         if (!read.startsWith(`${plugin}/`)) outside.add(read);
       }
     }
+    // A page the tests bundle, and what it imports from the piece's folder, whose own imports are followed in turn.
+    const piece = dirname(plugin);
+    const pages = listed.filter((path) => path.startsWith(`${plugin}/`) && /\.tsx?$/.test(path) && existsSync(join(kit, path)));
+    for (const page of pages) {
+      for (const [, imported] of readFileSync(join(kit, page), 'utf8').matchAll(/\bfrom '(\.\.?\/[^'\n]*)'/g)) {
+        const named = relative(kit, join(kit, dirname(page), imported!));
+        if (!named.startsWith(`${piece}/`)) continue;
+        const read = ['', '.ts', '.tsx'].map((end) => named + end).find((path) => listed.includes(path));
+        if (!read) throw new Error(`${page} imports ${imported}, which is no file git holds`);
+        if (pages.includes(read)) continue;
+        pages.push(read);
+        outside.add(read);
+      }
+    }
     if (outside.size) found[plugin] = [...outside].sort();
   }
   expect(found).toEqual(READS_OUTSIDE);

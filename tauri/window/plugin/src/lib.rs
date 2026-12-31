@@ -530,6 +530,7 @@ impl Site {
                     });
                     full_screen::follow(app);
                     app.manage(settings::SettingsState::default());
+                    app.manage(menu::KeptChoice::default());
                     // After the log plugin's setup, so the first launch's line reaches the log.
                     login_item::ready(app);
                     updates::start(app, program, timing);
@@ -569,6 +570,10 @@ impl Site {
                     }
                     #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "windows")))]
                     let _ = &for_load;
+                }
+                #[cfg(target_os = "macos")]
+                if on_main(webview.label()) && payload.event() == PageLoadEvent::Started {
+                    menu::page_began(webview);
                 }
                 // The label a page's window.open reads to bring this window forward (`OPEN_BY_NAME_SCRIPT`).
                 #[cfg(any(target_os = "macos", target_os = "windows"))]
