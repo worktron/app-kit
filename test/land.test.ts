@@ -284,11 +284,11 @@ test('while the version is 0.x, minor raises the middle number and patch the las
 test('two branches marked minor, the second landing while the first runs its gates, become 0.6.0 and 0.7.0, each tagged on main', async () => {
   const { dir, work, origin, git } = await scratch();
   const tree = await branch(work, 'slow', release('The slow change', 'minor'), 'slow.txt', join(dir, 'slow'));
-  let gateRuns = 0;
+  const ran: string[] = [];
   let fast: string | undefined;
   const { outcome: slow, lines } = await landIn(tree, {
-    runGates: async () => {
-      if (gateRuns++ === 0) {
+    runGates: async (_, what) => {
+      if (ran.push(what) === 1) {
         fast = await importCommit(
           origin,
           'refs/heads/main',
@@ -303,8 +303,8 @@ test('two branches marked minor, the second landing while the first runs its gat
   });
 
   expect(slow).toMatchObject({ landed: true, version: '0.7.0' });
+  expect(ran).toEqual(['all', 'all']);
   if (!fast || !slow.landed) throw new Error('the slow change should land after the fast one');
-  expect(gateRuns).toBe(2);
   expect(lines.some((line) => line.startsWith('another landing moved main'))).toBe(true);
   const main = slow.sha;
   const [refs, head, [version, change, packageText, readme, changes], changed] = await Promise.all([
@@ -328,6 +328,76 @@ test('two branches marked minor, the second landing while the first runs its gat
   expect(changed.split('\n').sort()).toEqual(['CHANGES.md', 'README.md', 'package.json']);
   // Each minor change's Apps line under its own version, the later one first.
   expect(changes).toBe(`${CHANGES_HEADING}\n\n## v0.7.0\n\nUrgency: next round\n\n- The slow change\n\n## v0.6.0\n\nUrgency: next round\n\n- The fast change\n`);
+});
+
+test('a ticket filed while the gates run does not run them again: the version lands on top of it, tagged', async () => {
+  const { work } = await scratch();
+  await branch(work, 'change', release('A change', 'patch'));
+  const ran: string[] = [];
+  let ticket: string | undefined;
+  // One try, so the ticket would end the landing if the round after it counted as another.
+  const { outcome } = await landIn(work, {
+    tries: 1,
+    runGates: async (_, what) => {
+      ran.push(what);
+      if (what === 'all') ticket = await moveMain(work, '.claude/plans/backlog.md', 'A ticket\n');
+      return true;
+    },
+  });
+
+  expect(ran).toEqual(['all', 'plans']);
+  expect(outcome).toMatchObject({ landed: true, version: '0.5.1' });
+  if (!outcome.landed) throw new Error('the change should land after the ticket');
+  const [refs, [change]] = await Promise.all([refsOnGitHub(work), objects(work, [`${outcome.sha}~1`])]);
+  expect(refs['refs/heads/main']).toBe(outcome.sha);
+  expect(tagsOf(refs)).toEqual({ 'v0.5.0': expect.any(String), 'v0.5.1': outcome.sha });
+  expect(change).toContain(`\nparent ${ticket}\n`);
+});
+
+test('code that lands under the last try stops the landing with nothing pushed and the branch as it was', async () => {
+  const { work } = await scratch();
+  await branch(work, 'change', release('A change', 'patch'));
+  const { sha: before } = await headOf(work);
+  const ran: string[] = [];
+  let theirs: string | undefined;
+  const { outcome } = await landIn(work, {
+    tries: 1,
+    runGates: async (_, what) => {
+      ran.push(what);
+      theirs = await moveMain(work, 'elsewhere.txt', "Another thread's file\n");
+      return true;
+    },
+  });
+
+  expect(ran).toEqual(['all']);
+  expect(outcome).toEqual({ landed: false, reason: 'main moved under each of 1 tries; land again' });
+  const [refs, head] = await Promise.all([refsOnGitHub(work), headOf(work)]);
+  expect(refs['refs/heads/main']).toBe(theirs!);
+  expect(Object.keys(tagsOf(refs))).toEqual(['v0.5.0']);
+  expect(head).toEqual({ branch: 'change', sha: before });
+});
+
+test('a ticket the public check refuses has the gates run again, and red gates push nothing', async () => {
+  const { work } = await scratch();
+  await branch(work, 'change', release('A change', 'patch'));
+  const { sha: before } = await headOf(work);
+  const ran: string[] = [];
+  let ticket: string | undefined;
+  const { outcome } = await landIn(work, {
+    runGates: async (_, what) => {
+      ran.push(what);
+      if (ran.length > 1) return false;
+      ticket = await moveMain(work, '.claude/plans/backlog.md', 'A ticket with a personal fact\n');
+      return true;
+    },
+  });
+
+  expect(ran).toEqual(['all', 'plans', 'all']);
+  expect(outcome).toEqual({ landed: false, reason: expect.stringContaining('the gates failed') });
+  const [refs, head] = await Promise.all([refsOnGitHub(work), headOf(work)]);
+  expect(refs['refs/heads/main']).toBe(ticket!);
+  expect(Object.keys(tagsOf(refs))).toEqual(['v0.5.0']);
+  expect(head).toEqual({ branch: 'change', sha: before });
 });
 
 // A landing refused and the one after its fix are each a test of their own, here and below: the first leaves everything as it

@@ -18,7 +18,9 @@
 //      stops the landing here, since the gates did not check it. Then one push of main and the tag, of the commit the
 //      gates checked, never forced, so it only moves main forward and adds no commit:
 //      every commit keeps Worktron as author and committer. Refused because another landing moved main: start again,
-//      up to three tries
+//      up to three full runs of the gates. When everything about to be pushed differs from what the gates passed only in
+//      .claude/plans, as when a ticket was filed meanwhile, only the check for personal facts runs again, and the gates
+//      do too only when that does not pass
 //   7. push the branch
 //   8. a release whose urgency is now: name the apps on this machine on an older version, and any checkout it could not
 //      read, in one line the landed reply quotes for the owner, who decides which to fix, then start
@@ -49,9 +51,9 @@ export type Outcome = { landed: true; sha: string; version?: string; urgency?: U
 export interface LandOptions {
   /** The checkout of the branch to land. */
   cwd: string
-  /** Runs the gates on the checkout as it will land; true when they pass. */
-  runGates?: (cwd: string) => Promise<boolean>
-  /** How many times to start again when another landing moves main first. */
+  /** Runs the gates on the checkout as it will land, or with 'plans' only the check that reads plan files; true when they pass. */
+  runGates?: (cwd: string, what: 'all' | 'plans') => Promise<boolean>
+  /** How many full runs of the gates to give a landing whose main keeps moving. */
   tries?: number
   /** Where each decision is said; the command prints it as a land-main: line. */
   log?: (line: string) => void
@@ -184,7 +186,9 @@ export function startUrgentTickets(outcome: Outcome, { metamax, kit, gitFolder, 
   return `urgent tickets: filing a catch-up ticket in each app behind v${version} after this landing; results in ${log}, again with ${again}`
 }
 
-const runGatesScript = async (cwd: string) => (await Bun.spawn(['bash', 'scripts/gates.sh', '--landing'], { cwd, stdio: ['inherit', 'inherit', 'inherit'] }).exited) === 0
+// Of the gates, only test/public.test.ts reads plan files: a ticket on main came past no gate, and a release publishes it.
+const runGatesScript = async (cwd: string, what: 'all' | 'plans') =>
+  (await Bun.spawn(what === 'all' ? ['bash', 'scripts/gates.sh', '--landing'] : ['bun', 'test', 'test/public.test.ts'], { cwd, stdio: ['inherit', 'inherit', 'inherit'] }).exited) === 0
 
 export async function land({ cwd, runGates = runGatesScript, tries = 3, log = () => {}, env = process.env, appsFolder, alone }: LandOptions): Promise<Outcome> {
   const run = async (command: string, ...args: string[]) => {
@@ -273,7 +277,12 @@ export async function land({ cwd, runGates = runGatesScript, tries = 3, log = ()
   if (!status.ok) throw new Error(`git status --porcelain --untracked-files=no: ${status.err}`)
   if (status.out) return stop('there are uncommitted changes; commit them first')
 
-  for (let attempt = 1; attempt <= tries; attempt++) {
+  /** The commit the gates last passed on, all of them. */
+  let gated: string | undefined
+  // Counts full runs of the gates, not rounds, so tickets never use up a try: a round that needs only the plan files'
+  // check goes on even after the last one.
+  let runs = 0
+  while (true) {
     // Not -q, which keeps the porcelain lines back too: the FETCH_HEAD line names the commit fetched as main, so no
     // second git asks for it, and the pin is what this fetch saw even if another worktree's fetch moves the shared ref.
     const fetched = await git('fetch', '--no-tags', '--porcelain', 'origin', 'main')
@@ -288,7 +297,7 @@ export async function land({ cwd, runGates = runGatesScript, tries = 3, log = ()
       must('diff', '--name-only', base, original),
       must('log', `${base}..${original}`, '--format=%(trailers:key=Release,valueonly)%x00%(trailers:key=Apps,valueonly,unfold)%x00%(trailers:key=Urgency,valueonly,unfold)%x00%B%x01'),
     ])
-    log(`main is at ${pin.slice(0, 7)}, version ${mainVersion}${attempt > 1 ? `, try ${attempt} of ${tries}` : ''}`)
+    log(`main is at ${pin.slice(0, 7)}, version ${mainVersion}${runs ? `, after ${runs} of ${tries} full runs of the gates` : ''}`)
 
     if (!(await tagOnGitHub(mainVersion))) {
       if (alone) return notAlone(`main's version ${mainVersion} has no tag on GitHub, and pushing it publishes a version, which waits for the owner's go`)
@@ -397,16 +406,30 @@ export async function land({ cwd, runGates = runGatesScript, tries = 3, log = ()
         log(`version ${mainVersion} becomes ${version}, with the README's install lines${forApps.lines.length ? ` and ${forApps.lines.length} Apps line${forApps.lines.length === 1 ? '' : 's'} in CHANGES.md` : ''}`)
       }
 
+      const spent = stop(`main moved under each of ${tries} tries; land again`)
       if (plansOnly) {
+        if (runs++ === tries) return spent
         log('the gates are skipped: only plan files change')
       } else {
-        const passed = await runGates(cwd)
+        const since = gated && (await must('diff', '--name-only', '--no-renames', gated, own)).split('\n').filter(Boolean)
+        let passed = false
+        if (since && since.every((path) => path.startsWith(PLANS))) {
+          log(`only plan files changed since the gates passed on ${gated?.slice(0, 7)}: ${since.join(', ') || 'none'}; checking them for personal facts`)
+          passed = await runGates(cwd, 'plans')
+          if (!passed) log('that check did not pass, so every gate runs again')
+        }
+        const all = !passed
+        if (all) {
+          if (runs++ === tries) return spent
+          passed = await runGates(cwd, 'all')
+        }
         const now = await here()
         const edited = now.changed.length ? `${now.changed.join(', ')} changed here while the gates ran` : ''
         if (!passed) return stop(`the gates failed on ${branch} rebased onto main${edited && `, though ${edited}, so they may have failed on that`}; ${branch} is back as it was, so fix it and land again`)
         if (edited) return stop(`${edited}, so what they checked is not what is here now; nothing landed and the edits are kept: commit them and land again`)
         if (now.at !== own) return stop(`the checkout moved to ${now.at.slice(0, 7)} while the gates ran, which they did not check; nothing landed`)
-        log('the gates passed')
+        if (all) gated = own
+        log(all ? 'the gates passed' : 'the plan files passed')
       }
 
       // Main and the tag move in one push that GitHub takes whole or not at all, so a refused tag never leaves main
@@ -469,7 +492,6 @@ export async function land({ cwd, runGates = runGatesScript, tries = 3, log = ()
       return outcome
     }
   }
-  return stop(`main moved under each of ${tries} tries; land again`)
 }
 
 if (import.meta.main) {
