@@ -124,6 +124,7 @@ describe('what a process used between two readings, in cores', () => {
     const first = reading(0, [row(10, 1, 1), row(11, 10, 50), row(12, 11, 200)], [[10, use(1, 0)], [11, use(50, 0)], [12, use(200, 0)]]);
     const c = coresBetween(first, reading(WINDOW, [row(10, 1, 1), row(11, 1, 0.5, ROOT)], [[10, use(1, 253)]]), ME);
     expect(c.get(10)).toEqual(cores(0, 1));
+    expect(c.get(11)).toEqual(cores(0.5 / 3, 0));
     // One that became root's by running a program such as sudo keeps its time, and is the same process: nothing is taken.
     const same = coresBetween(first, reading(WINDOW, [row(10, 1, 1), row(11, 10, 50, ROOT), row(12, 11, 200)], [[10, use(1, 3)], [12, use(200, 0)]]), ME);
     expect(same.get(10)).toEqual(cores(0, 1));

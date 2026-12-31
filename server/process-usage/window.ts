@@ -142,7 +142,7 @@ export function coresBetween(
       child.set(r.pid, same ? b.finishedChildrenCpuSeconds - a!.finishedChildrenCpuSeconds : b.finishedChildrenCpuSeconds);
     } else {
       const was = before.get(r.pid);
-      own.set(r.pid, was ? Math.max(0, r.cpuSeconds - was.cpuSeconds) : r.cpuSeconds);
+      own.set(r.pid, was && !reused(r.pid) ? Math.max(0, r.cpuSeconds - was.cpuSeconds) : r.cpuSeconds);
       child.set(r.pid, 0);
     }
   }
