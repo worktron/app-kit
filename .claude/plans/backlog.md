@@ -2074,3 +2074,18 @@ Written by: getter/getter-extension-job
 Goal: `app-kit extension dashboard read` and `fill` start the real Google Chrome with `--headless=new` (extension/dashboard/chrome.ts). No window opens, but on 2026-12-30 metamax saw a second Chrome icon appear in the owner's Dock on each of two runs. The kit's `withoutDockIcon` gives Playwright's Chromium a copy marked as a background app; this path uses Google Chrome itself, for the owner's signed-in profile, so it gets no such copy.
 
 Done when: a read and a fill on a signed-in profile put nothing in the Dock, held by the kit's own check for Dock icons, and the profile's Google sign-in still works; or the README says why Google Chrome cannot run without one.
+
+## root-helper-old-time-spike · Fault: a program's processor figure can jump for one reading after a helper that ran as root ends and is cleaned up late
+Written by: app-kit/names-figures-and-windows-download
+Goal: this is a fault, found on 2026-12-30 while reading coresBetween (app-kit/server/process-usage, window.ts) for names-figures-and-windows-download. It was made to happen with made-up readings, never seen on a live Mac, so how often it happens is unknown. It should be very rare: the helper must run as root, have used a lot of processor time, and be read in the moment between its end and its parent cleaning it up.
+
+What fails: a person's program (a shell, say) has a helper that runs as root, such as `top`. The helper ends, and a reading falls before its parent cleans it up. `ps` then prints it as `<defunct>` with a time of 0:00.00, and macOS refuses readProcessUsage for it, as for any other user's process. In the next window the parent's finished children's time rises by all the helper ever used, and nothing is known to take off. With a helper that had used 600 seconds and readings 3 seconds apart, the parent shows 200 cores for that one reading.
+
+Ruled out: the same helper running as the reader's own user. macOS still gives its real time after it ends, so it is taken off (test/process-usage-window.test.ts "its time is taken off when its parent is charged for it, so no window shows a spike").
+
+To reproduce: three readings given to coresBetween: the parent (uid 501, with usage) and the helper (uid 0, 10:00.00, no usage); the same with the helper's line as `<defunct>`, 0:00.00; then the parent alone, its finishedChildrenCpuSeconds 600 higher. The second window gives the parent 200 finishedChildrenCores.
+
+To decide: two readings do not hold the helper's time, so either the caller hands the time of the last reading that had it on to the next, or the parent's finished children's figure is left out for that one window.
+
+Done when: that reproduction is a test and shows no jump, and the README's "Cores per process between two readings" says what is shown for that window.
+Touches: server/process-usage/window.ts, test/process-usage-window.test.ts, README.md.
