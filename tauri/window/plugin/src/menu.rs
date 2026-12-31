@@ -6,7 +6,8 @@
 //! search (`find_handed_to_page`), Find… handed to the page and the find bar on Find in Page… (⇧⌘F); View's zoom, Reload (⌘R) and full screen; History's Back (⌘[) and
 //! Forward (⌘]), where Safari and Chrome keep them; and Window's Minimize (⌘M), Zoom and Bring All to Front, where
 //! macOS lists the open windows. Close Window, Minimize and the rest of macOS's own items are macOS's, with its shortcuts
-//! and its handling. The window carries out Reload, the zoom, Back and Forward; Settings, Sign Out and a Find… handed to
+//! and its handling. The plugin carries out the zoom in the main window, and Reload, Back and Forward in the window in
+//! front (front.rs); Settings, Sign Out and a Find… handed to
 //! the page are the page's, which the window brings forward and tells (`MENU_EVENT`), unless the app asks for the kit's
 //! own Settings window (`settings_window`, settings.rs), which the plugin opens.
 //! The page's names are tauri/window/names.ts's, and test/tauri-window.test.ts holds them to it.
@@ -284,7 +285,7 @@ impl Way {
 /// pages it has shown, its in-page moves included: Tauri passes no such call on, so it is made on the live WKWebView,
 /// as iphone.rs turns on the swipe. With nothing that way it does nothing, as Safari does, and says so.
 fn go<R: Runtime>(window: &tauri::WebviewWindow<R>, way: Way) {
-    log::info!("{}", way.chosen_line());
+    log::info!("{}{}", way.chosen_line(), crate::front::named(window.label()));
     let reached = window.with_webview(move |platform| {
         use objc2::msg_send;
         use objc2::runtime::AnyObject;
@@ -309,8 +310,9 @@ fn go<R: Runtime>(window: &tauri::WebviewWindow<R>, way: Way) {
     }
 }
 
-/// Carries out the window's own menu items: Reload, Back and Forward, the kit's Settings window, and Settings, Sign Out
-/// and Find… handed to the page, with the window brought forward, since each can be chosen with it closed. Find… closes
+/// Carries out the plugin's own menu items: Reload, Back and Forward in the window in front, or nothing with the kit's
+/// Settings window there; the kit's Settings window; and Settings, Sign Out and Find… handed to the page, with the window
+/// brought forward, since each can be chosen with it closed. Find… closes
 /// the find bar first, so the page's own search takes the keys. The zoom is `change_zoom`'s.
 /// It runs inside the plugin's event handler, where no window may be built (`settings::open_after_event`).
 pub(crate) fn menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
@@ -319,13 +321,24 @@ pub(crate) fn menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
         crate::settings::open_after_event(app);
         return;
     }
+    let way = Way::of(id);
+    if id == RELOAD_ITEM || way.is_some() {
+        let front = crate::front::label(app);
+        let Some(label) = crate::front::moved(front.as_deref()) else {
+            log::info!("{} chosen with Settings in front, so it does nothing", way.map_or("Reload", Way::title));
+            return;
+        };
+        let Some(window) = app.get_webview_window(label) else { return };
+        if let Some(way) = way {
+            go(&window, way);
+        } else {
+            log::info!("Reload chosen, reloading the page{}", crate::front::named(label));
+            let _ = window.reload();
+        }
+        return;
+    }
     let Some(window) = app.get_webview_window(crate::MAIN) else { return };
-    if id == RELOAD_ITEM {
-        log::info!("Reload chosen, reloading the page");
-        let _ = window.reload();
-    } else if let Some(way) = Way::of(id) {
-        go(&window, way);
-    } else if let Some(command) = page_command(id) {
+    if let Some(command) = page_command(id) {
         log::info!("{command} chosen from the menu, bringing the window forward and handing it to the page");
         crate::show(app);
         if command == FIND {

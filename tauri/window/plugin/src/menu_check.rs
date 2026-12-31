@@ -234,9 +234,12 @@ fn missed_line(name: &str, expected: &str, after: &str) -> String {
 }
 
 /// Opens the named pages in the main window, `from` and then `to`, each by the web view's own load rather than a script,
-/// so WebKit keeps both in its list of pages the way it keeps pages a person opened. Answers whether both opened.
+/// so WebKit keeps both in its list of pages the way it keeps pages a person opened. Answers whether both opened. The main
+/// window comes forward first, since Back and Forward act on the window in front (front.rs) and an earlier item can have
+/// left another there: Settings… opens the kit's Settings window, where they do nothing.
 fn open_pages<R: Runtime>(app: &AppHandle<R>, site: &Url, pages: &NamedPages) -> bool {
     let Some(window) = app.get_webview_window(crate::MAIN) else { return false };
+    crate::show(app);
     for path in [&pages.from, &pages.to] {
         let Some(address) = page_address(site, path) else {
             log::error!("{MENU_CHECK_LINE}{path} is not a path on the site, so Back and Forward are not checked");

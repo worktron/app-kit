@@ -54,6 +54,8 @@ mod downloads;
 #[cfg(target_os = "macos")]
 mod find;
 #[cfg(target_os = "macos")]
+mod front;
+#[cfg(target_os = "macos")]
 mod full_screen;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod kept;
@@ -109,7 +111,8 @@ use std::sync::Mutex;
 use tauri::menu::{MenuItem, MenuItemBuilder};
 
 /// The window's label. The plugin acts on this window only, so a second window an app opens closes, keeps its zoom
-/// and follows its own links.
+/// and follows its own links. The one exception is the Mac menu's Reload, Back and Forward, which act on whichever window
+/// is in front (front.rs).
 pub const MAIN: &str = "main";
 
 /// The start of the label of each window a page of the site opens as a popup (`Site::opened_window`): `opened-1`,

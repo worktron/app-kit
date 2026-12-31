@@ -5,25 +5,51 @@
 // barred from the Dock and the menu bar and never activates, so nothing reaches the screen. macOS runs a web view only
 // on the main thread, so this test is its own program (harness = false in Cargo.toml).
 //
+// Then the main page opens a popup, and with its window in front Back, Forward and View's Reload act on it and leave the
+// main window's page as it was, with what the person typed there; with the Settings window in front they do nothing. The
+// popup's window is made off screen and transparent while still hidden, and which window is in front is the test's to say
+// (real_window/mod.rs).
+//
 // Not held here: which wins when the page itself takes ⌘[ or ⌘]. A window in a process barred from the Dock can never
 // be the key window, so a key pressed in this test would go to the menu without passing the page, which a real window
 // never does. That stays unknown.
 
 #[cfg(target_os = "macos")]
+mod real_window;
+
+#[cfg(target_os = "macos")]
 mod mac {
+    use super::real_window::{hide_from_every_screen, put_in_front};
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
-    use std::sync::mpsc;
+    use std::sync::{mpsc, Mutex};
     use std::time::{Duration, Instant};
     use tauri::webview::PageLoadEvent;
-    use tauri::{ActivationPolicy, AppHandle, Manager, Url, WebviewUrl, Wry};
-    use tauri_plugin_app_kit_window::{AppMenu, Site, MAIN};
+    use tauri::{ActivationPolicy, AppHandle, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry};
+    use tauri_plugin_app_kit_window::{AppMenu, Site, MAIN, OPENED_PREFIX, SETTINGS_WINDOW};
 
     /// How long the test waits for a page to load or move before it calls the step failed. A move that works takes well
     /// under a second; this only keeps a broken window from holding the test run forever.
     const GIVE_UP_AFTER: Duration = Duration::from_secs(30);
     /// How often the test looks at the window's address while it waits for a move.
     const LOOK_EVERY: Duration = Duration::from_millis(50);
+
+    /// The plugin's log lines, as the app's log file would hold them.
+    static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    struct Lines;
+
+    impl log::Log for Lines {
+        fn enabled(&self, metadata: &log::Metadata) -> bool {
+            metadata.target().starts_with("tauri_plugin_app_kit_window")
+        }
+        fn log(&self, record: &log::Record) {
+            if self.enabled(record.metadata()) {
+                LINES.lock().unwrap().push(record.args().to_string());
+            }
+        }
+        fn flush(&self) {}
+    }
 
     fn serve(listener: TcpListener) {
         for stream in listener.incoming() {
@@ -69,9 +95,13 @@ mod mac {
         });
     }
 
-    /// Waits until the window's address is `expected`, and fails the test with `what` if it never is.
+    /// Waits until the main window's address is `expected`, and fails the test with `what` if it never is.
     fn wait_for(app: &AppHandle<Wry>, expected: &Url, what: &str) {
-        let window = app.get_webview_window(MAIN).expect("the window");
+        wait_in(&app.get_webview_window(MAIN).expect("the window"), expected, what);
+    }
+
+    /// Waits until `window`'s address is `expected`, and fails the test with `what` if it never is.
+    fn wait_in(window: &WebviewWindow<Wry>, expected: &Url, what: &str) {
         let started = Instant::now();
         let mut last = None;
         while started.elapsed() < GIVE_UP_AFTER {
@@ -82,25 +112,55 @@ mod mac {
             std::thread::sleep(LOOK_EVERY);
         }
         let last = last.map_or("nothing".into(), |url| url.path().to_string());
-        finish(1, &format!("failed: {what}: the window stayed at {last}, not {}", expected.path()));
+        finish(1, &format!("failed: {what}: {} stayed at {last}, not {}", window.label(), expected.path()));
+    }
+
+    /// Has the page write what the person typed there, `window.typed`, into its own address, and waits for `expected`
+    /// ("undefined" on a page loaded since). Asked until it answers so, since a page being reloaded still answers as the
+    /// old one until the new one takes its place.
+    fn wait_for_typed(window: &WebviewWindow<Wry>, expected: &str, what: &str) {
+        let wanted = format!("typed={expected}");
+        let started = Instant::now();
+        let mut last = None;
+        while started.elapsed() < GIVE_UP_AFTER {
+            window.eval("history.replaceState(null, '', location.pathname + '?typed=' + window.typed)").unwrap();
+            std::thread::sleep(LOOK_EVERY);
+            last = window.url().ok().and_then(|url| url.query().map(str::to_string));
+            if last.as_deref() == Some(&wanted) {
+                return;
+            }
+        }
+        finish(1, &format!("failed: {what}: the page in {} answered {last:?}, not {wanted}", window.label()));
+    }
+
+    fn wait_for_line(line: &str) {
+        let started = Instant::now();
+        while !LINES.lock().unwrap().iter().any(|logged| logged == line) {
+            if started.elapsed() > GIVE_UP_AFTER {
+                finish(1, &format!("failed: the plugin never logged {line:?}, only {:?}", LINES.lock().unwrap()));
+            }
+            std::thread::sleep(LOOK_EVERY);
+        }
     }
 
     pub fn main() {
+        log::set_logger(&Lines).unwrap();
+        log::set_max_level(log::LevelFilter::Info);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address: Url = format!("http://127.0.0.1:{}/", listener.local_addr().unwrap().port()).parse().unwrap();
         std::thread::spawn(move || serve(listener));
         let (one, two) = (address.join("/one").unwrap(), address.join("/two").unwrap());
 
-        // Each page the window finishes loading, from a plugin of the test's own.
-        let (loaded, loads) = mpsc::channel::<Url>();
+        // Each page a window finishes loading, with the window's label, from a plugin of the test's own.
+        let (loaded, loads) = mpsc::channel::<(String, Url)>();
         let watcher = tauri::plugin::Builder::<Wry>::new("back-forward-test")
             .on_page_load(move |webview, payload| {
-                if webview.label() == MAIN && payload.event() == PageLoadEvent::Finished {
-                    let _ = loaded.send(payload.url().clone());
+                if payload.event() == PageLoadEvent::Finished {
+                    let _ = loaded.send((webview.label().to_string(), payload.url().clone()));
                 }
             })
             .build();
-        let site = Site::new(address.clone());
+        let site = Site::new(address.clone()).on_window_opened(hide_from_every_screen);
         let window_site = site.clone();
         let mut context = tauri::test::mock_context(tauri::test::noop_assets());
         context.config_mut().identifier = "com.example.back-forward".into();
@@ -121,13 +181,14 @@ mod mac {
 
         let handle = app.handle().clone();
         std::thread::spawn(move || {
-            let loaded_page = |expected: &Url, what: &str| loop {
+            let loaded_in = |label: &str, expected: &Url, what: &str| loop {
                 match loads.recv_timeout(GIVE_UP_AFTER) {
-                    Ok(url) if &url == expected => return,
+                    Ok((loaded, url)) if loaded == label && &url == expected => return,
                     Ok(_) => continue,
                     Err(_) => finish(1, &format!("failed: {what} never finished loading")),
                 }
             };
+            let loaded_page = |expected: &Url, what: &str| loaded_in(MAIN, expected, what);
             loaded_page(&one, "the first page");
             let window = handle.get_webview_window(MAIN).expect("the window");
             window.navigate(two.clone()).unwrap();
@@ -142,7 +203,42 @@ mod mac {
             choose("History", "Forward");
             choose("History", "Back");
             wait_for(&handle, &one, "Back after a Forward with nothing to go forward to");
-            finish(0, "ok: Back and Forward from the History menu move the window's page back and forward a page");
+            println!("ok: with no window in front, Back and Forward move the main window's page");
+
+            // A popup of the page's, in front, over a page with something typed in it.
+            let (small_one, small_two) = (address.join("/small/one").unwrap(), address.join("/small/two").unwrap());
+            window.eval("window.typed = 'kept'; window.open('/small/one', 'small', 'popup,width=400,height=300')").unwrap();
+            let label = format!("{OPENED_PREFIX}1");
+            loaded_in(&label, &small_one, "the popup's first page");
+            let popup = handle.get_webview_window(&label).expect("the popup's window");
+            popup.navigate(small_two.clone()).unwrap();
+            loaded_in(&label, &small_two, "the popup's second page");
+            put_in_front(Some(&popup));
+            choose("History", "Back");
+            wait_in(&popup, &small_one, "Back with the popup in front");
+            choose("History", "Forward");
+            wait_in(&popup, &small_two, "Forward with the popup in front");
+            popup.eval("window.typed = 'kept'").unwrap();
+            choose("View", "Reload");
+            wait_for_typed(&popup, "undefined", "Reload with the popup in front never reloaded its page");
+            wait_for(&handle, &one, "the main window, behind the popup");
+            wait_for_typed(&window, "kept", "the main window's page, behind the popup, lost what was typed there");
+            println!("ok: with a popup in front, Back, Forward and Reload act on its page, and the main window keeps its own");
+
+            // The kit's Settings window, by its label, never shown here.
+            let settings = WebviewWindowBuilder::new(&handle, SETTINGS_WINDOW, WebviewUrl::App("settings.html".into())).visible(false).build().unwrap();
+            put_in_front(Some(&settings));
+            choose("History", "Forward");
+            choose("View", "Reload");
+            wait_for_line("Forward chosen with Settings in front, so it does nothing");
+            wait_for_line("Reload chosen with Settings in front, so it does nothing");
+            wait_for_typed(&window, "kept", "the main window's page, behind Settings, lost what was typed there");
+            println!("ok: with Settings in front, Forward and Reload do nothing");
+
+            put_in_front(Some(&window));
+            choose("View", "Reload");
+            wait_for_typed(&window, "undefined", "Reload with the main window in front never reloaded its page");
+            finish(0, "ok: Back, Forward and Reload act on the page of the window in front");
         });
         app.run(|_, _| {});
         finish(1, "failed: the app ended before Back and Forward were chosen");
