@@ -1311,6 +1311,22 @@ Seen in mythic on 12 December 2026, every time (2 of 2 calls), on app-kit v0.92.
 
 Fix: take `request.model` when it is a key of `modelUsage`, else the key with the most output tokens, with a test built from a recorded Claude Code envelope that lists two models. Reproduce: `claude -p --model claude-sonnet-5-5 --output-format json 'Say hi.'` and read `modelUsage`'s key order.
 
+The same work, folded in from ask-model-first-model when it was dropped (2026-12-31):
+
+> ## ask-model-first-model · Fault: a model call's record can name a helper model instead of the one that answered
+> Written by: mythic/history-by-diagnosis
+>
+> Goal: a model call's record names the model that answered it, so spend and token counts are charged to the right model.
+> Done when: askModel's subscription path returns the answering model for an envelope whose modelUsage holds two models, held by a unit test.
+>
+> `server/ask-model/sign-in.ts` (the subscription path, about line 112) returns `model: Object.keys(envelope.modelUsage ?? {})[0] ?? request.model`. The Claude command line's `modelUsage` holds one key per model the call used, and a call can use a small helper model beside the one asked for, so the first key is not always the model that answered. Whatever records the result (the caller's log line and any spend record built from `model`) then names the helper, and the cost and tokens read as that model's.
+>
+> Seen: in mythic on 16 December 2026, while `bun scripts/generate-history.ts --diagnoses` called `askForScript` with `model: 'best'`, its log line named a different model than the one asked for. Not counted how often; it depends on whether the command line used a helper model for that call. Ruled out: the request's own model setting, which was right.
+>
+> Reproduce: call askModel on the subscription with a request whose run uses more than one model, and compare the returned `model` with the keys of the envelope's `modelUsage`.
+>
+> Fix to weigh: pick the `modelUsage` entry with the most output tokens, or the one matching the requested model's family, and fall back to `request.model`; a unit test with a two-model envelope.
+
 ## kit-features-name-built · Fault: the check for the name before the code reads only index.html as committed, so Timescale reads as lacking a name it draws
 
 Written by: timescale/app-kit-catch-up
@@ -1332,20 +1348,6 @@ Goal: since v0.99.0, `useUpdate({ reloadsItself: false })` holds two things at o
 Done when: `useUpdate` takes the choice for the closed-window restart separately from `reloadsItself`, test/new-build or the lines tests hold both combinations, the README's "Updates by themselves" names it, and CHANGES says an app that overwrote the answer can drop its own.
 
 Touches: tauri/window/lines.tsx, web/sign-in/SignInGate.tsx, README.md, CHANGES via the landing.
-
-## ask-model-first-model · Fault: a model call's record can name a helper model instead of the one that answered
-Written by: mythic/history-by-diagnosis
-
-Goal: a model call's record names the model that answered it, so spend and token counts are charged to the right model.
-Done when: askModel's subscription path returns the answering model for an envelope whose modelUsage holds two models, held by a unit test.
-
-`server/ask-model/sign-in.ts` (the subscription path, about line 112) returns `model: Object.keys(envelope.modelUsage ?? {})[0] ?? request.model`. The Claude command line's `modelUsage` holds one key per model the call used, and a call can use a small helper model beside the one asked for, so the first key is not always the model that answered. Whatever records the result (the caller's log line and any spend record built from `model`) then names the helper, and the cost and tokens read as that model's.
-
-Seen: in mythic on 16 December 2026, while `bun scripts/generate-history.ts --diagnoses` called `askForScript` with `model: 'best'`, its log line named a different model than the one asked for. Not counted how often; it depends on whether the command line used a helper model for that call. Ruled out: the request's own model setting, which was right.
-
-Reproduce: call askModel on the subscription with a request whose run uses more than one model, and compare the returned `model` with the keys of the envelope's `modelUsage`.
-
-Fix to weigh: pick the `modelUsage` entry with the most output tokens, or the one matching the requested model's family, and fall back to `request.model`; a unit test with a two-model envelope.
 
 ## mac-menu-front-window · The Mac menu's Back, Forward and Find act on the window in front, a popup's window too
 
