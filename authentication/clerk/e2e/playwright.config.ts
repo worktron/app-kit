@@ -13,7 +13,7 @@ export default defineConfig({
   reporter: 'list',
   workers: 1,
   fullyParallel: false,
-  globalSetup: './global-setup.ts',
+  globalSetup: ['../../../testing/clock-waits-playwright.js', './global-setup.ts'],
   // Set by Playwright from the server's own line, below, before it starts the workers, which each load this file again.
   use: { baseURL: `http://localhost:${process.env.E2E_PORT}`, ...devices['Desktop Chrome'] },
   projects: [

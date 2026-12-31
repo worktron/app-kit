@@ -197,6 +197,28 @@ const TEST_START_UP: Feature = {
     has(app.tracked.some((path) => /(^|\/)bunfig\.toml$/.test(path) && app.show(path).includes('app-kit/testing/start-up'))),
 }
 
+// A loop that waits for the clock hangs a run past every limit. The start-up file refuses one in a unit test by itself; the
+// browser tests' settings and the lint's are the app's own to turn on, each one line.
+const PLAYWRIGHT_CONFIG = /(^|\/)playwright[^/]*\.config\.[cm]?[jt]s$/
+const BROWSER_CLOCK_WAITS: Feature = {
+  feature: 'browser tests that wait for the clock refused before they run',
+  readme: 'A test never waits for the clock',
+  names: ['app-kit/testing/clock-waits/playwright'],
+  appliesTo: (app) => app.tracked.some((path) => PLAYWRIGHT_CONFIG.test(path)),
+  // In the configuration, or in the app's own global setup, which may call it.
+  present: async (app) => has(app.grep('app-kit/testing/clock-waits/playwright', [':(glob)**/*.ts', ':(glob)**/*.js', ':(glob)**/*.mts', ':(glob)**/*.mjs', ':(exclude,glob)**/node_modules/**']).length > 0),
+}
+const OXLINT_CONFIG = /(^|\/)(\.oxlintrc\.jsonc?|oxlint\.config\.[cm]?[jt]s)$/
+const LINT_CLOCK_WAITS: Feature = {
+  feature: 'a wait for the clock refused by lint',
+  readme: 'A test never waits for the clock',
+  names: ['app-kit/testing/clock-waits/oxlint', 'clock-waits'],
+  appliesTo: (app) => app.tracked.some((path) => OXLINT_CONFIG.test(path)),
+  // The plugin alone turns no rule on.
+  present: async (app) =>
+    has(app.tracked.some((path) => OXLINT_CONFIG.test(path) && app.show(path).includes('app-kit/testing/clock-waits/oxlint') && /['"]app-kit\/clock-waits['"]\s*:\s*(\[\s*)?(['"](error|deny)['"]|2)/.test(app.show(path)))),
+}
+
 // An app whose schema is Drizzle's Postgres one; an app on SQLite is not asked.
 const OPEN_DB: Feature = {
   feature: "Postgres opened with the kit's openDb",
@@ -834,6 +856,8 @@ export const FEATURES: Feature[] = [
   APP_SERVER,
   BUILD_MANIFEST,
   TEST_START_UP,
+  BROWSER_CLOCK_WAITS,
+  LINT_CLOCK_WAITS,
   OPEN_DB,
   BOUNDARY_PLACEHOLDER,
   NAME_BEFORE_THE_CODE,

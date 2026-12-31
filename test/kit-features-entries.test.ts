@@ -82,6 +82,27 @@ test("a project with bun tests names the kit's start-up file, not a copy of its 
   expect(await verdict(START_UP, { 'src/main.ts': 'run();\n' })).toBe('not asked');
 });
 
+test("an app with browser tests names the kit's clock check in their settings, alone, before its own setup or called from it", async () => {
+  const BROWSER = 'browser tests that wait for the clock refused before they run';
+  const config = (setup: string) => ({ 'playwright.config.ts': `import { defineConfig } from '@playwright/test';\nexport default defineConfig({ testDir: 'e2e',${setup} });\n` });
+  expect(await verdict(BROWSER, config(" globalSetup: 'app-kit/testing/clock-waits/playwright'"))).toBe('has');
+  expect(await verdict(BROWSER, config(" globalSetup: ['app-kit/testing/clock-waits/playwright', './e2e/global-setup.ts']"))).toBe('has');
+  expect(await verdict(BROWSER, { ...config(" globalSetup: './e2e/global-setup.ts'"), 'e2e/global-setup.ts': "import refuseClockWaits from 'app-kit/testing/clock-waits/playwright';\n" })).toBe('has');
+  expect(await verdict(BROWSER, config(" globalSetup: './e2e/global-setup.ts'"))).toBe('lacks');
+  expect(await verdict(BROWSER, { 'client/e2e/playwright.config.ts': 'export default {};\n' })).toBe('lacks');
+  expect(await verdict(BROWSER, { 'server/app.test.ts': "import { test } from 'bun:test';\n" })).toBe('not asked');
+});
+
+test("an app with oxlint turns the clock rule on, not the plugin alone; one with no lint is not asked", async () => {
+  const LINT = 'a wait for the clock refused by lint';
+  const lint = (rules: object) => ({ '.oxlintrc.json': JSON.stringify({ jsPlugins: ['app-kit/testing/clock-waits/oxlint'], rules }, null, 2) });
+  expect(await verdict(LINT, lint({ 'app-kit/clock-waits': 'error' }))).toBe('has');
+  expect(await verdict(LINT, lint({}))).toBe('lacks');
+  expect(await verdict(LINT, lint({ 'app-kit/clock-waits': 'off' }))).toBe('lacks');
+  expect(await verdict(LINT, { 'client/.oxlintrc.json': '{ "rules": {} }\n' })).toBe('lacks');
+  expect(await verdict(LINT, { 'package.json': '{ "name": "demo" }\n' })).toBe('not asked');
+});
+
 test('a Drizzle schema on Postgres is opened with openDb; one on SQLite is not asked', async () => {
   const OPEN_DB = "Postgres opened with the kit's openDb";
   const schema = { 'server/db/schema.ts': "import { pgTable, text } from 'drizzle-orm/pg-core';\n" };

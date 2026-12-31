@@ -4393,7 +4393,47 @@ preload = ["app-kit/testing/start-up"]
 - **What it sets.** `TMPDIR` is the process's folder, and `os.tmpdir()` reads it on every call, so every `mkdtempSync(join(tmpdir(), ...))` lands there. `TEST_SHARED_TMPDIR` keeps the system folder, for what every test process shares, such as port reservations. A child started with `Bun.spawn` and no `env` keeps the start-up `TMPDIR`; pass `env: process.env`.
 - **Cleaning up.** `bun test` runs no exit handler, so each process removes the folders of processes that have ended rather than its own, and macOS forgets every app a test left in one ([Deleting a Mac app so macOS forgets it](#deleting-a-mac-app-so-macos-forgets-it)). Under `--parallel` the file runs once per test file, each time with the environment the worker started with, so only the first file in a process sweeps.
 
+- **A test that waits for the clock.** A test file that loops until the clock moves fails as it loads, before any of it runs ([A test never waits for the clock](#a-test-never-waits-for-the-clock)).
+
 It is the setup skill's test start-up file, held in one place.
+
+### A test never waits for the clock
+
+A test may stop the clock, and a loop that ends only when time passes then never ends. No test limit ends it either: Bun and Playwright cannot stop a test whose loop lets nothing else run. On 2026-12-30 one such loop, `while (Date.now() <= at) {}` in a helper six test files shared, hung a run for over an hour. The kit finds these loops by reading the code and refuses them in three places:
+
+| Where | How an app takes it | What it reads |
+| --- | --- | --- |
+| `bun test` | The test start-up file above does it. A project with a start-up file of its own calls `refuseClockWaitsAtLoad(process.cwd())` there, from `app-kit/testing/clock-waits/at-load`. | Each test file, and each helper it imports named `-harness` or `fixtures`, as it loads. That file fails, and the run goes on to the next. |
+| Browser tests | `globalSetup: 'app-kit/testing/clock-waits/playwright'` in Playwright's configuration, or first in an array: `['app-kit/testing/clock-waits/playwright', './e2e/global-setup.ts']`. | Everything in the tests' folder, before the first test. |
+| Lint | In `.oxlintrc.json`, `"jsPlugins": ["app-kit/testing/clock-waits/oxlint"]` and, under `"rules"`, `"app-kit/clock-waits": "error"`. | Every file lint reads, so a helper with an ordinary name and the app's own code too. |
+
+An app with no oxlint adds one test that reads the whole app instead:
+
+```ts
+import { expect, test } from 'bun:test';
+import { clockWaitsUnder } from 'app-kit/testing/clock-waits';
+
+test('nothing waits for the clock to move', async () => {
+  expect(await clockWaitsUnder(process.cwd())).toEqual([]);
+});
+```
+
+- **What is refused.** In any file, a loop or a condition handed to `until`, `waitFor` or `poll` that only the clock can end, whatever it does between looks. In test code, also a loop that waits for a fact up to a time limit and never awaits a timer or an answer, since its own limit stops with the clock. The message names the line and what to write instead.
+- **What to write instead.** Wait for the fact, with a pause between looks: `while (!done() && Date.now() < deadline) await Bun.sleep(25)` is sound. For time to pass, move a fake clock. For the next event to carry a later timestamp, call `nextMillisecond()` (below).
+- **No exceptions in tests.** Code of the app's own that keeps the processor busy on purpose is never read as its tests load, unless a test file holds it; lint turns the rule off for that one file under `overrides`, with the reason beside it.
+- **What gets past.** It reads text, so a clock behind a function in another file, a loop in a language other than JavaScript or TypeScript, or a helper with an ordinary name in a run that starts before lint.
+
+`app-kit/testing/next-millisecond`: `nextMillisecond()` makes the test's clock read a later millisecond at once, on a running clock, one stopped by `setSystemTime`, or under fake timers; `nextMillisecond(at)` makes it read later than `at`. Only the test's own process moves, not a program it starts.
+
+```ts
+import { nextMillisecond } from 'app-kit/testing/next-millisecond';
+
+save('first');
+nextMillisecond();
+save('second'); // saved later than the first, by its timestamp too
+```
+
+It moves the clock in `app-kit/testing/clock-ahead`, whose `moveClock().ahead(ms)` runs a whole test process some days ahead, to find a test that passes only near today. A test's own `setSystemTime`, fake timers or `Date.now` stay the test's.
 
 ### Browsers out of the Dock
 

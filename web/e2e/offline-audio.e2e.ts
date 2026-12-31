@@ -378,7 +378,7 @@ for (const [name, { launch, launchRecorded }] of Object.entries(BROWSERS)) {
         const { page } = await openPage(browser, {});
         const clock = await page.evaluate(
           () =>
-            new Promise<{ held: number; atRest: number }>((resolve) => {
+            new Promise<{ held: number; atRest: number; stopped: boolean }>((resolve) => {
               const context = new AudioContext();
               // The engine's own stops and starts, which the kit calls through the browser's OfflineAudioContext.
               const engine = OfflineAudioContext.prototype;
@@ -398,11 +398,16 @@ for (const [name, { launch, launchRecorded }] of Object.entries(BROWSERS)) {
                 if (armed && this === (context as BaseAudioContext)) {
                   armed = false;
                   const stop = lastStop;
+                  // Asked for itself: a quick engine ends its render before the page reads the clock, so a suspend that
+                  // settled too early would still read a clock that holds.
+                  let engineStopped = false;
+                  void stop.then(() => void (engineStopped = true), () => {});
                   void context.suspend().then(async () => {
+                    const stopped = engineStopped;
                     const held = context.currentTime;
                     // The engine has come to rest at the end of the step it was rendering.
                     await stop.catch(() => {});
-                    resolve({ held, atRest: context.currentTime });
+                    resolve({ held, atRest: context.currentTime, stopped });
                   });
                 }
                 return resumed;
@@ -412,17 +417,18 @@ for (const [name, { launch, launchRecorded }] of Object.entries(BROWSERS)) {
                 () => {
                   (function moved() {
                     if (context.currentTime < 0.1) return void setTimeout(moved, 10);
-                    // The page's thread is busy, as on a loaded Mac, so the kit's next step is late and catches up a fifth
-                    // of a second at once.
+                    // The page's clock jumps a fifth of a second, as it has when a loaded Mac kept the page's thread busy
+                    // that long, so the kit's next step is late and catches up at once.
                     armed = true;
-                    const until = performance.now() + 200;
-                    while (performance.now() < until);
+                    const now = performance.now.bind(performance);
+                    performance.now = () => now() + 200;
                   })();
                 },
                 { once: true },
               );
             }),
         );
+        expect(clock.stopped, 'the engine had stopped when suspend settled').toBe(true);
         expect(clock.atRest).toBe(clock.held);
       } finally {
         await browser.close();

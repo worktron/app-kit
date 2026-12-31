@@ -15,6 +15,8 @@ export default defineConfig({
   // Runs the kit's command as a program under bun test, from scripts/gates.sh.
   testIgnore: 'drive.e2e.ts',
   forbidOnly: true,
+  // A test that waits for the clock to move stops the run before its first test, as in any app on the kit.
+  globalSetup: join(import.meta.dirname, '../../testing/clock-waits-playwright.js'),
   reporter: 'list',
   // Set by Playwright from the server's own line, below, before it starts the workers, which each load this file again.
   use: { baseURL: `http://localhost:${process.env.E2E_PORT}` },

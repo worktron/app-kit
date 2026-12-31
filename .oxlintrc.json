@@ -1,0 +1,7 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "jsPlugins": ["app-kit/testing/clock-waits/oxlint"],
+  "rules": {
+    "app-kit/clock-waits": "error"
+  }
+}

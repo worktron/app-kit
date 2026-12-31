@@ -134,8 +134,8 @@ function stopBrowser(pid: number): boolean {
     } catch {
       return true
     }
-    const deadline = Date.now() + waitMs
-    while (alive(-pid) && Date.now() < deadline) Bun.sleepSync(100)
+    // Counted, not timed, since nothing else runs while it waits: it also runs as this process exits.
+    for (let left = waitMs / 100; left > 0 && alive(-pid); left--) Bun.sleepSync(100)
     if (!alive(-pid)) return true
   }
   return false

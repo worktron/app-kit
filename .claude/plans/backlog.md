@@ -2080,24 +2080,6 @@ To decide: two readings do not hold the helper's time, so either the caller hand
 Done when: that reproduction is a test and shows no jump, and the README's "Cores per process between two readings" says what is shown for that window.
 Touches: server/process-usage/window.ts, test/process-usage-window.test.ts, README.md.
 
-## tests-never-wait-on-clock · A test in any app that waits for the clock to move is refused as the run starts
-
-Goal: no app's test can hang a run by waiting for the clock. The owner's words, 2026-12-30: "We need a hard rule for no clock checks!!" That day a test helper in metamax, `while (Date.now() <= now) {}`, ran on a clock the test had stopped: it never ended, no test limit could end it because it never let anything else run, and it held a landing's tests on a worker Mac for over an hour. Metamax has refused such loops since f5f06a6 (its main, 2026-12-30). The plan the owner approved there sends the same rule to every other app through this kit.
-
-What to build:
-- The check, moved here from metamax's `server/lib/clock-waits.ts` with its test `server/lib/clock-waits.test.ts` (every spelling refused, every sound loop let through). It reads a file's text only and imports nothing but Node's own modules. What it leaves out (`NOT_OURS`) and the advice it gives (`WRITE_INSTEAD`, which names metamax's own files) become the kit's, or the app's to give. Metamax then takes the kit's copy in place of its own.
-- The refusal as tests start, in `testing/start-up.ts`, from metamax's `server/lib/clock-waits-at-load.ts`: a Bun plugin whose `onResolve` throws for a test file or a named harness that has such a loop, so the file fails with its line and what to write instead, and the run goes on to the next. It is `onResolve` on purpose: Bun before 1.4.6 fails on an `onLoad` hook that returns nothing.
-- The same check for an app's Playwright run (metamax calls it over its `e2e` folder from Playwright's global setup) and for its lint (metamax's rule `clock-waits` in `tools/oxlint/metamax/index.ts`). Playwright and oxlint load it under Node, which does not strip types from files under node_modules, so the kit ships that part as plain JavaScript with a `.d.ts`.
-- The helper `nextMillisecond()`, for a test whose next event needs a later timestamp: metamax's `server/lib/next-millisecond.ts` and `server/lib/clock-ahead.ts`. It moves the test's own clock and waits for nothing. Two rare cases metamax left in it, worth closing on the way: `useFakeTimers()` called in the same millisecond as `nextMillisecond()` can step the clock back slightly; and a clock set under five seconds ahead, moved on and then let go can later jump ahead and stand still for up to a second, because the hold is not dropped when the test lets go.
-- The written rule, in practices' `rules/tests.md`, in the line "Wait for the fact, never for time": no loop that only the clock can end, and no loop in a test that waits for a fact without letting anything else run.
-
-Which tests an app has to change as it takes this version, from a reading of the projects on 2026-12-30 (check again, some projects were not read): app-kit `web/e2e/offline-audio.e2e.ts:419`; argon-watcher `e2e/mobile.spec.ts:813`; caticorn `e2e/game.e2e.ts:1653` and `:1683`; icarus `demo/scripts/speed.test.ts:431` and `:433`; mosquito `server/api/home.test.ts:189`; xplnr `tests/walkthrough/overlays-while-zoomed.test.ts:215`. Perf-buddy keeps the processor busy for a set time on purpose, in the product. The kit's own is fixed here; the release's line in CHANGES.md names the rest, so each app fixes its own as it upgrades. Not read: calendar, compensia, errands, glasses, hyve-team, kids, path, promptly, sinker.
-
-What the check cannot see: a clock behind a function of another file, and code that is not TypeScript or JavaScript.
-
-Done when: in an app that preloads `app-kit/testing/start-up`, a test file with `while (Date.now() <= at) {}` fails as `bun test` loads it, naming its line and what to write instead, before any of it runs, and the next file still runs; the same loop in a browser test stops the Playwright run before its first test, and fails the app's lint; the kit's own loop is gone; and CHANGES.md says what an app does to take it, naming the five apps with loops to change.
-Touches: testing/start-up.ts, a new module beside it, README.md, CHANGES.md, web/e2e/offline-audio.e2e.ts, and practices' rules/tests.md.
-
 ## window-tests-dock-icon · Fault: the window plugin's Mac tests put a Dock icon on the screen as they start
 Written by: app-kit/dictation-and-old-texts-move-on
 Goal: this is a fault. On 2026-12-30 metamax reported that the test program `downloads` (tauri/window/plugin/tests/downloads.rs) put a Dock icon on the owner's screen while a landing's gates ran it. The branch landing did not touch the window plugin. The test's own comment says the process is barred from the Dock and nothing reaches the screen.
