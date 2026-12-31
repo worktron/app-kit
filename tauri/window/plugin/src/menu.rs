@@ -254,8 +254,10 @@ pub(crate) fn page_script(command: &str) -> String {
 
 /// Settings or Sign Out, the last one chosen, with when: a page hears `MENU_EVENT` only once its code listens, so one
 /// chosen while the page loads, or while the start page still waits for the site, would do nothing. It is put on the page
-/// as it is chosen, and on each page that loads in the ten seconds after, and the page takes it once (index.ts). The
-/// window is not told that it did, so a page on a kit older than this, which never reads it, is never handed one twice.
+/// as it is chosen, and on each page of the site that loads in the ten seconds after, and the page takes it once
+/// (index.ts). The window is not told that it did, so a page on a kit older than this, which never reads it, is never
+/// handed one twice. What a page took is noted where only pages of its own address read it, so one chosen on a page at
+/// another address, such as a subdomain's, is that page's alone, and no page there is handed one chosen before it.
 #[derive(Default)]
 pub(crate) struct KeptChoice(Mutex<Option<Kept>>);
 
@@ -343,26 +345,35 @@ fn leaving<R: Runtime>(window: &tauri::WebviewWindow<R>) -> bool {
     answer.try_recv().unwrap_or(false)
 }
 
+/// Whether the page in `window` is at another address than the site's (`Site::elsewhere`).
+fn elsewhere<R: Runtime>(window: &tauri::WebviewWindow<R>, site: &crate::Site) -> bool {
+    window.url().is_ok_and(|url| site.elsewhere(&url, window.app_handle().config().build.dev_url.as_ref()))
+}
+
 /// How often the window looks whether the page a choice waits for is still on its way.
 const LOOK_EVERY: Duration = Duration::from_millis(100);
 
 /// Follows `command`, chosen at `chosen` while the main window's page was about to be replaced, until the page that
 /// replaces it is handed it (`page_began`). When none comes, as with the site out of reach, the page that stayed is.
-fn follow<R: Runtime>(app: &AppHandle<R>, command: &'static str, chosen: SystemTime) {
+fn follow<R: Runtime>(app: &AppHandle<R>, site: &crate::Site, command: &'static str, chosen: SystemTime) {
     log::info!("{command} waits for the page on its way to the window");
-    let app = app.clone();
+    let (app, site) = (app.clone(), site.clone());
     std::thread::spawn(move || {
         let mut left_before = true;
         loop {
             std::thread::sleep(LOOK_EVERY);
             let (sent, answer) = std::sync::mpsc::channel();
-            let looking = app.clone();
+            let (looking, site) = (app.clone(), site.clone());
             let asked = app.run_on_main_thread(move || {
                 let Some(window) = looking.get_webview_window(crate::MAIN) else { return };
                 let leaves = leaving(&window);
-                let look = looking.state::<KeptChoice>().look(chosen, SystemTime::now(), !leaves && !left_before);
+                let kept = looking.state::<KeptChoice>();
+                let look = kept.look(chosen, SystemTime::now(), !leaves && !left_before);
                 if look == Look::HandOver {
-                    log::info!("no page came, so {command} goes to the one still in the window");
+                    log::info!("no page of the site came, so {command} goes to the one in the window");
+                    if elsewhere(&window, &site) {
+                        kept.forget();
+                    }
                     let _ = window.eval(format!("{} {}", kept_script(command, chosen), page_script(command)));
                 }
                 if look == Look::Forgotten {
@@ -385,9 +396,12 @@ fn kept_script(command: &str, chosen: SystemTime) -> String {
     format!("window.{MENU_KEPT_FLAG} = {{ item: {command:?}, chosen: {chosen}, until: {until} }};")
 }
 
-/// A page has begun to load in the main window: Settings or Sign Out chosen in the ten seconds before is put on it, and it
+/// A page has begun to load in the main window: when it is the site's, Settings or Sign Out chosen in the ten seconds before is put on it, and it
 /// is told, since its code may listen by the time this reaches it.
-pub(crate) fn page_began<R: Runtime>(webview: &Webview<R>) {
+pub(crate) fn page_began<R: Runtime>(webview: &Webview<R>, site: &crate::Site, url: &tauri::Url) {
+    if !site.on_site(url) {
+        return;
+    }
     let Some((command, chosen)) = webview.app_handle().try_state::<KeptChoice>().and_then(|kept| kept.for_page(SystemTime::now())) else { return };
     log::info!("{command} was chosen just before this page began to load, keeping it there in case no page took it");
     let _ = webview.eval(format!("{} window.dispatchEvent(new Event({MENU_KEPT_EVENT:?}));", kept_script(command, chosen)));
@@ -467,7 +481,7 @@ fn go<R: Runtime>(window: &tauri::WebviewWindow<R>, way: Way) {
 /// Out are the main window's page's, brought forward since each can be chosen with it closed; Find… goes to the page of the
 /// window in front, a popup's too, and closes the find bar first, so the page's own search takes the keys. The zoom is `change_zoom`'s.
 /// It runs inside the plugin's event handler, where no window may be built (`settings::open_after_event`).
-pub(crate) fn menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
+pub(crate) fn menu_event<R: Runtime>(app: &AppHandle<R>, id: &str, site: &crate::Site) {
     if id == SETTINGS_WINDOW_ITEM {
         log::info!("Settings chosen from the menu, opening the kit's Settings window");
         // Only the last of two choices happens, so a Sign Out no page has taken yet is forgotten.
@@ -511,8 +525,11 @@ pub(crate) fn menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
     if let Some(kept) = app.try_state::<KeptChoice>() {
         kept.keep(command, chosen, waiting);
         if waiting {
-            follow(app, command, chosen);
+            follow(app, site, command, chosen);
             return;
+        }
+        if elsewhere(&window, site) {
+            kept.forget();
         }
     }
     // Kept first, on the page before the page hears of it, so a page that listens takes it and none takes it again.
@@ -706,7 +723,7 @@ mod tests {
         let kept = choose_from_menu(SIGN_OUT_ITEM, |_| {}, |app, _| {
             let kept = || app.state::<KeptChoice>().for_page(SystemTime::now()).map(|(command, _)| command);
             let before = kept();
-            menu_event(app, SETTINGS_WINDOW_ITEM);
+            menu_event(app, SETTINGS_WINDOW_ITEM, &crate::Site::new("https://app.example.com".parse().unwrap()));
             Some((before, kept()))
         });
         assert_eq!(kept, (Some(SIGN_OUT), None));

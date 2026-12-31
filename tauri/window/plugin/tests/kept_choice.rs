@@ -3,7 +3,8 @@
 // the window keeps. The window opens on a page of another address, as on the start page, then goes to the site, whose
 // code this test holds back until it has chosen. The last item chosen before the page listened runs once it does, alone,
 // and not again on the page after a reload. One chosen while a reload still waits for the site runs on the page that comes,
-// and on the one that stayed when none does, never on both.
+// and on the one that stayed when none does, never on both. One a page has run is not run again by a page at another host
+// the window keeps, which cannot read what the page before it noted, going there or coming back.
 //
 // The process is barred from the Dock and the menu bar and never activates, and the window is borderless, far off every
 // screen, fully transparent and deaf to the mouse before an item shows it, so nothing reaches the screen. macOS runs a web
@@ -221,10 +222,14 @@ mod mac {
                 }
             })
             .build();
-        let site = Site::new(site_address.clone());
+        // The same pages at another host, this Mac by its name.
+        let other_address: Url = format!("http://localhost:{}/", start_address.port().unwrap()).parse().unwrap();
+        let site = Site::new(site_address.clone()).keep_in_window("localhost");
         let window_site = site.clone();
         let mut context = tauri::test::mock_context(tauri::test::noop_assets());
         context.config_mut().identifier = "com.example.kept-choice".into();
+        // The start page is served here, as `tauri dev` serves it.
+        context.config_mut().build.dev_url = Some(start_address.clone());
         let app = tauri::Builder::default()
             .activate_ignoring_other_apps(false)
             .plugin(tauri_plugin_opener::init())
@@ -249,7 +254,7 @@ mod mac {
 
             choose("Sign Out");
             choose("Settings…");
-            window.navigate(site_address).unwrap();
+            window.navigate(site_address.clone()).unwrap();
             wait_for_title(&window, "Settings chosen after Sign Out on the start page runs once the site's page is up, and Sign Out does not", "listening, settings");
 
             // The page is there, with the title it has until its code runs.
@@ -289,6 +294,17 @@ mod mac {
             hang_up(false);
             window.reload().unwrap();
             wait_for_title(&window, "and the page after it does not", "listening");
+
+            choose("Sign Out");
+            wait_for_title(&window, "Sign Out runs on the site's page", "listening, sign-out");
+            window.navigate(other_address).unwrap();
+            wait_for_title(&window, "a page at another host, opened just after, does not run it again", "listening");
+            choose("Settings…");
+            wait_for_title(&window, "Settings chosen there runs there, and nothing else has", "listening, settings");
+            window.navigate(site_address).unwrap();
+            wait_for_title(&window, "back on the site just after, its page does not run Settings again", "listening");
+            choose("Sign Out");
+            wait_for_title(&window, "where only Sign Out, chosen there, runs", "listening, sign-out");
             finish(0, "ok: Settings and Sign Out chosen before the page listens run once it does");
         });
         app.run(|_, _| {});

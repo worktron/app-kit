@@ -314,6 +314,13 @@ impl Site {
         url.origin() == self.address.origin()
     }
 
+    /// Whether `url` is a web page at another address than the site's, which the window keeps, such as a subdomain's;
+    /// neither the site nor the start page, which `tauri dev` serves at `dev_url`.
+    #[cfg(target_os = "macos")]
+    fn elsewhere(&self, url: &Url, dev_url: Option<&Url>) -> bool {
+        matches!(url.scheme(), "http" | "https") && !self.on_site(url) && !dev_url.is_some_and(|dev| dev.origin() == url.origin())
+    }
+
     /// The page's grant, which the app adds its own permissions to. Tauri sorts a page as local or remote by its
     /// address: in a built app a page under `frontendDist` counts as local, and in a debug build the dev server counts
     /// as remote, so the grant names both. A grant for remote pages alone left an installed app's page with no
@@ -573,7 +580,7 @@ impl Site {
                 }
                 #[cfg(target_os = "macos")]
                 if on_main(webview.label()) && payload.event() == PageLoadEvent::Started {
-                    menu::page_began(webview);
+                    menu::page_began(webview, &for_load, payload.url());
                 }
                 // The label a page's window.open reads to bring this window forward (`OPEN_BY_NAME_SCRIPT`).
                 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -939,7 +946,7 @@ fn run_event<R: Runtime>(app: &AppHandle<R>, event: &RunEvent, site: &Site) {
             if let Some(ask) = find::Ask::of(event.id().as_ref()) {
                 find::chosen(app, ask);
             }
-            menu::menu_event(app, event.id().as_ref());
+            menu::menu_event(app, event.id().as_ref(), site);
             updates::menu_event(app, event.id().as_ref());
         }
         _ => {}
@@ -1377,6 +1384,19 @@ mod tests {
         assert!(!site.on_site(&"tauri://localhost/index.html".parse().unwrap()));
         assert!(!site.on_site(&"https://clerk.app.example.com/".parse().unwrap()));
         assert!(!site.on_site(&"http://app.example.com/".parse().unwrap()));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_page_at_another_address_is_elsewhere_and_the_site_and_the_start_page_are_not() {
+        let dev: Url = "http://127.0.0.1:1430/".parse().unwrap();
+        let elsewhere = |url: &str| site().elsewhere(&url.parse().unwrap(), Some(&dev));
+        assert!(elsewhere("https://admin.app.example.com/settings"));
+        assert!(elsewhere("https://app.example.com:8443/settings"));
+        assert!(!elsewhere("https://app.example.com/settings"));
+        assert!(!elsewhere("tauri://localhost/index.html"));
+        assert!(!elsewhere("http://127.0.0.1:1430/index.html"));
+        assert!(site().elsewhere(&dev, None));
     }
 
     #[test]

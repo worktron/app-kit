@@ -77,9 +77,9 @@ export const MENU_SIGN_OUT = 'sign-out';
 export const MENU_FIND = 'find';
 
 /**
- * The flag the Mac window sets as Settings… or Sign Out is chosen, and again as each page loads in the ten seconds after,
- * with the event it dispatches then (plugin/src/menu.rs): `{ item, chosen, until }`, the item and when it was chosen and
- * is forgotten, in milliseconds since 1970. A page that was still loading when the item was chosen takes it from here
+ * The flag the Mac window sets as Settings… or Sign Out is chosen, and again as each page of the site loads in the ten
+ * seconds after, with the event it dispatches then (plugin/src/menu.rs): `{ item, chosen, until }`, the item and when it
+ * was chosen and is forgotten, in milliseconds since 1970. A page that was still loading when the item was chosen takes it from here
  * once it listens. A page on a kit older than this never reads it, and hears `MENU_EVENT` alone.
  */
 export const MENU_KEPT_FLAG = '__APP_KIT_MENU_KEPT__';
