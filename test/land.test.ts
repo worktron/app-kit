@@ -354,23 +354,21 @@ test('a ticket filed while the gates run does not run them again: the version la
   expect(change).toContain(`\nparent ${ticket}\n`);
 });
 
-test('code that lands under the last try stops the landing with nothing pushed and the branch as it was', async () => {
+test('code that lands under each of three full runs of the gates stops the landing with nothing pushed and the branch as it was', async () => {
   const { work } = await scratch();
   await branch(work, 'change', release('A change', 'patch'));
   const { sha: before } = await headOf(work);
   const ran: string[] = [];
   let theirs: string | undefined;
   const { outcome } = await landIn(work, {
-    tries: 1,
     runGates: async (_, what) => {
-      ran.push(what);
-      theirs = await moveMain(work, 'elsewhere.txt', "Another thread's file\n");
+      theirs = await moveMain(work, 'elsewhere.txt', `Another thread's landing ${ran.push(what)}\n`);
       return true;
     },
   });
 
-  expect(ran).toEqual(['all']);
-  expect(outcome).toEqual({ landed: false, reason: 'main moved under each of 1 tries; land again' });
+  expect(ran).toEqual(['all', 'all', 'all']);
+  expect(outcome).toEqual({ landed: false, reason: 'main moved under each of 3 tries; land again' });
   const [refs, head] = await Promise.all([refsOnGitHub(work), headOf(work)]);
   expect(refs['refs/heads/main']).toBe(theirs!);
   expect(Object.keys(tagsOf(refs))).toEqual(['v0.5.0']);
