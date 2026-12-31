@@ -32,6 +32,21 @@ test("a clock the test set is the test's, and the moved one is back once it lets
   expect(days(Date.now())).toBe(40)
 })
 
+test("a clock the test set near the real time is the test's too, to the millisecond", () => {
+  moveClock().ahead(40 * DAY)
+  for (const near of [0, 1, 3000, -3000]) {
+    const at = Real.now() + near
+    setSystemTime(new Real(at))
+    expect(Date.now()).toBe(at)
+    expect(new Date().getTime()).toBe(at)
+    setSystemTime()
+    jest.useFakeTimers({ now: at })
+    expect(Date.now()).toBe(at)
+    jest.useRealTimers()
+    expect(days(Date.now())).toBe(40)
+  }
+})
+
 test("a Date.now the test puts in place is the test's, and putting the old one back is the moved clock again", () => {
   moveClock().ahead(40 * DAY)
   const was = Date.now

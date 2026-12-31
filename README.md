@@ -4433,7 +4433,7 @@ nextMillisecond();
 save('second'); // saved later than the first, by its timestamp too
 ```
 
-It moves the clock in `app-kit/testing/clock-ahead`, whose `moveClock().ahead(ms)` runs a whole test process some days ahead, to find a test that passes only near today. A test's own `setSystemTime`, fake timers or `Date.now` stay the test's.
+It moves the clock in `app-kit/testing/clock-ahead`, whose `moveClock().ahead(ms)` runs a whole test process some days ahead, to find a test that passes only near today. A test's own `setSystemTime`, fake timers or `Date.now` stay the test's: it asks Bun whether one is on (`vi.getMockedSystemTime`, which Bun 1.5.0 has).
 
 ### Browsers out of the Dock
 
