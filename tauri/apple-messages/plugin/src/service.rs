@@ -6,12 +6,13 @@
 //! so a bundle that only borrows the service's name and identifier is not handed Full Disk Access or a connect link.
 //! A missing one is downloaded from its latest release (the archive
 //! its updater takes too), unpacked into a fresh folder beside Applications, and checked there: signed by the app's
-//! team, notarized by Apple, and the service's own bundle. Only a copy that passes is moved into Applications, so an
-//! interrupted or refused install leaves nothing behind. This check is the only one: a file an app downloads itself
+//! team, notarized by Apple, and the service's own bundle. Only a copy that passes is moved into Applications. A
+//! refused install leaves nothing behind, and what one the app quit under left is removed by the next install. This check is the only one: a file an app downloads itself
 //! carries no quarantine mark, so macOS does not check it when it opens.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 /// The service's name in Applications, as `<name>.app`.
 pub const SERVICE_APP_NAME: &str = "Messages Service";
@@ -59,9 +60,6 @@ pub struct Installed {
 
 /// Opens the app, with a link for it when there is one.
 pub type Open = fn(&Path, Option<&str>) -> Result<(), String>;
-
-/// Longer than any install takes: its two downloads are given ten minutes each.
-const LONGEST_INSTALL: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
 /// One install at a time in this app: a second click while the first downloads waits for it, then opens what it put in place.
 static INSTALLING: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -181,17 +179,22 @@ fn staging_prefix() -> String {
 }
 
 /// Removes the staging folders that installs left in `folder` when their app quit under them: this app's own, since it
-/// installs one at a time, one whose process has ended, and one older than any install takes, whose pid may by now be
-/// another program's. One that another app is installing through stays.
+/// installs one at a time, one whose process has ended, and one older than the process that has its pid now, which is
+/// another program's. One that another app is installing through stays, however long the Mac slept in the middle of it.
 fn clear_interrupted(folder: &Path) {
     let prefix = staging_prefix();
     let Ok(entries) = std::fs::read_dir(folder) else { return };
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(pid) = name.to_str().and_then(|n| n.strip_prefix(&prefix)).and_then(|pid| pid.parse::<u32>().ok()) else { continue };
-        let modified = entry.metadata().and_then(|m| m.modified());
-        let old = modified.is_ok_and(|at| at.elapsed().is_ok_and(|age| age > LONGEST_INSTALL));
-        if pid != std::process::id() && !old && runs(pid) {
+        let age = entry.metadata().and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok()).unwrap_or_default();
+        let in_use = match running_for(pid) {
+            Ok(Some(ran)) => ran + ETIME_ROUNDING >= age,
+            Ok(None) => false,
+            // When `ps` does not say, nothing that may be in use is removed.
+            Err(()) => true,
+        };
+        if pid != std::process::id() && in_use {
             continue;
         }
         match std::fs::remove_dir_all(entry.path()) {
@@ -201,9 +204,24 @@ fn clear_interrupted(folder: &Path) {
     }
 }
 
-/// Whether a process has this pid. When `ps` cannot be asked, it is taken to, so nothing in use is removed.
-fn runs(pid: u32) -> bool {
-    Command::new("/bin/ps").args(["-p", &pid.to_string()]).output().map_or(true, |out| out.status.success())
+/// `ps` gives whole seconds, so a folder made as its process started can read as a little older.
+const ETIME_ROUNDING: Duration = Duration::from_secs(2);
+
+/// How long the process with this pid has run, None when there is none, an error when `ps` does not say.
+fn running_for(pid: u32) -> Result<Option<Duration>, ()> {
+    let out = Command::new("/bin/ps").args(["-o", "etime=", "-p", &pid.to_string()]).output().map_err(|_| ())?;
+    if !out.status.success() {
+        return Ok(None);
+    }
+    elapsed(String::from_utf8_lossy(&out.stdout).trim()).map(Some).ok_or(())
+}
+
+/// `ps`'s etime, [[dd-]hh:]mm:ss.
+fn elapsed(text: &str) -> Option<Duration> {
+    let (days, clock) = text.split_once('-').unwrap_or(("0", text));
+    let parts = clock.split(':').map(|part| part.parse().ok()).collect::<Option<Vec<u64>>>()?;
+    let seconds = (2..=3).contains(&parts.len()).then(|| parts.iter().fold(0, |sum, part| sum * 60 + part))?;
+    Some(Duration::from_secs(days.parse::<u64>().ok()? * 86_400 + seconds))
 }
 
 /// The archive the manifest names for this Mac.
@@ -415,6 +433,19 @@ mod tests {
         folder
     }
 
+    fn aged(folder: &Path, age: Duration) {
+        std::fs::File::open(folder).unwrap().set_modified(std::time::SystemTime::now() - age).unwrap();
+    }
+
+    #[test]
+    fn how_long_a_process_has_run_reads_in_each_form_ps_prints() {
+        assert_eq!(elapsed("00:07"), Some(Duration::from_secs(7)));
+        assert_eq!(elapsed("05:11:19"), Some(Duration::from_secs(5 * 3600 + 11 * 60 + 19)));
+        assert_eq!(elapsed("13-15:11:02"), Some(Duration::from_secs(13 * 86_400 + 15 * 3600 + 11 * 60 + 2)));
+        assert_eq!(elapsed("-01:00"), None, "a clock set back");
+        assert_eq!(elapsed(""), None);
+    }
+
     #[test]
     fn the_next_install_removes_what_interrupted_ones_left_and_no_running_ones() {
         let d = dir("interrupted");
@@ -425,16 +456,19 @@ mod tests {
         let mut installing = Command::new("/bin/cat").stdin(std::process::Stdio::piped()).spawn().unwrap();
         let interrupted = [left_behind(&apps, quit.id()), left_behind(&home_apps, quit.id())];
         let running = left_behind(&apps, installing.id());
-        // Its pid now belongs to a process that runs, as after a restart of the Mac, and no install takes this long.
+        // Its pid now belongs to a program that started after it was made, as after a restart of the Mac.
         let old = left_behind(&home_apps, installing.id());
-        std::fs::File::open(&old).unwrap().set_modified(std::time::SystemTime::now() - 2 * LONGEST_INSTALL).unwrap();
+        aged(&old, Duration::from_secs(600));
+        // An install the Mac slept in the middle of, stood in for by launchd, which has run since the Mac started.
+        let slept = left_behind(&apps, 1);
+        aged(&slept, running_for(1).unwrap().unwrap() / 2);
         let someones = apps.join(format!(".{SERVICE_APP_NAME}.installing-notes"));
         std::fs::create_dir(&someones).unwrap();
 
         let latest = release(&d.0, SERVICE_BUNDLE_ID);
         let i = Installer { folders: vec![apps.clone(), home_apps.clone()], latest_json: latest, requirement: ad_hoc(), open: record };
         let done = i.install();
-        let left: Vec<bool> = [&interrupted[0], &interrupted[1], &old, &running, &someones].iter().map(|f| f.exists()).collect();
+        let left: Vec<bool> = [&interrupted[0], &interrupted[1], &old, &running, &slept, &someones].iter().map(|f| f.exists()).collect();
         // An install that finds the service in place clears them too: it is the only one that runs once it is installed.
         left_behind(&apps, quit.id());
         let again = i.install();
@@ -443,7 +477,7 @@ mod tests {
         installing.wait().unwrap();
 
         assert_eq!(done.unwrap().done, "installed");
-        assert_eq!(left, vec![false, false, false, true, true]);
+        assert_eq!(left, vec![false, false, false, true, true, true]);
         assert_eq!(again.unwrap().done, "opened");
         assert!(!left_again);
     }
