@@ -2107,3 +2107,20 @@ What the check cannot see: a clock behind a function of another file, and code t
 
 Done when: in an app that preloads `app-kit/testing/start-up`, a test file with `while (Date.now() <= at) {}` fails as `bun test` loads it, naming its line and what to write instead, before any of it runs, and the next file still runs; the same loop in a browser test stops the Playwright run before its first test, and fails the app's lint; the kit's own loop is gone; and CHANGES.md says what an app does to take it, naming the five apps with loops to change.
 Touches: testing/start-up.ts, a new module beside it, README.md, CHANGES.md, web/e2e/offline-audio.e2e.ts, and practices' rules/tests.md.
+
+## window-tests-dock-icon · Fault: the window plugin's Mac tests put a Dock icon on the screen as they start
+Written by: app-kit/dictation-and-old-texts-move-on
+Goal: this is a fault. On 2026-12-30 metamax reported that the test program `downloads` (tauri/window/plugin/tests/downloads.rs) put a Dock icon on the owner's screen while a landing's gates ran it. The branch landing did not touch the window plugin. The test's own comment says the process is barred from the Dock and nothing reaches the screen.
+
+Cause, read in the code and not reproduced: the test sets `ActivationPolicy::Prohibited` inside Tauri's `.setup(…)`. Tauri runs setup on the event loop's Ready event (tauri src/app.rs, `RuntimeRunEvent::Ready`). tao applies its own policy before that, as the app finishes launching (tao src/platform_impl/macos/app_state.rs, `launched` calls `apply_activation_policy`), and its default is Regular, an app with a Dock icon. So the program is an ordinary Dock app from launch until setup runs, which a busy Mac makes long enough to see.
+
+Same order in seven test files under tests/: downloads.rs, close_in_full_screen.rs, updates_by_itself.rs, open_link.rs, opened_window.rs, find.rs and back_forward.rs. tests/menu.rs sets it before anything is built and does not have the fault.
+
+How often: one report, for `downloads`; the others were not seen, only read.
+
+What it would change: set the policy on the built app before it runs (`let mut app = ….build(context)?; app.set_activation_policy(Prohibited); app.run(…)`), which Tauri hands to tao while the runtime is still held, so the launch itself applies Prohibited. One helper the seven tests share would keep the next test from repeating it.
+
+To check: never on the owner's screen by eye. Have the test read its own activation policy as the app finishes launching and fail on anything but Prohibited; it fails on today's order.
+
+Done when: each of the seven tests is Prohibited from launch, a check holds that, and a run of the plugin's tests puts nothing in the Dock.
+Touches: tauri/window/plugin/tests/.
