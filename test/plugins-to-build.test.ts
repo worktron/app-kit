@@ -4,7 +4,7 @@
  * scripts/gates.sh, in a repository of the test's own with stand-ins for cargo, rustup, rustc and xcodebuild that write
  * down what they are asked.
  */
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
@@ -14,16 +14,30 @@ import { RUST_BUILDS } from '../scripts/rust-build-folder.ts';
 const kit = join(import.meta.dir, '..');
 const WINDOW = 'tauri/window/plugin';
 const CALLS = 'tauri/calls/plugin';
+// The git on PATH on a Mac is Apple's launcher, a process of its own before each git; this folder holds the real one.
+const realGit = Bun.spawnSync(['git', '--exec-path']).stdout.toString().trim();
 
+// Made once and copied for each test: its git commands are short processes, which a busy Mac slows most.
+let main: string;
+let base: string;
 let place: string;
 let top: string;
 let home: string;
-beforeEach(() => {
+beforeAll(() => {
+  main = realpathSync(mkdtempSync(join(tmpdir(), 'plugins-to-build-main-')));
+  top = main;
+  base = repository();
+});
+afterAll(() => rmSync(main, { recursive: true, force: true }));
+/** A copy of the repository, with an empty home folder beside it. */
+function start() {
   place = realpathSync(mkdtempSync(join(tmpdir(), 'plugins-to-build-')));
   top = join(place, 'repository');
   home = join(place, 'home');
   mkdirSync(home);
-});
+  cpSync(main, top, { recursive: true });
+}
+beforeEach(start);
 afterEach(() => rmSync(place, { recursive: true, force: true }));
 
 function put(path: string, text: string, mode?: number) {
@@ -55,10 +69,8 @@ function repository(): string {
 
 describe('the plugins to build', () => {
   const tools = 'Rust: 1\nXcode: 1';
-  let base: string;
   const built = (now = tools) => pluginsToBuild({ top, base, home, tools: now });
   beforeEach(() => {
-    base = repository();
     notePassed({ top, home, tools, plugins: allPlugins(top) });
   });
 
@@ -80,20 +92,14 @@ describe('the plugins to build', () => {
     });
   }
 
-  test('are the one that reads a changed file outside its folder', () => {
-    for (const path of READS_OUTSIDE[WINDOW]!) {
-      put(join(top, path), 'changed\n');
-      expect(built().plugins, path).toEqual([WINDOW]);
-      git('checkout', '--quiet', '--', path);
-    }
+  test.each(READS_OUTSIDE[WINDOW]!)('are the one that reads a changed %s', (path) => {
+    put(join(top, path), 'changed\n');
+    expect(built().plugins).toEqual([WINDOW]);
   });
 
-  test('are all of them when a script that builds them changes', () => {
-    for (const path of BUILT_BY) {
-      put(join(top, path), 'changed\n');
-      expect(built(), path).toEqual({ plugins: allPlugins(kit), why: 'building every plugin: this branch changes how they are built' });
-      git('checkout', '--quiet', '--', path);
-    }
+  test.each(BUILT_BY)('are all of them when %s changes', (path) => {
+    put(join(top, path), 'changed\n');
+    expect(built()).toEqual({ plugins: allPlugins(kit), why: 'building every plugin: this branch changes how they are built' });
   });
 
   test('are all of them when a build tool changed, named, or no landing has noted any', () => {
@@ -152,66 +158,85 @@ test('every file a plugin reads outside its folder is listed, and no other', () 
 describe("the gates' own lines", () => {
   const gates = readFileSync(join(kit, 'scripts/gates.sh'), 'utf8');
   const rust = gates.slice(gates.indexOf('\nexport PATH="${CARGO_HOME'));
-  let asked: string;
+  // One landing that builds every plugin, run once: the tests after it start from its note, and each runs the lines once
+  // more, since a run starts many short processes and a busy Mac slows those most.
+  let shared: string;
+  let first: ReturnType<typeof run>;
+  let note: string;
 
-  beforeEach(() => {
-    repository();
-    asked = join(place, 'asked');
-    const bin = join(place, 'cargo-home/bin');
-    put(join(bin, 'cargo'), `#!/bin/bash\ncase "$*" in *-V) echo "cargo 1.99.0"; exit ;; esac\necho "\${PWD#${top}/} $*" >> "${asked}"\n`, 0o755);
+  beforeAll(() => {
+    start();
+    shared = place;
+    const bin = join(shared, 'cargo-home/bin');
+    put(join(bin, 'cargo'), '#!/bin/bash\necho "cargo 1.99.0"\n', 0o755);
     put(join(bin, 'rustc'), '#!/bin/bash\necho "rustc 1.99.0"\n', 0o755);
     put(join(bin, 'xcodebuild'), '#!/bin/bash\necho "Xcode 27.2"\n', 0o755);
-    put(join(bin, 'rustup'), '#!/bin/bash\nprintf "%s\\n" aarch64-apple-ios aarch64-apple-ios-sim aarch64-linux-android x86_64-pc-windows-msvc\n', 0o755);
-    put(join(place, 'ndk/toolchains/llvm/prebuilt/darwin-x86_64/bin/aarch64-linux-android24-clang'), '#!/bin/bash\n', 0o755);
+    put(join(bin, 'rustup'), '#!/bin/bash\necho aarch64-apple-ios\n', 0o755);
+    put(join(shared, 'ndk/toolchains/llvm/prebuilt/darwin-x86_64/bin/aarch64-linux-android24-clang'), '#!/bin/bash\n', 0o755);
+    first = run();
+    note = existsSync(join(home, BUILT_WITH)) ? readFileSync(join(home, BUILT_WITH), 'utf8') : '';
   });
+  afterAll(() => rmSync(shared, { recursive: true, force: true }));
 
+  // The builds' cargo and rustup are functions of the shell that runs the lines, since a full run asks them over thirty
+  // times; the scripts above answer only plugins-to-build.ts, which asks for their versions.
+  const standIns = [
+    'cargo() { echo "${PWD#$TEST_TOP/} $*" >> "$TEST_ASKED"; [[ -z "$TEST_FAILS" || "$PWD $*" != $TEST_FAILS ]]; }',
+    'rustup() { echo aarch64-apple-ios; echo aarch64-apple-ios-sim; echo aarch64-linux-android; echo x86_64-pc-windows-msvc; }',
+  ].join('\n');
+  /** Leaves two plugins, since each one more is two git processes to compare; the tests above compare all of them. */
+  const twoPlugins = () => {
+    for (const plugin of allPlugins(top)) if (plugin !== WINDOW && plugin !== CALLS) rmSync(join(top, plugin), { recursive: true });
+  };
   /** Runs them; what each plugin was asked of Cargo, and what the gates said. */
-  function run(landing = '--landing') {
+  function run({ landing = '--landing', fails = '' } = {}) {
+    const asked = join(dirname(top), 'asked');
     writeFileSync(asked, '');
-    const done = Bun.spawnSync(['bash', '-c', `set -euo pipefail\nlanding=${landing}\n${rust}`], {
+    const done = Bun.spawnSync(['bash', '-c', `set -euo pipefail\nlanding=${landing}\n${standIns}\n${rust}`], {
       cwd: top,
-      env: { ...process.env, HOME: home, CARGO_HOME: join(place, 'cargo-home'), NDK_HOME: join(place, 'ndk') },
+      env: { ...process.env, PATH: `${realGit}:${process.env.PATH}`, HOME: home, CARGO_HOME: join(shared, 'cargo-home'), NDK_HOME: join(shared, 'ndk'), TEST_TOP: top, TEST_ASKED: asked, TEST_FAILS: fails },
     });
     const calls = readFileSync(asked, 'utf8').trim().split('\n').filter(Boolean);
     return { code: done.exitCode, said: done.stderr.toString(), calls, plugins: [...new Set(calls.map((call) => call.split(' ')[0]!))].sort() };
   }
-  const folders = () => (existsSync(join(home, RUST_BUILDS)) ? readdirSync(join(home, RUST_BUILDS)) : []);
 
-  test('a landing builds every plugin once, then none, then only the one a branch changes, as fully as the first time', () => {
-    const first = run();
+  test('a first landing builds every plugin and notes it', () => {
     expect(first.code, first.said).toBe(0);
     expect(first.plugins).toEqual(allPlugins(kit));
     expect(first.said).toContain('gates: every plugin passed, noted with the tools they were built with');
-
-    const second = run();
-    expect(second.code, second.said).toBe(0);
-    expect(second.calls).toEqual([]);
-
-    put(join(top, 'tauri/window/start/index.html'), 'changed\n');
-    const third = run();
-    expect(third.code, third.said).toBe(0);
-    expect(third.plugins).toEqual([WINDOW]);
-    expect(third.calls).toEqual(first.calls.filter((call) => call.startsWith(`${WINDOW} `)));
-    expect(third.said).not.toContain('every plugin passed');
+    expect(note).toContain('Cargo: cargo 1.99.0');
   });
 
-  test('building none makes no build folder, and still deletes those of closed checkouts', () => {
-    run();
-    rmSync(join(home, RUST_BUILDS), { recursive: true });
+  test('the next one builds none and makes no build folder, and still deletes those of closed checkouts', () => {
+    twoPlugins();
+    put(join(home, BUILT_WITH), note);
     put(join(home, RUST_BUILDS, 'closed-12345678/checkout'), `${join(place, 'closed')}\n`);
     const none = run();
     expect(none.code, none.said).toBe(0);
     expect(none.calls).toEqual([]);
     expect(none.said).toContain('gates: deleted the Rust build folder closed-12345678');
-    expect(folders()).toEqual([]);
+    expect(readdirSync(join(home, RUST_BUILDS))).toEqual([]);
   });
 
-  test("a thread's own run notes nothing, and a failed build stops a landing before it notes anything", () => {
-    expect(run('').plugins).toEqual(allPlugins(kit));
+  test('one that changes a plugin builds only that one, as fully as the first time', () => {
+    twoPlugins();
+    put(join(home, BUILT_WITH), note);
+    put(join(top, 'tauri/window/start/index.html'), 'changed\n');
+    const one = run();
+    expect(one.code, one.said).toBe(0);
+    expect(one.plugins).toEqual([WINDOW]);
+    expect(one.calls).toEqual(first.calls.filter((call) => call.startsWith(`${WINDOW} `)));
+    expect(one.said).not.toContain('every plugin passed');
+  });
+
+  test("a thread's own run notes nothing", () => {
+    expect(run({ landing: '' }).plugins).toEqual(allPlugins(kit));
     expect(existsSync(join(home, BUILT_WITH))).toBe(false);
+  });
+
+  test('a failed build stops a landing before it notes anything', () => {
     // The last plugin's last command, so every other has passed.
-    put(join(place, 'cargo-home/bin/cargo'), `#!/bin/bash\ncase "$*" in *-V) echo "cargo 1.99.0"; exit ;; esac\necho "\${PWD#${top}/} $*" >> "${asked}"\ncase "$PWD $*" in *calls*android*) exit 1 ;; esac\n`, 0o755);
-    const failed = run();
+    const failed = run({ fails: '*calls*android*' });
     expect(failed.code).toBe(1);
     expect(failed.plugins).toEqual(allPlugins(kit));
     expect(existsSync(join(home, BUILT_WITH))).toBe(false);
