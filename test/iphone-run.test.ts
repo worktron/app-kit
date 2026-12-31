@@ -115,6 +115,7 @@ function apple(stand: Stand = {}) {
   const answer: Answer = (command, options) => {
     const line = command.join(' ');
     if (line.startsWith('bunx tauri ios build')) built = true;
+    if (line === 'xcrun simctl list devicetypes -j') return ok(readFileSync(join(import.meta.dir, 'fixtures/iphone-simulator/simctl-devicetypes.json'), 'utf8'));
     if (line === 'xcrun simctl list devices -j') return ok(stand.listingAfterBuild !== undefined && built ? stand.listingAfterBuild : listing());
     if (line.startsWith('xcrun simctl bootstatus ')) {
       booted.add(command[3]);
@@ -363,6 +364,31 @@ describe('iphone run sim', () => {
     const fromMain = await runIn(app, apple(), { target: 'sim' });
     expect(fromMain.printed[0]).toBe(`using the Simulator "Sample App" (${SIMULATOR})`);
     expect(readMade(simulators, SIMULATOR)).toBeNull();
+  });
+
+  test("--device-type runs the app on the checkout's own Simulator of that kind, never the iPhone 17 of the same name", async () => {
+    const stand = apple();
+    const { code, printed, calls } = await runIn(app, stand, { target: 'sim', deviceType: 'iPad (A16)' });
+    expect(code).toBe(0);
+    expect(stand.named('simctl create').map((c) => c.command)).toEqual([['xcrun', 'simctl', 'create', 'Sample App', 'com.apple.CoreSimulator.SimDeviceType.iPad-A16']]);
+    expect(printed[0]).toBe(`made the Simulator "Sample App" (${NEW_SIMULATOR}), iPad (A16) on the newest runtime that runs one`);
+    expect(calls).toContain(`quiet ${NEW_SIMULATOR}`);
+    expect(calls).toContain(`xcrun simctl launch ${NEW_SIMULATOR} ${BUNDLE}`);
+    expect(printed).toContain(`running in the Simulator ${NEW_SIMULATOR}`);
+    expect(readMade(stateFolder('simulators', {}, home), NEW_SIMULATOR)).toMatchObject({ checkout: app, deviceType: 'com.apple.CoreSimulator.SimDeviceType.iPad-A16' });
+    // A run that names no kind, or the iPhone 17 by its name, still gets the iPhone 17 it had.
+    for (const deviceType of [undefined, 'iPhone 17']) expect((await runIn(app, apple(), { target: 'sim', deviceType })).printed[0]).toBe(`using the Simulator "Sample App" (${SIMULATOR})`);
+  });
+
+  test('a kind of device simctl does not know, or one that runs no iPhone app, stops the run before the build', async () => {
+    for (const [deviceType, why] of [
+      ['iPad A16', 'simctl knows no device called "iPad A16": xcrun simctl list devicetypes lists the names it takes'],
+      ['Apple TV 4K (3rd generation)', '"Apple TV 4K (3rd generation)" runs no iPhone app: name an iPhone or an iPad from xcrun simctl list devicetypes'],
+    ]) {
+      const { code, printed, calls } = await runIn(app, apple(), { target: 'sim', deviceType });
+      expect({ code, printed }).toEqual({ code: 1, printed: [`! ${why}`] });
+      expect(calls.some((c) => c.startsWith('bunx') || c.includes('simctl create'))).toBe(false);
+    }
   });
 
   test('a Simulator the kit made for another checkout is never used: by its name the run makes its own, and by its udid it stops before the build', async () => {

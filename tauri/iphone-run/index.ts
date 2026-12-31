@@ -8,7 +8,8 @@
  * - Tauri's deep-link plugin before 2.6.3 deletes the sign-in domain from the iPhone entitlements on a checkout's first
  *   build, so a build with such a plugin and such a domain is refused with the update (../deep-link-entitlements.ts).
  * - Each checkout has its own Simulator, an iPhone 17 named after the app and, in a linked worktree, the worktree's
- *   folder, so two threads running the same app never install over each other's build or screenshot the other's. It is
+ *   folder, so two threads running the same app never install over each other's build or screenshot the other's; a run
+ *   that names another kind of device (`--device-type "iPad (A16)"`) has one of that kind beside it. It is
  *   found by the kit's record of whose it is, or made, once the build is done and a place is free, and the Mac keeps the
  *   four used last (../iphone-simulator/lifetime.ts).
  * - The sound step (../iphone-simulator) runs before the boot, so a new Simulator's first boot is already silent and
@@ -38,7 +39,7 @@ import { deepLinkProblem } from '../deep-link-entitlements.ts';
 import { iphoneApps, removeApps, removeAppsNow, sweepGoneCheckouts, type BuildStarted } from '../built-apps.ts';
 import { quietSimulator, type Outcome } from '../iphone-simulator/index.ts';
 import { servicesLine, servicesOff } from '../iphone-simulator/services.ts';
-import { clock, keep, type Lifetime, markBooted, MINUTES, release, releaseNow, reserve, setTime, takePlace } from '../iphone-simulator/lifetime.ts';
+import { clock, deviceKind, keep, type Lifetime, markBooted, MINUTES, release, releaseNow, reserve, setTime, takePlace } from '../iphone-simulator/lifetime.ts';
 import { stateFolder } from '../state.ts';
 import { lastLine } from '../testflight/key.ts';
 import { runCommand, STOP_SIGNALS, stopRunning, type Run } from '../../command-line/run.ts';
@@ -53,6 +54,8 @@ export type IphoneRunOptions = {
   target: 'sim' | 'phone';
   /** A Simulator's or a phone's udid; the checkout's own Simulator, or the paired phone, when left out. */
   udid?: string;
+  /** The iPhone or iPad the checkout's own Simulator is, as simctl names it ("iPad (A16)"); an iPhone 17 when left out. Not beside a udid. */
+  deviceType?: string;
   /** Leaves iOS's downloads of Siri, speech and language files on in the Simulator, for an app that tests them. */
   downloads?: boolean;
   /** The app's checkout. */
@@ -230,7 +233,9 @@ async function runSteps(options: IphoneRunOptions, holding: Holding, started: Bu
       const [gitDir, commonDir, top] = where.out.trim().split('\n');
       name = where.code === 0 && gitDir !== commonDir ? `${app.name} (${basename(top)})` : app.name;
     }
-    const wanted = { udid: options.udid, name, checkout: cwd };
+    const kind = options.deviceType ? await deviceKind(lifetime, options.deviceType, true) : undefined;
+    if (kind && 'refused' in kind) return fail(kind.refused);
+    const wanted = { udid: options.udid, name, checkout: cwd, kind };
     let place;
     try {
       // Before the build: its Simulator is kept from the limit while it builds, and a run that cannot have it says so now.
@@ -253,7 +258,7 @@ async function runSteps(options: IphoneRunOptions, holding: Holding, started: Bu
     const held = 'held' in place;
     const udid = 'held' in place ? place.held.udid : place.borrowed;
     if (held) holding.current = { folder: lifetime.folder, udid };
-    if ('made' in place) print(`made the Simulator "${name}" (${udid}), an iPhone 17 on the newest runtime that runs one`);
+    if ('made' in place) print(`made the Simulator "${name}" (${udid}), ${kind?.name ?? 'an iPhone 17'} on the newest runtime that runs one`);
     else if (!options.udid) print(`using the Simulator "${name}" (${udid})`);
     const id = udid;
     const failed = async (line: string): Promise<1> => {

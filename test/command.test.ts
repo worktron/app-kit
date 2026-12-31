@@ -117,9 +117,10 @@ test("for-checkout prints the udid alone on standard output, for a script's udid
       xcrun,
       `#!/bin/sh
 echo "$*" >> "${state}/calls"
-case "$2" in
-  list) if [ -f "${state}/made" ]; then echo '{"devices":{"iOS":[{"name":"Den tests","udid":"${UDID}","state":"Shutdown"}]}}'; else echo '{"devices":{}}'; fi ;;
-  create) touch "${state}/made"; echo 'No runtime specified, using the newest' >&2; echo '${UDID}' ;;
+case "$2 $3" in
+  'list devicetypes') cat "${join(import.meta.dir, 'fixtures/iphone-simulator/simctl-devicetypes.json')}" ;;
+  list*) if [ -f "${state}/made" ]; then echo '{"devices":{"iOS":[{"name":"Den tests","udid":"${UDID}","state":"Shutdown"}]}}'; else echo '{"devices":{}}'; fi ;;
+  create*) touch "${state}/made"; echo 'No runtime specified, using the newest' >&2; echo '${UDID}' ;;
 esac
 `,
       { mode: 0o755 },
@@ -136,13 +137,13 @@ esac
     expect({ code: first.code, out: first.out }).toEqual({ code: 0, out: `${UDID}\n` });
     expect(first.err).toContain(`[iphone-simulator] made the Simulator "Den tests" (${UDID})`);
     expect(ask('Den tests', '--device-type', 'iPad (A16)')).toMatchObject({ code: 0, out: `${UDID}\n` });
-    expect(readFileSync(join(state, 'calls'), 'utf8').split('\n').filter((line) => line.startsWith('simctl create'))).toEqual(['simctl create Den tests iPad (A16)']);
+    expect(readFileSync(join(state, 'calls'), 'utf8').split('\n').filter((line) => line.startsWith('simctl create'))).toEqual(['simctl create Den tests com.apple.CoreSimulator.SimDeviceType.iPad-A16']);
   } finally {
     rmSync(state, { recursive: true, force: true });
   }
 });
 
-test('--downloads reaches the quiet step, and iphone run sim takes it', () => {
+test('--downloads reaches the quiet step, and iphone run sim takes it and --device-type', () => {
   const cache = join(import.meta.dir, '../node_modules/.cache');
   mkdirSync(cache, { recursive: true });
   const state = mkdtempSync(join(cache, 'app-kit-downloads-'));
@@ -164,7 +165,12 @@ test('--downloads reaches the quiet step, and iphone run sim takes it', () => {
     expect(downloadsOff()).toBe(false);
     // Taken as the option, before or after a udid, never as the udid: the run gets as far as finding no app here. Its
     // home is this folder, since a run first sweeps the home's Xcode build folders.
-    for (const args of [['--downloads'], [UDID, '--downloads'], ['--downloads', UDID]]) expect(ask('iphone', 'run', 'sim', ...args)).toMatchObject({ code: 1, err: expect.stringContaining('no src-tauri/tauri.conf.json') });
+    for (const args of [['--downloads'], [UDID, '--downloads'], ['--downloads', UDID], ['--device-type', 'iPad (A16)'], ['--device-type', 'iPad (A16)', '--downloads']])
+      expect(ask('iphone', 'run', 'sim', ...args)).toMatchObject({ code: 1, err: expect.stringContaining('no src-tauri/tauri.conf.json') });
+    // A kind with no name, a udid beside a kind, or a kind for a phone is wrong usage, said before any build.
+    const usage = expect.stringContaining('iphone run sim [<udid> | --device-type <type>]');
+    for (const args of [['sim', '--device-type'], ['sim', '--device-type', '--downloads'], ['sim', UDID, '--device-type', 'iPad (A16)'], ['phone', '--device-type', 'iPad (A16)']])
+      expect(ask('iphone', 'run', ...args)).toMatchObject({ code: 2, err: usage });
   } finally {
     rmSync(state, { recursive: true, force: true });
   }

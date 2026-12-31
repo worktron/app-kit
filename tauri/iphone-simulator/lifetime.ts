@@ -30,7 +30,9 @@
  * no check meets another's app, data or sign-in. A run finds its own by that record, since two checkouts can share a
  * name, and is refused one recorded for another checkout that still exists, passed by its udid. The one it finds by name
  * alone is one no record holds, made before the kit recorded a main checkout's: two full clones of one app share that
- * one, as before, until it is deleted by hand. An app's own script gets its checkout's the same way (`ownSimulator`, `app-kit iphone-simulator for-checkout`), an iPad's too.
+ * one, as before, until it is deleted by hand. An app's own script gets its checkout's the same way (`ownSimulator`,
+ * `app-kit iphone-simulator for-checkout`). Both take another kind of device, an iPad or a small iPhone, and a checkout
+ * has one of each kind it asks for.
  *
  * A Simulator holds an iOS data folder of its own, and Apple's tools never delete one, so they piled up as worktrees came
  * and went. The Mac keeps at most four of those the kit made, the two that may run and the two used last: every run,
@@ -134,8 +136,35 @@ export type Made = {
   runPid?: number;
 };
 
-/** The Simulator a run asks for: its checkout's own, or the one `udid` names. */
-export type Wanted = { udid?: string; name: string; checkout: string };
+/**
+ * The Simulator a run asks for: its checkout's own of that kind, an iPhone 17 when left out, or the one `udid` names,
+ * whatever its kind.
+ */
+export type Wanted = { udid?: string; name: string; checkout: string; kind?: DeviceKind };
+
+/** A kind of device as simctl lists it: by either one it makes a Simulator, and a record can hold either. */
+export type DeviceKind = { name: string; identifier: string };
+
+const IPHONE_17: DeviceKind = { name: 'iPhone 17', identifier: DEVICE_TYPE };
+
+/**
+ * The kind of device `type` names, by its name or its identifier in simctl's list, or why there is none. A run asks it
+ * for an iPhone or an iPad alone, since an iPhone app installs on nothing else, and before its build, so a mistyped name
+ * costs no build.
+ */
+export async function deviceKind(lifetime: Pick<Lifetime, 'run'>, type: string, runsIphoneApps: boolean): Promise<DeviceKind | { refused: string }> {
+  const listing = await (lifetime.run ?? runCommand)(['xcrun', 'simctl', 'list', 'devicetypes', '-j']);
+  let listed: (DeviceKind & { productFamily: string })[];
+  try {
+    listed = (JSON.parse(listing.stdout) as { devicetypes: (DeviceKind & { productFamily: string })[] }).devicetypes;
+  } catch {
+    return { refused: `could not list the kinds of Simulator: ${listing.out.trim().split('\n').at(-1) ?? ''}` };
+  }
+  const kind = listed.find((k) => k.name === type || k.identifier === type);
+  if (!kind) return { refused: `simctl knows no device called "${type}": xcrun simctl list devicetypes lists the names it takes` };
+  if (runsIphoneApps && kind.productFamily !== 'iPhone' && kind.productFamily !== 'iPad') return { refused: `"${kind.name}" runs no iPhone app: name an iPhone or an iPad from xcrun simctl list devicetypes` };
+  return { name: kind.name, identifier: kind.identifier };
+}
 
 export type Lifetime = {
   /** The state folder. */
@@ -298,25 +327,26 @@ const runPidOf = (lifetime: Lifetime) => lifetime.pid ?? process.pid;
 const besides = (folder: string, udid: string) => (readMade(folder, udid)?.lastUsed === undefined ? KEPT : KEPT - 1);
 
 /** The checkout's own Simulator of that name and kind in simctl's list, by the kit's record of it. */
-function ownRecorded(folder: string, listed: SimDevice[], name: string, checkout: string, deviceType: string): SimDevice | undefined {
-  const mine = allMade(folder).filter((made) => made.name === name && (made.deviceType ?? DEVICE_TYPE) === deviceType && sameCheckout(made.checkout, checkout));
+function ownRecorded(folder: string, listed: SimDevice[], name: string, checkout: string, kind: DeviceKind): SimDevice | undefined {
+  // A record holds the identifier, or the words a script passed, from before the kit looked the kind up.
+  const mine = allMade(folder).filter((made) => made.name === name && [kind.identifier, kind.name].includes(made.deviceType ?? DEVICE_TYPE) && sameCheckout(made.checkout, checkout));
   return listed.find((d) => d.isAvailable !== false && mine.some((made) => made.udid === d.udid));
 }
 
 /** Makes a Simulator for the checkout and records it, giving its udid, or why simctl would not. Called holding the lock. */
-async function make(lifetime: Lifetime, run: Run, name: string, checkout: string, deviceType: string): Promise<{ udid: string } | { refused: string }> {
+async function make(lifetime: Lifetime, run: Run, name: string, checkout: string, kind: DeviceKind): Promise<{ udid: string } | { refused: string }> {
   // No runtime named, so simctl takes the newest one that runs the device: the newest of all can be one made for a
   // single new model, and naming it failed with "Incompatible device".
-  const done = await run(['xcrun', 'simctl', 'create', name, deviceType], { timeoutMs: CREATE_LIMIT_MS });
+  const done = await run(['xcrun', 'simctl', 'create', name, kind.identifier], { timeoutMs: CREATE_LIMIT_MS });
   // simctl can print a notice beside the udid, so the line that is one is taken.
   const udid = done.stdout.split('\n').map((line) => line.trim()).find((line) => /^[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}$/i.test(line));
   if (done.code !== 0 || !udid) {
     const why = done.timedOut ? `it took over ${CREATE_LIMIT_MS / 1000} seconds` : (done.out.trim().split('\n').at(-1) ?? `exit ${done.code}`);
-    const line = `could not make the Simulator "${name}": ${why}. It needs an iOS Simulator runtime that runs ${deviceType === DEVICE_TYPE ? 'the iPhone 17' : deviceType}: Xcode, Settings, Components`;
+    const line = `could not make the Simulator "${name}": ${why}. It needs an iOS Simulator runtime that runs the ${kind.name}: Xcode, Settings, Components`;
     log(lifetime, line);
     return { refused: line };
   }
-  recordMade(lifetime, { udid, name, checkout, deviceType, lastUsed: (lifetime.now ?? Date.now)() });
+  recordMade(lifetime, { udid, name, checkout, deviceType: kind.identifier, lastUsed: (lifetime.now ?? Date.now)() });
   return { udid };
 }
 
@@ -479,7 +509,7 @@ export async function takePlace(lifetime: Lifetime, wanted: Wanted): Promise<Pla
       if (onTime) await deleteOldest(lifetime, run, listed, found ? besides(lifetime.folder, found.udid) : KEPT - 1, device.udid);
       if (found) markUsed(lifetime, device.udid, runPidOf(lifetime));
       else {
-        const made = await make(lifetime, run, wanted.name, wanted.checkout, DEVICE_TYPE);
+        const made = await make(lifetime, run, wanted.name, wanted.checkout, wanted.kind ?? IPHONE_17);
         if ('refused' in made) return made;
         device.udid = made.udid;
       }
@@ -555,14 +585,14 @@ function given(lifetime: Lifetime, listed: SimDevice[], udid: string, checkout: 
 }
 
 /**
- * The checkout's own iPhone in simctl's list: by the kit's record, or by its name when no record holds that one, as for
- * those made before the kit recorded a main checkout's.
+ * The checkout's own Simulator of the kind asked for in simctl's list, by the kit's record. An iPhone 17 is also taken by
+ * its name alone when no record holds it, as for those made before the kit recorded a main checkout's, which were all
+ * iPhone 17s; so no other kind ever is.
  */
-function ownNamed(folder: string, listed: SimDevice[], { name, checkout }: Wanted): SimDevice | undefined {
-  return (
-    ownRecorded(folder, listed, name, checkout, DEVICE_TYPE) ??
-    listed.find((d) => d.name === name && d.isAvailable !== false && !readMade(folder, d.udid))
-  );
+function ownNamed(folder: string, listed: SimDevice[], { name, checkout, kind = IPHONE_17 }: Wanted): SimDevice | undefined {
+  const recorded = ownRecorded(folder, listed, name, checkout, kind);
+  if (recorded || kind.identifier !== DEVICE_TYPE) return recorded;
+  return listed.find((d) => d.name === name && d.isAvailable !== false && !readMade(folder, d.udid));
 }
 
 /**
@@ -572,16 +602,17 @@ function ownNamed(folder: string, listed: SimDevice[], { name, checkout }: Wante
  */
 export async function ownSimulator(lifetime: Lifetime, wanted: { name: string; checkout: string; deviceType?: string }): Promise<{ udid: string; made: boolean } | { refused: string }> {
   const run = lifetime.run ?? runCommand;
+  const kind = wanted.deviceType ? await deviceKind(lifetime, wanted.deviceType, false) : IPHONE_17;
+  if ('refused' in kind) return kind;
   return locked(lifetime, async () => {
     const listed = await devices(run);
     if (typeof listed === 'string') return { refused: listed };
     const onTime = await deleteGone(lifetime, run, listed);
-    const deviceType = wanted.deviceType ?? DEVICE_TYPE;
-    const found = ownRecorded(lifetime.folder, listed, wanted.name, wanted.checkout, deviceType);
+    const found = ownRecorded(lifetime.folder, listed, wanted.name, wanted.checkout, kind);
     if (found) markUsed(lifetime, found.udid);
     if (onTime) await deleteOldest(lifetime, run, listed, found ? besides(lifetime.folder, found.udid) : KEPT - 1, found?.udid);
     if (found) return { udid: found.udid, made: false };
-    const made = await make(lifetime, run, wanted.name, wanted.checkout, deviceType);
+    const made = await make(lifetime, run, wanted.name, wanted.checkout, kind);
     return 'refused' in made ? made : { udid: made.udid, made: true };
   });
 }

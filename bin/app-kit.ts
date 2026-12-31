@@ -125,7 +125,7 @@ const USAGE = `app-kit <part> <command>
                               from the tile, and ic_launcher-playstore.png, the 512 Play
                               Store icon, beside the res folder.
                               Needs sharp: bun add -d sharp
-  iphone run sim [<udid>] [--downloads]
+  iphone run sim [<udid> | --device-type <type>] [--downloads]
                               from a Tauri app's checkout: build its iPhone app and start
                               it on this checkout's own Simulator (made when it has none, an
                               iPhone 17, named after the app, and in a worktree after its
@@ -134,6 +134,10 @@ const USAGE = `app-kit <part> <command>
                               checkout. At most two run on the Mac at once, and one this
                               boots shuts down 10 minutes after the app starts, or when the
                               checkout is gone; the Mac keeps the four used last.
+                              --device-type runs it on this checkout's own Simulator of
+                              another size, an iPhone or iPad as xcrun simctl list
+                              devicetypes names it ("iPad (A16)", "iPhone 17 Pro Max"),
+                              one a run, each one of the four.
                               --downloads lets iOS fetch its Siri, speech and language
                               files, 1.3 GB, for an app that tests dictation or speech.
                               How to tap and look at it: the README's "Testing the iPhone
@@ -571,10 +575,22 @@ async function appleTv([command, ...args]: string[]): Promise<boolean> {
 }
 
 async function iphone([command, target, ...args]: string[]): Promise<boolean> {
-  const downloads = target === 'sim' && args.includes('--downloads')
-  const [udid, ...extra] = downloads ? args.filter((arg) => arg !== '--downloads') : args
-  if (command !== 'run' || (target !== 'sim' && target !== 'phone') || udid?.startsWith('-') || extra.length) return false
-  const code = await (await import('../tauri/iphone-run/index.ts')).runIphone({ target, udid, downloads, cwd: process.cwd() })
+  if (command !== 'run' || (target !== 'sim' && target !== 'phone')) return false
+  let downloads = false
+  let deviceType: string | undefined
+  let udid: string | undefined
+  while (args.length) {
+    const arg = args.shift()!
+    if (target === 'sim' && arg === '--downloads') downloads = true
+    else if (target === 'sim' && arg === '--device-type' && deviceType === undefined) {
+      deviceType = args.shift()
+      if (!deviceType || deviceType.startsWith('-')) return false
+    } else if (arg.startsWith('-') || udid !== undefined) return false
+    else udid = arg
+  }
+  // A udid is one Simulator of one kind already.
+  if (udid !== undefined && deviceType) return false
+  const code = await (await import('../tauri/iphone-run/index.ts')).runIphone({ target, udid, deviceType, downloads, cwd: process.cwd() })
   if (code !== 0) process.exit(code)
   return true
 }

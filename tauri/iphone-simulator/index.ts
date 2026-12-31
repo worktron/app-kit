@@ -3,8 +3,9 @@
  * plays nowhere, instead of the Mac's speakers. `app-kit iphone-simulator quiet <udid>` runs it, right after
  * `xcrun simctl bootstatus <udid> -b` and before the app is installed, or on a shut-down simulator before it boots.
  *
- * A booted simulator plays its notification tones and keyboard clicks on the Mac's default output, and Apple gives no
- * command to mute it. Silent mode and the simulator's own volume file were tried: the notification tone still played at
+ * A booted simulator plays its notification tones and keyboard clicks on the Mac's default output. Xcode 27's
+ * `xcrun devicectl device settings audio --device <udid> --output-device BlackHole2ch_UID` moves the sound of one that is
+ * already booted, but Apple gives no command for one still shut down, whose first sounds come with its boot. Silent mode and the simulator's own volume file were tried: the notification tone still played at
  * full volume. What works is the simulator's output device, the setting Xcode's Sound Output menu changes. It is saved
  * in the device's var/run/com.apple.coresimulator.audio.plist and read only at boot, so the device restarts once to
  * take it; edits while it runs are overwritten. The route only takes a device the Mac has, so BlackHole must be

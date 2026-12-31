@@ -66,6 +66,7 @@ function mac(devices: Record<string, { name: string; booted?: boolean; unavailab
   const simctl = { creates: ['00000000-0000-0000-0000-00000000C001', '00000000-0000-0000-0000-00000000C002'], listFails: false, deleteRefusals: 0, deleteTimesOut: false, shutdownTimesOut: false, processes: '' as string | null };
   const runner = standInRunner((command, options) => {
     const line = command.join(' ');
+    if (line === 'xcrun simctl list devicetypes -j') return ok(readFileSync(join(import.meta.dir, 'fixtures/iphone-simulator/simctl-devicetypes.json'), 'utf8'));
     if (line === 'xcrun simctl list devices -j' && simctl.listFails) return { code: 1, out: 'CoreSimulatorService connection became invalid', stdout: '', stderr: '', timedOut: false };
     if (line === 'xcrun simctl list devices -j') {
       const listed = Object.entries(devices).map(([udid, d]) => ({ udid, name: d.name, state: d.booted ? 'Booted' : 'Shutdown', isAvailable: !d.unavailable }));
@@ -492,13 +493,30 @@ describe('whose Simulator a run or a script gets', () => {
     expect(readdirSync(folder).filter((name) => name.endsWith('.json'))).toEqual([]);
   });
 
+  test('a run that names a kind of device gets one of that kind, the same one at its next run, and never one it only shares a name with', async () => {
+    const m = mac({ OLD: { name: own.name } });
+    const iPad = { ...own, checkout, kind: { name: 'iPad (A16)', identifier: 'com.apple.CoreSimulator.SimDeviceType.iPad-A16' } };
+    expect(await reserve(m.lifetime, iPad)).toBeNull();
+    expect(await takePlace(m.lifetime, iPad)).toMatchObject({ held: { udid: FIRST }, made: true });
+    await release(m.lifetime, FIRST, 'its run ended');
+    expect(await takePlace(m.lifetime, iPad)).toEqual({ held: expect.objectContaining({ udid: FIRST }) });
+    await release(m.lifetime, FIRST, 'its run ended');
+    // The iPhone 17 made before the kit kept records is still what a run that names no kind gets.
+    expect(await takePlace(m.lifetime, { ...own, checkout })).toMatchObject({ held: { udid: 'OLD' } });
+    expect(m.creates()).toEqual([`xcrun simctl create ${own.name} com.apple.CoreSimulator.SimDeviceType.iPad-A16`]);
+    // A script asking for that kind shares it, by either of its names, and so does one recorded by the words a script passed.
+    for (const deviceType of ['iPad (A16)', iPad.kind.identifier]) expect(await ownSimulator(m.lifetime, { ...own, checkout, deviceType })).toEqual({ udid: FIRST, made: false });
+    recordMade(m.lifetime, { ...readMade(folder, FIRST)!, deviceType: 'iPad (A16)' });
+    expect(await ownSimulator(m.lifetime, { ...own, checkout, deviceType: 'iPad (A16)' })).toEqual({ udid: FIRST, made: false });
+  });
+
   test("a script gets its checkout's own by name and kind, made once for each, and never one it only shares a name with", async () => {
     const m = mac({ OLD: { name: own.name } });
     const iPad = { ...own, checkout, deviceType: 'iPad (A16)' };
     expect(await ownSimulator(m.lifetime, { ...own, checkout })).toEqual({ udid: FIRST, made: true });
     expect(await ownSimulator(m.lifetime, iPad)).toEqual({ udid: SECOND, made: true });
     expect(await ownSimulator(m.lifetime, iPad)).toEqual({ udid: SECOND, made: false });
-    expect(m.creates()).toEqual([`xcrun simctl create ${own.name} ${DEVICE_TYPE}`, `xcrun simctl create ${own.name} iPad (A16)`]);
+    expect(m.creates()).toEqual([`xcrun simctl create ${own.name} ${DEVICE_TYPE}`, `xcrun simctl create ${own.name} com.apple.CoreSimulator.SimDeviceType.iPad-A16`]);
     // It takes no place: the script boots it, and the idle check times it.
     expect(readHeld(folder, FIRST)).toBeNull();
     expect(m.watchers).toEqual([]);
