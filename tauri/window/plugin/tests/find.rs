@@ -38,7 +38,7 @@ mod mac {
     use objc2::rc::{Retained, Weak};
     use objc2::runtime::{AnyClass, AnyObject, Sel};
     use objc2::{msg_send, sel, MainThreadMarker};
-    use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSEventType, NSScreen, NSView, NSWindowStyleMask};
+    use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSEventType, NSScreen, NSView, NSWindow, NSWindowStyleMask};
     use objc2_foundation::{NSPoint, NSRect, NSString};
     use tauri::webview::PageLoadEvent;
     use tauri::{ActivationPolicy, Manager, Url, WebviewUrl, WebviewWindow, Wry};
@@ -217,11 +217,29 @@ mod mac {
         })
     }
 
+    /// Each of the app's windows that holds a bar, and what takes the keys there, for a failure's line.
+    fn bars_found(wanted: &WebviewWindow<Wry>) -> String {
+        let wanted = wanted.ns_window().expect("the window's NSWindow") as usize;
+        on_main(move |mtm| {
+            let windows = NSApplication::sharedApplication(mtm).windows();
+            let bars: Vec<String> = windows
+                .iter()
+                .filter_map(|window| {
+                    let bar = find_view(&*window.contentView()?, FIND_BAR)?;
+                    let whose = if Retained::as_ptr(&window) as usize == wanted { "the window asked for" } else { "another window" };
+                    let keys = window.firstResponder().map_or("nothing".into(), |responder| responder.class().name().to_string_lossy().into_owned());
+                    Some(format!("a bar in {whose}, {}, with {keys} taking the keys", if bar.isHidden() { "closed" } else { "open" }))
+                })
+                .collect();
+            format!("{} windows, and {}", windows.count(), if bars.is_empty() { "no bar in any".into() } else { bars.join("; ") })
+        })
+    }
+
     fn wait_for_bar_in(what: &str, window: &WebviewWindow<Wry>) {
         let started = Instant::now();
         while !bar_open_in(window) {
             if started.elapsed() > GIVE_UP_AFTER {
-                finish(1, &format!("failed: {what}"));
+                finish(1, &format!("failed: {what}; {}", bars_found(window)));
             }
             std::thread::sleep(LOOK_EVERY);
         }
@@ -528,7 +546,8 @@ mod mac {
     }
 
     /// A popup closed with the bar open in it takes the bar along, so nothing keeps its page running, and Find… then
-    /// opens the bar in the main window.
+    /// opens the bar in the main window. macOS can keep a closed window a while, listed among the app's, when something
+    /// still to be let go names it; the test keeps this one itself, so that is so on every run.
     fn close_the_popup_with_the_bar_in_it(main: &WebviewWindow<Wry>, popup: &WebviewWindow<Wry>) {
         choose(&["Edit", "Find", "Find in Page…"]);
         wait_for_bar_in("Find in Page… with a popup in front never opened the bar in the popup's window", popup);
@@ -539,11 +558,15 @@ mod mac {
             })
             .unwrap();
         put_in_front(None);
+        let window = popup.ns_window().expect("the popup's NSWindow") as usize;
+        // SAFETY: Tauri's NSWindow, alive as this runs, on the main thread; it is let go below, there too.
+        on_main(move |_| std::mem::forget(unsafe { Retained::retain(window as *mut NSWindow) }));
         popup.close().unwrap();
         wait_until("the closed popup's web view was kept, so its page would run on", |_| POPUP_VIEW.with(|kept| kept.borrow().load().is_none()));
         println!("ok: a popup closed with the bar open in it is let go");
         choose(&["Edit", "Find", "Find in Page…"]);
         wait_for_bar_in("Find in Page… once the popup closed never opened the bar in the main window", main);
+        on_main(move |_| drop(unsafe { Retained::from_raw(window as *mut NSWindow) }));
     }
 
     pub fn main() {

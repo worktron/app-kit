@@ -328,8 +328,12 @@ impl Bar {
 pub(crate) fn window_closed(label: &str) {
     BAR.with(|bar| {
         let mut bar = bar.borrow_mut();
-        if bar.as_ref().is_some_and(|bar| bar.label == label) {
-            *bar = None;
+        if !bar.as_ref().is_some_and(|bar| bar.label == label) {
+            return;
+        }
+        if let Some(gone) = bar.take() {
+            // Out of the window too, which macOS can keep a while after it closed.
+            gone.panel.removeFromSuperview();
             log::info!("find: {label} closed, and the find bar in it went with it");
         }
     });
