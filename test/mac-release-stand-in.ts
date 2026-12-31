@@ -138,6 +138,8 @@ export type WindowsWorld = {
   cancel?: (command: string[]) => RunResult;
   /** Whether the last release holds an installer to carry; true by default. */
   previousInstaller?: boolean;
+  /** How many downloads of the last release's installer break off, each leaving the half it had, before one works. */
+  previousDownloadFailures?: number;
   /** The id of a run of the same title dispatched from another branch, listed before the release's own. */
   otherBranchRun?: number;
   /** Lists other branches' runs even when asked for main's alone, so the release's own check of the branch is what holds. */
@@ -216,6 +218,7 @@ export function macRunner(app: string, world: MacWorld = {}) {
   /** The version and commit the Windows workflow was started for, once it is. */
   let dispatched: { version: string; commit: string } | null = null;
   let listFailures = 0;
+  let previousDownloads = 0;
   const windows = world.windows ?? {};
   const stand = standInRunner(async (command, options) => {
     const [program, ...args] = command;
@@ -272,6 +275,10 @@ export function macRunner(app: string, world: MacWorld = {}) {
       // gh refuses to write over a file already in the folder unless given --clobber or --skip-existing.
       const to = join(flag('-D'), flag('--pattern'));
       if (existsSync(to)) return exit(1, `${to} already exists (use \`--clobber\` to overwrite file or \`--skip-existing\` to skip file)\n`);
+      if ((windows.previousDownloadFailures ?? 0) > previousDownloads++) {
+        writeFileSync(to, PREVIOUS_INSTALLER.slice(0, 9));
+        return exit(1, 'unexpected EOF\n');
+      }
       writeFileSync(to, PREVIOUS_INSTALLER);
       return ok();
     }

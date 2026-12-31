@@ -47,7 +47,9 @@
  * (windows-step.ts says what is checked): the workflow is started once the version is known, and its installer is
  * taken once the Mac app has passed its menu check, its update signed here, and latest.json lists both platforms. When
  * the Windows step fails, the release is still published for the Mac, which latest.json then lists alone, and carries
- * the previous release's installer as the download, never as an update; the run is cancelled when the release stops.
+ * the previous release's installer as the download, never as an update; the run is cancelled when the release stops. A
+ * previous installer that does not download in three tries stops the release, exit 1, and only a previous release that
+ * holds none is followed by one without it.
  *
  * An app that ships only on Windows (its root package.json names a Windows workflow and no Mac release, and its config
  * no signing identity) is released by the same command, with everything that is the Mac's left out: the identity, the
@@ -93,9 +95,15 @@ export type ReleaseOptions = {
   fail?: (line: string) => void;
   /** The build's own output as it comes. */
   output?: (chunk: string) => void;
-  /** Waits between asks for a free worker Mac for the menu check, for GitHub to list the Windows run, and before a run whose watch broke off is watched again; tests pass one that moves a clock. */
+  /** Waits between asks for a free worker Mac for the menu check, for GitHub to list the Windows run, before a run whose watch broke off is watched again, and before the last release's Windows installer is downloaded again; tests pass one that moves a clock. */
   wait?: (ms: number) => Promise<void>;
 };
+
+/** gh's words for a release that holds no such file, or no file at all; any other failure is the download's own. */
+const NO_SUCH_ASSET = /no assets (match the file pattern|to download)/;
+/** How often the last release's Windows installer is asked for before the release stops, and the wait between. */
+const CARRY_TRIES = 3;
+const CARRY_AGAIN_MS = 30_000;
 
 /** Where `tauri build` puts the Mac app and its update archive. */
 export const BUNDLE_FOLDER = MAC_BUNDLE_FOLDER;
@@ -538,12 +546,26 @@ async function releaseSteps(
   }
   if (windowsLeftOut && lastTag) {
     // The previous installer stays the download, under the same name, and is never listed as this version's update.
-    const carried = await run(['gh', 'release', 'download', lastTag, '--repo', repository, '--pattern', installerName, '-D', folder], { env });
-    if (carried.code === 0 && existsSync(join(folder, installerName))) {
-      assets.push(join(folder, installerName));
-      print(`the release carries ${lastTag}'s Windows installer as its download; Windows copies stay where they are until a release builds one`);
-    } else {
-      print(`${lastTag} has no Windows installer to carry: ${lastLine(carried.out)}`);
+    const installer = join(folder, installerName);
+    for (let tries = 1; ; tries++) {
+      // gh writes over no file, so what a try that broke off left goes first.
+      rmSync(installer, { force: true });
+      const carried = await run(['gh', 'release', 'download', lastTag, '--repo', repository, '--pattern', installerName, '-D', folder], { env, timeoutMs: 10 * 60_000 });
+      if (carried.code === 0 && existsSync(installer)) {
+        assets.push(installer);
+        print(`the release carries ${lastTag}'s Windows installer as its download; Windows copies stay where they are until a release builds one`);
+        break;
+      }
+      if (carried.code !== 0 && NO_SUCH_ASSET.test(carried.out)) {
+        print(`${lastTag} has no Windows installer to carry: ${lastLine(carried.out)}`);
+        break;
+      }
+      // Published without it, this release would break the website's Windows download, and every later one would find none to carry.
+      if (tries === CARRY_TRIES) {
+        return fail(`${lastTag}'s Windows installer could not be downloaded in ${CARRY_TRIES} tries, and a release without it would stop the website's Windows download, so nothing is published: ${lastLine(carried.out)}`);
+      }
+      print(`${lastTag}'s Windows installer did not download, trying again: ${lastLine(carried.out)}`);
+      await wait(CARRY_AGAIN_MS);
     }
   }
   writeFileSync(join(folder, 'latest.json'), latestJson({ version, date: now(), mac: { signature, url: download(name) }, windows: windowsUpdate }));

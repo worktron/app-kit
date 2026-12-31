@@ -945,6 +945,20 @@ test('a last release with no installer leaves the download out and still publish
   expect(result.printed).toContain('v0.1.8 has no Windows installer to carry: no assets match the file pattern');
 });
 
+test("a download of the last release's installer that breaks off is tried again, and the release carries it whole", async () => {
+  const result = await windowsRelease({ report: { status: 'UnknownError' }, previousDownloadFailures: 2 });
+  expectMacOnly(result, /"UnknownError", not Valid/);
+  expect(result.named('release download')).toHaveLength(3);
+});
+
+test("a last release whose installer cannot be downloaded stops the release, so the website's Windows download keeps working", async () => {
+  const result = await windowsRelease({ report: { status: 'UnknownError' }, previousDownloadFailures: Infinity });
+  expect(result.code).toBe(1);
+  expect(result.published).toEqual([]);
+  expect(result.named('release download')).toHaveLength(3);
+  expect(result.failed).toEqual([expect.stringMatching(/^v0\.1\.8's Windows installer could not be downloaded in 3 tries, .*: unexpected EOF$/)]);
+});
+
 test('an app that names no Windows workflow has no Windows step', async () => {
   const { app } = macApp(place.folder);
   const result = await runRelease(app);
