@@ -25,8 +25,13 @@ test('another sealing secret cannot open it, nor this one once it was changed, a
   const [version, nonce, body] = sealed.split('.');
   const changed = Buffer.from(body!, 'base64');
   changed[0]! ^= 1;
-  for (const open of [(await sealer(OTHER)).open(sealed), sealing.open([version, nonce, changed.toString('base64')].join('.'))]) {
-    const error: unknown = await open.catch((e: unknown) => e);
+  const refused = [
+    [await sealer(OTHER), sealed],
+    [sealing, [version, nonce, changed.toString('base64')].join('.')],
+  ] as const;
+  // One at a time: started together, the second can be refused before anything here waits for it, which fails the run.
+  for (const [opener, text] of refused) {
+    const error: unknown = await opener.open(text).catch((e: unknown) => e);
     if (!(error instanceof Error)) throw new Error('it opened');
     expect(error.message).toBe('This was sealed with another secret, or changed since');
   }
