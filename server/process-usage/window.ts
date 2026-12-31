@@ -14,6 +14,7 @@ import type { ProcessUsage } from './index';
 export type ProcessRow = {
   pid: number;
   ppid: number;
+  /** As `ps` prints it: nobody's is -2. */
   uid: number;
   /** `ps`'s time: user and system CPU time, which `ps` reads for every user's process, being setuid root. */
   cpuSeconds: number;
@@ -65,7 +66,7 @@ export function parseCpuTime(text: string): number | null {
 export function parsePs(text: string): ProcessRow[] {
   const rows: ProcessRow[] = [];
   for (const line of text.split('\n')) {
-    const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\d+(?:[.,]\d+)?)\s+(\d+)\s+(.+)$/.exec(line);
+    const m = /^\s*(\d+)\s+(\d+)\s+(-?\d+)\s+(\S+)\s+(\d+(?:[.,]\d+)?)\s+(\d+)\s+(.+)$/.exec(line);
     const cpuSeconds = m ? parseCpuTime(m[4]!) : null;
     if (!m || cpuSeconds === null) continue;
     rows.push({

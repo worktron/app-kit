@@ -206,6 +206,12 @@ describe('reading ps', () => {
     ]);
   });
 
+  test('a process of nobody, whose user id ps prints as -2 (recorded on a Mac that had one), is a row like any other', () => {
+    expect(parsePs('  869     1    -2   0:43.94   0.0   1232 distnoted\n')).toEqual([
+      { pid: 869, ppid: 1, uid: -2, cpuSeconds: 43.94, cpuPercent: 0, residentBytes: 1232 * 1024, program: 'distnoted' },
+    ]);
+  });
+
   test("pcpu with a comma, as ps prints it under a locale such as de_DE (recorded on this Mac), reads the same", () => {
     expect(parsePs('    1     0     0 287:51.67  22,1  23792 /sbin/launchd\n')[0]?.cpuPercent).toBe(22.1);
   });
@@ -246,7 +252,7 @@ describe.if(process.platform === 'darwin')('on this Mac', () => {
       // One run of ps, counted and parsed: two runs list different processes on a machine that is starting and ending them.
       const text = Bun.spawnSync(['ps', ...psArguments(program)], { env }).stdout.toString();
       const lines = text.split('\n').filter((l) => l.trim());
-      const zombies = lines.filter((l) => /^\s*\d+\s+\d+\s+\d+\s+-\s/.test(l)).length;
+      const zombies = lines.filter((l) => /^\s*\d+\s+\d+\s+-?\d+\s+-\s/.test(l)).length;
       const rows = parsePs(text);
       expect(rows.length).toBe(lines.length - zombies);
       expect(rows.find((r) => r.pid === 1)?.program).toBe(program === 'path' ? '/sbin/launchd' : 'launchd');
