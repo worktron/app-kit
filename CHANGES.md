@@ -2,6 +2,12 @@
 
 What an app does when it moves to each version, newest first, written by the landing from each change's Urgency and Apps lines. A version not listed asks nothing of an app. The kit starts no upgrades: each app keeps itself current by reading this, when it is next worked on, from the oldest version any of its package.json files installs, and taking in what that work needs. Urgency says what a version asks: now (a security hole, lost data, or something broken people hit; take it first, and its landing names the apps on an older version to the owner and files a catch-up ticket in each), next round (something an app must change or will want, taken when the app is next worked on) or rides along (nothing for an app to do). scripts/owed.ts lists the now and next round versions an app has not taken, for metamax's landing of the app's code to hold on once one is more than 14 days old.
 
+## v0.117.0
+
+Urgency: next round
+
+- take the version, and a test file that waits for the clock to move fails as `bun test` loads it, naming the line and what to write instead. An app without the kit's test start-up file, as Icarus and Mosquito are, names `app-kit/testing/start-up` in `bunfig.toml`'s `preload`, or calls `refuseClockWaitsAtLoad(process.cwd())` from `app-kit/testing/clock-waits/at-load` in its own. Turn on the other two: `globalSetup: 'app-kit/testing/clock-waits/playwright'` in Playwright's configuration, first in an array where the app has a setup of its own; and in `.oxlintrc.json`, `"jsPlugins": ["app-kit/testing/clock-waits/oxlint"]` with the rule `"app-kit/clock-waits": "error"`. An app with no oxlint adds one test that expects `await clockWaitsUnder(process.cwd())`, from `app-kit/testing/clock-waits`, to equal `[]`. Loops to change as each app takes this: Argon Watcher `e2e/mobile.spec.ts`; Caticorn `e2e/game.e2e.ts` (two); Icarus `demo/scripts/speed.test.ts` (two); Mosquito `server/api/home.test.ts`; Xplnr `tests/walkthrough/overlays-while-zoomed.test.ts`, which goes red on taking the version. Perf Buddy keeps the processor busy on purpose in `apps/server/src/routes/ballast.ts`: its lint turns the rule off for that one file, with the reason. A test that needs a later timestamp calls `nextMillisecond()` from `app-kit/testing/next-millisecond` (README, "A test never waits for the clock").
+
 ## v0.116.14
 
 Urgency: next round
