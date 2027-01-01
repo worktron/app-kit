@@ -2160,3 +2160,14 @@ To reproduce: give the idle check's stand-in `ps` a command listing longer than 
 Done when: a test holds that the idle check sees a program on the first line of a listing of 2,000,000 characters, a listing that was cut is treated as one that could not be read, so nothing is shut down on it, and the Mac's scheduled idle check, which runs the version pinned under app_kit in fleet's machines.yaml (v0.59.1), is moved to the fixed version.
 
 Touches: command-line/run.ts, tauri/iphone-simulator/lifetime.ts, test/iphone-simulator-lifetime.test.ts; fleet's machines.yaml.
+
+## apple-tv-install-old-fields · `apple-tv install` finds the TV by the field names that replace the deprecated ones
+Written by: app-kit/iphone-phone-not-found
+
+Goal: `app-kit apple-tv install` keeps finding the paired Apple TV once Xcode stops listing the deprecated fields. It works today.
+
+Why: `pairedAppleTvs` in `swift/apple-tv/install.ts` picks the TV by `properties.hardware.reality` and `properties.hardware.platform`. Xcode 27.3 (27C47) marks those deprecated: its listing without deprecated fields (`devicectl list devices --omit-deprecated-fields-in-json`) has `fidelity` and `osPlatform` in their place. The installer asks for the listing with the deprecated fields in it, so it still finds the TV, and will say "no Apple TV is paired with this Mac" when an Xcode drops them. On a real 27.3 listing, January 1, 2027: one TV found in the default listing, none in the one without deprecated fields.
+
+What to build: read the new names first and the older ones where a listing has only those, as `pairedPhones` in `tauri/iphone-run/index.ts` does.
+
+Done when: a test with a listing that has only the new names finds the Apple TV, one with the older names still does, and an iPhone, an iPad and a Simulator are left out of both.
