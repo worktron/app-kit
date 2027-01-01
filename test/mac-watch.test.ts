@@ -480,7 +480,7 @@ test("main pinning an app-kit without the watcher's release waits, until a landi
 
 test('a release that never finishes is stopped at its time limit, naming the step it was at', async () => {
   commit(origin, { 'src/app.ts': 'export const changed = true;\n' });
-  releaseAnswer = () => ({ code: 143, out: '[mac release] building Example App 0.1.4, signed by "x", and notarized\nNotarizing...\n', stdout: '', stderr: '', timedOut: true });
+  releaseAnswer = () => ({ code: 143, out: '[mac release] building Example App 0.1.4, signed by "x", and notarized\nNotarizing...\n[mac release] stopped by SIGTERM; stopping the build\n', stdout: '', stderr: '', timedOut: true });
   await pass({ limits: { release: 75 * MINUTE } });
   const count = git(origin, 'rev-list', '--count', 'HEAD');
   expect(logLines()[1]).toBe(

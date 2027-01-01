@@ -205,6 +205,12 @@ export type MacWorld = {
   windows?: WindowsWorld;
 };
 
+/** What ps says of when the release started. */
+export const RELEASE_START = 'Fri Jan  1 01:06:43 2027';
+
+/** What worker-run and the door print when both workers hold another job. */
+export const WORKERS_BUSY = exit(75, 'fleet worker: busy: another job holds this worker\nfleet worker: busy: another job holds this worker\nworker-run: no worker took the job (worker-a: busy; worker-b: busy)\n');
+
 /** What the worker door prints of a check that passed, its last line the verdict. */
 export const CHECK_PASSED = ok('menu check: starting Example App.app on worker-a\nmenu check: passed on worker-a: every one of the 18 menu items answered, and Quit ended the app\n');
 
@@ -335,6 +341,8 @@ export function macRunner(app: string, world: MacWorld = {}) {
       writeFileSync(join(bundle, 'Example App.app.tar.gz.sig'), signatureFile(world.signedVersion === undefined ? version : world.signedVersion));
       return ok('Finished 1 updater bundle\n');
     }
+    // The release's own start time, as macOS's ps prints it in English and UTC.
+    if (program === 'ps') return ok(`${RELEASE_START}   \n`);
     if (program === 'worker-run') {
       // The real runner streams what the door prints to the release's output as it comes, then returns it.
       const done = await (world.workerRun ? world.workerRun(command, options) : CHECK_PASSED);

@@ -3,7 +3,7 @@
 // against stand-ins for every program but git and tar (test/mac-release-stand-in.ts), in a real checkout of an origin
 // reached over file://.
 import { afterAll, afterEach, beforeEach, expect, setDefaultTimeout, test } from 'bun:test';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { assetName, nextVersion, releasesRepository, signedVersion, windowsAssetName } from '../tauri/mac-release/app.ts';
@@ -28,8 +28,10 @@ import {
   PREVIOUS_INSTALLER,
   INSTALLER,
   PRIVATE_KEY,
+  RELEASE_START,
   REPOSITORY,
   WINDOWS_RUN_ID,
+  WORKERS_BUSY,
   releaseNotFound,
   removeMadeApps,
   signatureFile,
@@ -569,27 +571,133 @@ test('a build that failed its menu check exits 5 and publishes nothing, naming w
   expect(result.failed).toEqual(['Example App 0.1.9 failed its menu check, so it is not published: menu check: failed on worker-a: the app stopped answering after Settings… (3 of 18) was chosen']);
 });
 
-test('while every worker is busy the release asks again every 30 s for 15 minutes, then publishes nothing', async () => {
-  const { app } = macApp(place.folder);
-  let asked = 0;
-  const waited: number[] = [];
-  const busyThenFree = await runRelease(app, { workerRun: () => (++asked < 3 ? exit(75, 'fleet worker: busy\n') : ok('menu check: passed on worker-b: every one of the 18 menu items answered, and Quit ended the app\n')) }, { wait: async (ms) => void waited.push(ms) });
-  expect(busyThenFree.code).toBe(0);
-  expect(waited).toEqual([30_000, 30_000]);
-  expect(busyThenFree.published).toHaveLength(1);
-
-  // A clock moved by each wait, so the fifteen minutes run out without anyone waiting for them.
+/** A release whose clock moves only as it waits, and the folder metamax keeps its line in, made unless `line` is false. */
+async function waitingRelease(app: string, workerRun: NonNullable<MacWorld['workerRun']>, line = true) {
+  const folder = join(place.folder, '.metamax/worker-line');
+  if (line) mkdirSync(folder, { recursive: true });
+  const places = () => (existsSync(folder) ? readdirSync(folder) : []);
   let clock = 0;
   const realNow = Date.now;
-  Date.now = () => realNow() + clock;
+  Date.now = () => DATE.getTime() + clock;
   try {
-    const alwaysBusy = await runRelease(app, { workerRun: () => exit(75, 'fleet worker: busy\n') }, { wait: async (ms) => void (clock += ms) });
-    expect(alwaysBusy.code).toBe(1);
-    expect(alwaysBusy.failed).toEqual(['every worker Mac stayed busy for 15 minutes, so the built app was not tried and nothing is published']);
-    expect(alwaysBusy.published).toEqual([]);
+    const result = await runRelease(app, { workerRun }, { wait: async (ms) => void (clock += ms) });
+    return { ...result, folder, left: places() };
   } finally {
     Date.now = realNow;
   }
+}
+
+test('a release started while every worker runs one job after another waits its turn in the line and publishes', async () => {
+  const { app } = macApp(place.folder);
+  const folder = join(place.folder, '.metamax/worker-line');
+  // Busy for an hour and a half of asks, every 30 s, and free on one.
+  const seen: string[][] = [];
+  let held: Record<string, unknown> = {};
+  const result = await waitingRelease(app, () => {
+    const names = readdirSync(folder);
+    seen.push(names);
+    if (names[0]) held = JSON.parse(readFileSync(join(folder, names[0]), 'utf8'));
+    return seen.length <= 180 ? WORKERS_BUSY : CHECK_PASSED;
+  });
+  expect(result.failed).toEqual([]);
+  expect(result.code).toBe(0);
+  expect(result.published).toHaveLength(1);
+  // No place for the first ask, which may find a worker free; then one place, the same throughout.
+  const name = `${String(DATE.getTime()).padStart(15, '0')}-${process.pid}-0`;
+  expect(seen[0]).toEqual([]);
+  expect(seen.slice(1)).toEqual(Array.from({ length: 180 }, () => [name]));
+  // The fields metamax's readLine and goesFirst read (its server/lib/worker-line.ts).
+  expect(held).toEqual({ pid: process.pid, start: RELEASE_START, high: false, why: null, reached: true, checkout: app, what: "a Mac release's menu check", at: DATE.getTime() });
+  const ps = result.named('ps');
+  expect(ps).toHaveLength(1);
+  expect(ps[0]!.command).toEqual(['ps', '-o', 'lstart=', '-p', String(process.pid)]);
+  expect(ps[0]!.options.env).toMatchObject({ LC_ALL: 'C', TZ: 'UTC' });
+  expect(result.left).toEqual([]);
+  // It says that it waits once a minute, and shows none of what a busy worker prints.
+  const waiting = result.printed.filter((line) => line.startsWith('every worker Mac is busy'));
+  expect(waiting).toHaveLength(90);
+  expect(waiting[0]).toBe("every worker Mac is busy; waiting for one, in line with metamax's landings");
+  expect(waiting[89]).toBe("every worker Mac is busy; waiting for one, in line with metamax's landings, 89 min so far");
+  expect(result.streamed).not.toContain('busy');
+  expect(result.streamed).toContain('menu check: passed on worker-a');
+});
+
+test('a release gives up its place as a worker takes its check, so the landings may have the other worker meanwhile', async () => {
+  const { app } = macApp(place.folder);
+  const folder = join(place.folder, '.metamax/worker-line');
+  mkdirSync(folder, { recursive: true });
+  let asked = 0;
+  const before: string[][] = [];
+  const during: string[][] = [];
+  const result = await runRelease(
+    app,
+    {
+      workerRun: (_command, { output }) => {
+        if (++asked === 1) return WORKERS_BUSY;
+        before.push(readdirSync(folder));
+        // One worker busy and the next taking it, the words cut where a read of them may end.
+        output?.('fleet worker: busy: another job holds this worker\nworker-run: runn', 'stderr');
+        before.push(readdirSync(folder));
+        output?.('ing on worker-b\n', 'stderr');
+        during.push(readdirSync(folder));
+        return CHECK_PASSED;
+      },
+    },
+    { wait: async () => {} },
+  );
+  expect(result.code).toBe(0);
+  expect(before.map((names) => names.length)).toEqual([1, 1]);
+  expect(during).toEqual([[]]);
+  expect(result.streamed).toContain('worker-run: running on worker-b\n');
+});
+
+test('a release that waited and then could not be tried, or failed its check, leaves no place behind', async () => {
+  const { app } = macApp(place.folder);
+  for (const [answer, code] of [[exit(68, 'worker-run: no worker could be reached\n'), 1], [exit(5, 'menu check: failed on worker-a: Settings… did not answer\n'), 5]] as const) {
+    let asked = 0;
+    const result = await waitingRelease(app, () => (++asked === 1 ? WORKERS_BUSY : answer));
+    expect(result.named('ps')).toHaveLength(1);
+    expect(result.code).toBe(code);
+    expect(result.left).toEqual([]);
+    expect(result.published).toEqual([]);
+    // What worker-run said of an ask that was not busy is shown, a worker having taken it or not.
+    expect(result.streamed).toContain(answer.out);
+  }
+});
+
+test('on a Mac that keeps no line for the workers, a release says it asks on its own, and still waits and publishes', async () => {
+  const { app } = macApp(place.folder);
+  let asked = 0;
+  const result = await waitingRelease(app, () => (++asked <= 60 ? WORKERS_BUSY : CHECK_PASSED), false);
+  expect(result.code).toBe(0);
+  expect(result.published).toHaveLength(1);
+  expect(existsSync(result.folder)).toBe(false);
+  // Once a minute here too, over half an hour of asks.
+  const waiting = result.printed.filter((line) => line.startsWith('every worker Mac is busy'));
+  expect(waiting).toHaveLength(30);
+  expect(waiting[0]).toBe('every worker Mac is busy; waiting for one, asking on its own, since this Mac keeps no line for the worker Macs');
+  expect(waiting[29]).toBe('every worker Mac is busy; waiting for one, asking on its own, since this Mac keeps no line for the worker Macs, 29 min so far');
+});
+
+test("a release takes its place in the folder METAMAX_WORKER_LINE names, where metamax's landings then wait", async () => {
+  const { app } = macApp(place.folder);
+  const folder = join(place.folder, 'line elsewhere');
+  const unused = join(place.folder, '.metamax/worker-line');
+  for (const each of [folder, unused]) mkdirSync(each, { recursive: true });
+  const seen: [number, number][] = [];
+  const result = await runRelease(
+    app,
+    {
+      workerRun: () => {
+        seen.push([readdirSync(folder).length, readdirSync(unused).length]);
+        return seen.length === 1 ? WORKERS_BUSY : CHECK_PASSED;
+      },
+    },
+    { env: releaseEnv({ PATH: '/usr/bin:/bin', HOME: place.folder, METAMAX_WORKER_LINE: folder }), wait: async () => {} },
+  );
+  expect(result.code).toBe(0);
+  expect(seen).toEqual([[0, 0], [1, 0]]);
+  expect(readdirSync(folder)).toEqual([]);
 });
 
 test('no worker reachable, a worker that refused, an app that never started there, and no worker-run on this Mac each stop the release as a failure to try again', async () => {

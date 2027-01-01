@@ -525,7 +525,7 @@ async function releaseSteps(
   }
   rmSync(unpacked, { recursive: true, force: true });
   print(`trying ${config.productName} ${version} on a worker Mac: every menu item, then Quit`);
-  const checked = await menuCheck({ run, env, archive: join(folder, name), folder, print, output, wait: options.wait });
+  const checked = await menuCheck({ run, env, archive: join(folder, name), folder, checkout: options.cwd, print, output, wait: options.wait });
   if (checked.code === 5) {
     say(`${config.productName} ${version} failed its menu check, so it is not published: ${checked.line}`);
     return 5;

@@ -364,7 +364,8 @@ async function watchApp(url: string, state: string, options: WatchOptions, known
     timeoutMs: limits.release,
     output: (chunk) => buildOutput.append(chunk),
   });
-  const said = released.out.split('\n').filter((l) => l.startsWith('[mac release] ')).pop()?.slice('[mac release] '.length) ?? lastLine(released.out);
+  // Stopped at the limit, a release says so last, and what it was doing in the line before.
+  const said = released.out.split('\n').filter((l) => l.startsWith('[mac release] ') && !(released.timedOut && l.startsWith('[mac release] stopped by '))).pop()?.slice('[mac release] '.length) ?? lastLine(released.out);
   // This try is the last one now; buildHeld names it when it is held too.
   heldBuild = null;
   if (released.code === 0) {

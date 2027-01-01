@@ -9,25 +9,33 @@
  * door copies it into its own folder for the repository's name and runs the entry there. A job holds no argument: the
  * door allows none with a space, and app names have them, so the worker reads the app's name from its Info.plist.
  *
+ * While every worker is busy (75) the release waits, however long: it holds a place in the line metamax's landings wait in
+ * (worker-line.ts), so a landing that started after it and is not high priority holds off, and it asks again every
+ * ASK_EVERY_MS, before its turn too. A faster ask would gain nothing in its turn and take more workers from landings
+ * ahead of it. Someone at the keyboard can stop it, and the watcher stops a release at its own limit. It gave up after
+ * 15 minutes until app-kit 0.117.0, and threw the finished build away.
+ *
  * Answers: 0 the app passed; 5 it failed, and is held as a build that will not compile is (watch.ts); anything
- * else stops the release as a failure to try again (1): every worker busy for WAIT_MS (75 each time), none reachable
- * (68), the worker refused because it holds a real copy of the app (6), no `worker-run` on this Mac (127), or the
- * connection lost.
+ * else stops the release as a failure to try again (1): no worker reachable (68), the worker refused because it holds a
+ * real copy of the app (6), no `worker-run` on this Mac (127), or the connection lost.
  */
 import { chmodSync, copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { lastLine } from '../testflight/key.ts';
-import type { Run } from '../../command-line/run.ts';
+import type { Run, RunResult } from '../../command-line/run.ts';
 import { FAILED, PASSED, REFUSED } from './menu-check-entry.ts';
+import { joinWorkerLine, type WorkerPlace } from './worker-line.ts';
 
 /** The name the door keeps the job's copy under on each worker. */
 export const JOB_REPOSITORY = 'app-kit-menu-check';
 /** worker-run's answers when no worker took the job: every one busy, or none reachable (fleet's bin/worker-run.ts). */
 export const BUSY = 75;
 export const NONE_REACHABLE = 68;
-/** How long a release waits for a free worker, and how often it asks again meanwhile. */
-export const WAIT_MS = 15 * 60_000;
+/** How often a release asks again for a free worker, and how often it says that it still waits. */
 export const ASK_EVERY_MS = 30_000;
+export const SAY_EVERY_MS = 60_000;
+/** What worker-run and the door print once a worker has the job (fleet's bin/worker-run.ts and bin/worker.ts). */
+const TAKEN = /^(?:worker-run: running on |fleet worker: running )/m;
 /** How long a job may run on the worker: the check's own limit is three minutes, and unpacking and cleaning up a minute. */
 export const JOB_MS = 6 * 60_000;
 
@@ -45,6 +53,8 @@ export type MenuCheckOptions = {
   archive: string;
   /** A folder of the release's own to make the job in, which it removes. */
   folder: string;
+  /** The checkout the release runs in, which its place in the workers' line names. */
+  checkout: string;
   print: (line: string) => void;
   output: (chunk: string) => void;
   /** Waits between asks for a free worker; tests pass one that moves a clock. */
@@ -84,24 +94,58 @@ export async function menuCheck(options: MenuCheckOptions): Promise<MenuCheckRes
   if (typeof job === 'string') return { code: 1, line: job };
   const wait = options.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const now = options.now ?? Date.now;
-  const until = now() + WAIT_MS;
-  for (;;) {
-    const done = await options.run(['worker-run', JOB_REPOSITORY, job.sha], { env: options.env, inputFile: job.bundle, timeoutMs: JOB_MS, output: options.output });
-    // The verdict is the check's own last line, printed after its notes, which start otherwise (NOTE); the door adds
-    // lines of its own after it.
-    const said = done.out.split('\n').filter((each) => each.startsWith('menu check: ')).pop() ?? lastLine(done.out);
-    if (done.code === PASSED) return { code: 0, line: said };
-    if (done.code === FAILED) return { code: 5, line: said };
-    if (done.code === BUSY && now() < until) {
-      options.print(`every worker Mac is busy; asking again in ${ASK_EVERY_MS / 1000} s`);
+  const started = now();
+  let said = -Infinity;
+  let place: WorkerPlace | null = null;
+  const leave = () => {
+    if (place && 'leave' in place) place.leave();
+    place = null;
+  };
+  try {
+    for (;;) {
+      // Held until a worker has the job, and dropped when all are busy: each ask prints the same three lines.
+      let held: string | null = '';
+      const show = () => {
+        if (held) options.output(held);
+        held = null;
+      };
+      const output = (chunk: string) => {
+        if (held === null) return options.output(chunk);
+        held += chunk;
+        if (!TAKEN.test(held)) return;
+        show();
+        // The landings may take the other worker while the check runs.
+        leave();
+      };
+      const done = await options.run(['worker-run', JOB_REPOSITORY, job.sha], { env: options.env, inputFile: job.bundle, timeoutMs: JOB_MS, output });
+      if (done.code !== BUSY) {
+        show();
+        return verdict(done);
+      }
+      const joined: WorkerPlace = (place ??= await joinWorkerLine({ run: options.run, env: options.env, checkout: options.checkout, now }));
+      if (now() - said >= SAY_EVERY_MS) {
+        const waited = Math.round((now() - started) / 60_000);
+        const how = 'none' in joined ? `asking on its own, since ${joined.none}` : "in line with metamax's landings";
+        options.print(`every worker Mac is busy; waiting for one, ${how}${waited ? `, ${waited} min so far` : ''}`);
+        said = now();
+      }
       await wait(ASK_EVERY_MS);
-      continue;
     }
-    if (done.code === BUSY) return { code: 1, line: `every worker Mac stayed busy for ${WAIT_MS / 60_000} minutes, so the built app was not tried and nothing is published` };
-    if (done.code === NONE_REACHABLE) return { code: 1, line: `no worker Mac could be reached, so the built app was not tried and nothing is published: ${said}` };
-    if (done.code === REFUSED) return { code: 1, line: `the worker Mac refused the check: ${said}` };
-    if (done.code === 127) return { code: 1, line: "this Mac has no worker-run, fleet's command that runs a job on a worker Mac, which a release tries the built app through" };
-    if (done.timedOut) return { code: 1, line: `the menu check ran past ${JOB_MS / 60_000} minutes on the worker and was stopped` };
-    return { code: 1, line: `the menu check could not run on a worker Mac (worker-run exited ${done.code}): ${said}` };
+  } finally {
+    leave();
   }
+}
+
+/** What the check came to, once worker-run ended any way but with every worker busy. */
+function verdict(done: RunResult): MenuCheckResult {
+  // The verdict is the check's own last line, printed after its notes, which start otherwise (NOTE); the door adds
+  // lines of its own after it.
+  const said = done.out.split('\n').filter((each) => each.startsWith('menu check: ')).pop() ?? lastLine(done.out);
+  if (done.code === PASSED) return { code: 0, line: said };
+  if (done.code === FAILED) return { code: 5, line: said };
+  if (done.code === NONE_REACHABLE) return { code: 1, line: `no worker Mac could be reached, so the built app was not tried and nothing is published: ${said}` };
+  if (done.code === REFUSED) return { code: 1, line: `the worker Mac refused the check: ${said}` };
+  if (done.code === 127) return { code: 1, line: "this Mac has no worker-run, fleet's command that runs a job on a worker Mac, which a release tries the built app through" };
+  if (done.timedOut) return { code: 1, line: `the menu check ran past ${JOB_MS / 60_000} minutes on the worker and was stopped` };
+  return { code: 1, line: `the menu check could not run on a worker Mac (worker-run exited ${done.code}): ${said}` };
 }
