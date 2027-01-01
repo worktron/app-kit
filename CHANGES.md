@@ -2,6 +2,12 @@
 
 What an app does when it moves to each version, newest first, written by the landing from each change's Urgency and Apps lines. A version not listed asks nothing of an app. The kit starts no upgrades: each app keeps itself current by reading this, when it is next worked on, from the oldest version any of its package.json files installs, and taking in what that work needs. Urgency says what a version asks: now (a security hole, lost data, or something broken people hit; take it first, and its landing names the apps on an older version to the owner and files a catch-up ticket in each), next round (something an app must change or will want, taken when the app is next worked on) or rides along (nothing for an app to do). scripts/owed.ts lists the now and next round versions an app has not taken, for metamax's landing of the app's code to hold on once one is more than 14 days old.
 
+## v0.119.0
+
+Urgency: next round
+
+- The Mac app now restarts by itself into a release while the screen is locked, its window open, once the page says nothing would be lost, and the window comes back on the address it was on. Put what a fresh load would lose (a scroll position, drafts in sessionStorage) away in a function given to holdNewBuild, which is asked last before the restart and answers whether the page must stay; wrap writes that do not go through request in a hold; mark a field whose words are saved elsewhere with data-kept-elsewhere, or its text keeps the app from restarting. An app with reloadsItself false that loses nothing to a restart while the person is away gives restartsWhileAway: true, and one that overwrote window.__APP_KIT_MAY_RESTART__ for that drops its own. An app that wants no restart by itself gives restartsWhileAway: false.
+
 ## v0.118.0
 
 Urgency: rides along
