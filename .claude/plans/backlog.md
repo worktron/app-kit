@@ -2141,3 +2141,16 @@ No landing runs this script. The gate test "after a self-reload, an alarm starts
 Done when: one reload with each browser ends with its report and exit 0, and the cause is written in the commit.
 Needs: none.
 Touches: `extension/e2e/reload-alarms.ts`.
+
+## microtask-waits-refused · The clock check also refuses a test that waits only on queued microtasks with no count
+
+Goal: no app's test can spin a processor core until killed because its wait loops on `await Promise.resolve()` with no count, so a broken change fails its own test instead of holding landings.
+
+Why: Bun's time limit per test cannot end such a loop (a test with a 300 ms limit was reported only when its 3 s loop ended by itself, Bun 1.5.0, 2026-12-31). One held every metamax landing from a checkout for over two hours on 2026-11-22. Metamax's copy of the check now refuses it; `testing/clock-waits.js` (v0.117.0) judges only a loop that has a time limit, so metamax cannot move to the kit's copy (its ticket `clock-check-from-kit`) until the kit has this.
+
+The work: in `testing/clock-waits.js`, the kind `holds` also covers a loop in test code whose every own await is a queued microtask (`Promise.resolve()` with nothing or a literal, `null`, `undefined`, `0`, `new Promise` around `queueMicrotask`), whether or not it reads a clock, unless a count that outlives the pass ends it. Take it from metamax's `server/lib/clock-waits.ts` (`TURN`, `counted`) with its examples in `server/lib/clock-waits.test.ts`, and ship metamax's `untilTurns()` (`shared/until-turns.ts`), which the message names, beside `next-millisecond`.
+
+Done when: a test shows `while (state.asked < 1) await Promise.resolve()` is refused by file and line with the counted form to use, in lint and as a run starts, and the counted loop passes; the version is released.
+
+Needs: none.
+Touches: `testing/clock-waits.js`, `test/clock-waits.test.ts`, `test/fixtures/clock-waits.json`.
