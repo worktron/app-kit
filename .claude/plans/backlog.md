@@ -2164,3 +2164,16 @@ Done when: a browser test that holds the stylesheet back shows the root at the a
 
 Needs: none.
 Touches: web/text-size.ts, its browser test, and the README's section on Text Size if the answer is to say where the root size goes.
+
+## product-page-language-prefix · Fault: the page of a wallet or an address book in Amazon's Spanish is still taken for a payment page
+
+Written by: app-kit/product-page-called-purchase-page
+
+Goal: a product's page can be read whatever the product is called, when the person's Amazon is in Spanish too. Since v0.121.2, `onTheList` in extension/worker/amazon-never-sent.js leaves out a product's name, the one segment before `/dp/<id>`, when a page is read. `PRODUCT_NAME` starts at the beginning of the path, so a path with a language in front, `/-/es/Example-Wallet/dp/B000000001`, is not seen as a product's page: `refusal('GET', …)` refuses it and `landedOutside` throws the page away, every time for a name holding wallet, address, payment, checkout or proceed. It did so before v0.121.2 as well. README.md's line on `landedOutside` says a product's page is not on the list "whatever the product is called", which is not so for these addresses.
+
+Found by the landing review reading the code, 2027-01-01. Not known: that Amazon writes its Spanish addresses this way is the reviewer's recollection, and the repository holds no sample of one. Record a real address first, with its product's name and id replaced, and go by its shape.
+
+The list stays as strict everywhere else: `/-/es/` before checkout, sign-in or any other page on the list is refused, encoded or not.
+Done when: a test in extension/test/amazon-never-sent.test.ts reads a product's page at the recorded shape with each of those words in its name, and every path refused there today is refused with the language in front as well. If Amazon writes no such address, the ticket is dropped.
+
+Touches: extension/worker/amazon-never-sent.js, extension/test/amazon-never-sent.test.ts, extension/test/fixture/kit/amazon-never-sent.js, README.md.
