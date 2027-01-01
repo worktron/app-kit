@@ -11,7 +11,7 @@
  * time is up), and Postgres holds the row's lock to the end of that transaction, so whichever comes second finds the
  * condition false and does nothing.
  */
-import { and, eq, gt, inArray, isNotNull, isNull, lte, sql } from 'drizzle-orm';
+import { and, count, eq, gt, inArray, isNotNull, isNull, lte, notInArray, sql } from 'drizzle-orm';
 import type { PgDatabase, PgQueryResultHKT } from 'drizzle-orm/pg-core';
 import { Hono, type Context } from 'hono';
 import { errorForLog } from '../../server/error-for-log';
@@ -83,7 +83,10 @@ export type Undo<TDb extends AnyDb> = {
   open: (personId: string, kind?: string) => Promise<OpenAct[]>;
   /** Undoes one act for a person: its state, or null when there is no such act of theirs. */
   undo: (id: string, personId: string) => Promise<UndoState | null>;
-  /** Finishes every act whose time is up and forgets the undone ones; the clock runs it. Gives how many it finished. */
+  /**
+   * Finishes every act whose time is up and forgets the undone ones; the clock runs it. Gives how many it finished. Acts
+   * past their time of a kind not in `kinds` are left as they are and named in the log, each kind once per start.
+   */
   finishEnded: () => Promise<number>;
   /** Stops the clock, waiting for a run in progress, for `listen`'s onStop. */
   stop: () => Promise<void>;
@@ -182,6 +185,28 @@ export function undoable<TDb extends AnyDb>({ db, kinds, clockMs = UNDO_CLOCK_MS
       return 'undone';
     });
 
+  /** The kinds this build does not know that the log has named since it started. */
+  const named = new Set<string>();
+
+  /**
+   * Says which acts past their time nothing here will finish, because the app renamed or dropped their kind. They are
+   * never finished or deleted: another running copy of the app, or the next build, may know the kind. An act undone in
+   * time, and the marker of an undo that came first, are not among them: those are forgotten whatever their kind.
+   */
+  const nameUnknown = async (): Promise<void> => {
+    const left = await db
+      .select({ kind: undoActs.kind, acts: count() })
+      .from(undoActs)
+      .where(and(lte(undoActs.endsAt, sql`now()`), isNull(undoActs.undoneAt), notInArray(undoActs.kind, [...known, ...named])))
+      .groupBy(undoActs.kind)
+      .orderBy(undoActs.kind);
+    for (const { kind, acts } of left) {
+      if (named.has(kind)) continue;
+      named.add(kind);
+      print(`undo: ${acts} act${acts === 1 ? '' : 's'} of the kind ${JSON.stringify(kind)} ${acts === 1 ? 'is past its' : 'are past their'} time and left unfinished: this build has no kind by that name`);
+    }
+  };
+
   const finishEnded = async (): Promise<number> => {
     const due = await db
       .select({ id: undoActs.id })
@@ -218,6 +243,7 @@ export function undoable<TDb extends AnyDb>({ db, kinds, clockMs = UNDO_CLOCK_MS
     }
     await db.delete(undoActs).where(and(lte(undoActs.endsAt, sql`now()`), isNotNull(undoActs.undoneAt)));
     if (finished > 0) print(`undo: finished ${finished} act${finished === 1 ? '' : 's'} whose time was up`);
+    await nameUnknown();
     return finished;
   };
 

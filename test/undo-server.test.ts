@@ -277,6 +277,67 @@ test('a finish whose query fails is written by the act, the code and the query',
   }
 });
 
+test('acts past their time of a kind this build does not know are left in place and named in the log, by kind and how many, once per start', async () => {
+  await remove('task-1', 'act-1');
+  await remove('task-2', 'act-2');
+  await remove('task-3', 'act-3', 'sam');
+  await undo.record(db, { id: 'act-4', personId: 'pat', kind: 'mark-done', itemId: 'task-2', words: 'Marked Bananas done.', before: { status: 'open' } });
+  // The change's own two seconds would race the steps below; the test moves every end itself.
+  await db.update(undoActs).set({ endsAt: sql`now() + interval '1 hour'` });
+  // Neither is left unfinished: one undone in time, and the marker of an undo that came before its removal.
+  expect(await undo.undo('act-3', 'sam')).toBe('undone');
+  expect(await undo.undo('act-early', 'pat')).toBeNull();
+  await undo.stop();
+
+  // The next build calls the removal by another name and no longer has the change.
+  const renamed = () =>
+    undoable({ db, clockMs: 3_600_000, print: (line) => lines.push(line), kinds: { 'archive-task': { undo: async () => 'undone' } } });
+  const removals = 'undo: 2 acts of the kind "remove-task" are past their time and left unfinished: this build has no kind by that name';
+  const change = 'undo: 1 act of the kind "mark-done" is past its time and left unfinished: this build has no kind by that name';
+  const first = renamed();
+  try {
+    // Still undoable, so nothing is said yet.
+    expect(await first.finishEnded()).toBe(0);
+    expect(lines).toEqual([]);
+
+    await db.update(undoActs).set({ endsAt: sql`now() - interval '1 second'` }).where(sql`${undoActs.kind} <> 'mark-done'`);
+    await first.record(db, { id: 'act-5', personId: 'pat', kind: 'archive-task', itemId: 'task-1', words: 'Archived task-1.' });
+    await db.update(undoActs).set({ endsAt: sql`now() - interval '1 second'` }).where(eq(undoActs.id, 'act-5'));
+    // The number stays how many it finished, and only the kind and the count are written.
+    expect(await first.finishEnded()).toBe(1);
+    expect(lines).toEqual(['undo: finished 1 act whose time was up', removals]);
+    expect(await first.finishEnded()).toBe(0);
+    expect(lines).toHaveLength(2);
+
+    // A kind that first goes past its time later in the same run is named then, once.
+    await timePasses();
+    await first.finishEnded();
+    await first.finishEnded();
+    expect(lines.slice(2)).toEqual([change]);
+    expect((await acts()).map((act) => act.id).sort()).toEqual(['act-1', 'act-2', 'act-4']);
+    expect((await task('task-1'))!.removedAt).not.toBeNull();
+  } finally {
+    await first.stop();
+  }
+
+  lines = [];
+  const second = renamed();
+  try {
+    await second.finishEnded();
+    expect(lines).toEqual([change, removals]);
+  } finally {
+    await second.stop();
+  }
+
+  // The old names given again, as the README says, finish what was left.
+  lines = [];
+  undo = withKinds(db);
+  expect(await undo.finishEnded()).toBe(3);
+  expect(await acts()).toEqual([]);
+  expect(await task('task-1')).toBeUndefined();
+  expect(lines).toEqual(['undo: finished 3 acts whose time was up']);
+});
+
 test('an undo and the clock on one act: whichever claims it first wins, and the other does nothing', async () => {
   // The clock first: the undo that follows finds the act gone, and the item stays deleted, never half put back.
   await remove('task-1', 'act-1');
