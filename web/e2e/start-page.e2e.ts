@@ -163,6 +163,12 @@ test('an app whose server answers elsewhere names its own health route, and the 
   expect(asked).toEqual(['/health']);
 });
 
+test('after a restart into an update it asks the same health route, then goes on to the page the window was on', async ({ page }) => {
+  const { asked } = await open(page, () => 'answers', { ...SETTINGS, opensOn: 'https://app.example.com/reports/7?sort=new#notes' });
+  await expect(page).toHaveURL('https://app.example.com/reports/7?sort=new#notes');
+  expect(asked).toEqual(['/api/health']);
+});
+
 /** What the start page answers an update that asks whether it may end the app, or null when it has no answer to give. */
 const mayRestart = (page: Page) => page.evaluate(() => (window as { __APP_KIT_MAY_RESTART__?: () => string }).__APP_KIT_MAY_RESTART__?.() ?? null);
 

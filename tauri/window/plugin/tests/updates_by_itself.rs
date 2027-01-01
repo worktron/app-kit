@@ -5,18 +5,22 @@
 // restart, waits on while a popup window of the page's is open though the page says it may, and restarts quietly once
 // that is closed, through a stand-in for macOS's opener that records what it
 // was asked. Then the app as the restart opens it, with the arguments the stand-in recorded, keeps its window closed,
-// tells the page it updated, and makes the window fit its screen the first time it is shown. Last, from the old version again, the page's Update pressed before any newer version was
+// tells the page it updated, and makes the window fit its screen the first time it is shown. Then the same release with
+// the window left open and a stand-in for macOS's word on whether the screen is locked: it waits while the screen is
+// unlocked, waits again when it is unlocked during the download, installs once it is locked, waits to restart while the
+// page holds it, while a second window is open and while the screen is unlocked, then restarts quietly, saying the
+// window was open and the page it was on; and the app that restart opens shows its window on that page without taking
+// the keyboard. Last, from the old version again, the page's Update pressed before any newer version was
 // found asks the releases, installs the release published meanwhile and restarts into it in front.
 //
 // Each app is its own process, since an app reads the arguments it was started with and ends by quitting: this program
-// starts itself three times, for the app before the update, the app after it and the app whose Update is pressed, and
-// checks what each logged
-// and what the restart recorded. The windows are borderless, far off every screen, fully transparent and deaf to the
+// starts itself once for each of them, and checks what each logged and what the restart recorded. The windows are borderless, far off every screen, fully transparent and deaf to the
 // mouse, and the processes are barred from the Dock and the menu bar and never activate; the test stops if a window of
 // its own is on a screen. macOS runs a web view only on the main thread, so this test is its own program (harness =
 // false in Cargo.toml).
 //
-// Not held here: the five minutes and the hour the app waits (updates.rs's unit tests hold `next_step` to them), what
+// The screen itself is never locked, and its real lock is never read. Not held here: macOS's own word that the screen is
+// locked (screen_lock.rs), the five minutes and the hour the app waits (updates.rs's unit tests hold `next_step` to them), what
 // macOS's opener does with `-g`, which only an installed app shows, and macOS telling the window it came forward, which
 // a process that never activates is never told: the test calls what that event calls, `window_came_forward`.
 
@@ -24,6 +28,7 @@
 mod mac {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
+    use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -38,6 +43,7 @@ mod mac {
     use objc2_foundation::{NSPoint, NSRect, NSSize};
     use tauri::webview::PageLoadEvent;
     use tauri::{ActivationPolicy, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, Wry};
+    use tauri::WebviewWindowBuilder;
     use tauri_plugin_app_kit_window::{show, show_once_placed, window_came_forward, Site, UpdateTest, MAIN};
 
     const SCHEME: &str = "com.example.updatesbyitself";
@@ -47,6 +53,10 @@ mod mac {
     const PHASE: &str = "APP_KIT_UPDATES_BY_ITSELF_PHASE";
     /// The test's scratch folder, which the apps share with it.
     const SCRATCH: &str = "APP_KIT_UPDATES_BY_ITSELF_SCRATCH";
+    /// The site's address, when the test serves it for two apps in turn; an app without it serves its own.
+    const SITE: &str = "APP_KIT_UPDATES_BY_ITSELF_SITE";
+    /// The page the window is on when the screen locks.
+    const PLACE: &str = "/reports/7?sort=new#notes";
     /// How long the test waits for a step before it calls the step failed. Each takes well under a few seconds; this
     /// only keeps a broken app from holding the test run forever.
     const GIVE_UP_AFTER: Duration = Duration::from_secs(60);
@@ -62,6 +72,11 @@ mod mac {
     static PUBLISHED: AtomicBool = AtomicBool::new(false);
     /// While set, a download of the release is held unanswered, until the test lets it go.
     static DOWNLOAD_HELD: AtomicBool = AtomicBool::new(false);
+    /// What the stand-in for macOS says: whether the screen is locked.
+    static LOCKED: AtomicBool = AtomicBool::new(false);
+    /// What the plugin logs as it keeps the app from coming forward: Tauri asked macOS to bring it forward as it started.
+    const STAYS_BEHIND: &str = "the app stays behind the others as it starts, since it restarted quietly";
+
     /// How many downloads of the release the app has started.
     static DOWNLOADS: AtomicUsize = AtomicUsize::new(0);
 
@@ -180,21 +195,32 @@ mod mac {
         SHOWS.fetch_add(1, Ordering::SeqCst);
     }
 
+    /// How often the window was asked to show without taking the keyboard, once `count_shows` has run.
+    static SHOWS_BEHIND: AtomicUsize = AtomicUsize::new(0);
+
+    extern "C-unwind" fn counted_behind(_: *mut AnyObject, _: Sel, _: *mut AnyObject) {
+        SHOWS_BEHIND.fetch_add(1, Ordering::SeqCst);
+    }
+
     /// Has the app's window only count being shown: Tauri's own window class is given a `makeKeyAndOrderFront:`, which
-    /// Tauri shows a window by, in place of AppKit's, which it inherits. The window's class itself is left alone: WebKit
+    /// Tauri shows a window by, and an `orderFront:`, which shows one without the keyboard, in place of AppKit's, which
+    /// it inherits. The window's class itself is left alone: WebKit
     /// observes the window, for which macOS gives it a class of its own.
     fn count_shows(window: &NSWindow) {
         let mut class = window.class();
         while class.name() != c"TaoWindow" {
             class = class.superclass().unwrap_or_else(|| finish(1, "failed: the window is not of Tauri's window class"));
         }
-        // SAFETY: `counted` has the method's own signature, and this is the thread windows are used on.
-        let added = unsafe {
-            let counted = std::mem::transmute::<extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject), Imp>(counted);
-            ffi::class_addMethod(std::ptr::from_ref(class).cast_mut(), sel!(makeKeyAndOrderFront:), counted, c"v@:@".as_ptr())
-        };
-        if !added.as_bool() {
-            finish(1, "failed: Tauri's window class shows a window its own way now");
+        type Show = extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject);
+        for (method, count) in [(sel!(makeKeyAndOrderFront:), counted as Show), (sel!(orderFront:), counted_behind as Show)] {
+            // SAFETY: each has the method's own signature, and this is the thread windows are used on.
+            let added = unsafe {
+                let count = std::mem::transmute::<Show, Imp>(count);
+                ffi::class_addMethod(std::ptr::from_ref(class).cast_mut(), method, count, c"v@:@".as_ptr())
+            };
+            if !added.as_bool() {
+                finish(1, "failed: Tauri's window class shows a window its own way now");
+            }
         }
     }
 
@@ -282,6 +308,16 @@ mod mac {
         told.recv_timeout(GIVE_UP_AFTER).unwrap_or_else(|_| finish(1, "failed: the page never answered"))
     }
 
+    /// The app's data folder, in the test's own folder rather than the person's Library.
+    fn data_folder() -> PathBuf {
+        scratch().join("data")
+    }
+
+    /// Where the restart leaves the page the window was on, in the app's data folder.
+    fn page_file() -> PathBuf {
+        data_folder().join("app-kit-page-before-restart")
+    }
+
     fn scratch() -> PathBuf {
         PathBuf::from(std::env::var_os(SCRATCH).expect("the test passes its scratch folder"))
     }
@@ -316,7 +352,7 @@ mod mac {
     fn the_app<F: FnOnce(tauri::AppHandle<Wry>) + Send + 'static>(version: &str, updater: Option<serde_json::Value>, then: F) -> ! {
         log::set_logger(&Lines).unwrap();
         log::set_max_level(log::LevelFilter::Info);
-        let address: Url = format!("{}/", page()).parse().unwrap();
+        let address: Url = format!("{}/", std::env::var(SITE).unwrap_or_else(|_| page())).parse().unwrap();
         let (loaded, loads) = mpsc::channel::<()>();
         let watcher = tauri::plugin::Builder::<Wry>::new("updates-by-itself-test")
             .on_page_load(move |webview, payload| {
@@ -332,10 +368,12 @@ mod mac {
             away_for: Duration::from_secs(1),
             ask_every: Duration::from_secs(60 * 60),
             check_within: Duration::from_secs(60),
+            locked: || LOCKED.load(Ordering::SeqCst),
         });
         let window_site = site.clone();
         let mut context = tauri::test::mock_context(tauri::test::noop_assets());
-        context.config_mut().identifier = SCHEME.into();
+        // Tauri joins the identifier to the Library's folder, and a whole path takes that folder's place.
+        context.config_mut().identifier = data_folder().to_str().unwrap().into();
         context.package_info_mut().version = version.parse().unwrap();
         if let Some(updater) = updater {
             context.config_mut().plugins.0.insert("updater".into(), updater);
@@ -475,7 +513,7 @@ mod mac {
             }
             println!("ok: once the window was closed, the release installed by itself into the app's bundle");
 
-            wait_for_line(&format!("version {AFTER} is installed and waits to restart: the page holds it (holdNewBuild, or reloadsItself false)"));
+            wait_for_line(&format!("version {AFTER} is installed and waits to restart: the page holds it (holdNewBuild, a request still writing, or restartsWhileAway false)"));
             if record().exists() {
                 finish(1, "failed: the app restarted while the page held it");
             }
@@ -500,7 +538,7 @@ mod mac {
             hold_off_screen("once the popup opened");
             popup.hide().unwrap();
             window.eval("window.answer = 'yes'").unwrap();
-            wait_for_line(&format!("version {AFTER} is installed and waits to restart: a popup window of the app is still open"));
+            wait_for_line(&format!("version {AFTER} is installed and waits to restart: another window of the app is still open"));
             if record().exists() {
                 finish(1, "failed: the app restarted with a popup window open");
             }
@@ -543,6 +581,7 @@ mod mac {
             wait_for_line(&format!(
                 "updated from version {BEFORE} to {AFTER}, by itself while the window was closed, so the window stays closed; the update line says so"
             ));
+            wait_for_line(STAYS_BEHIND);
             let window = app.get_webview_window(MAIN).unwrap();
             show_once_placed(&window);
             wait_for_line("the window stays closed, as it was when the update installed by itself; the Dock opens it");
@@ -584,6 +623,107 @@ mod mac {
             hold_off_screen("once the window was shown after the quiet restart");
             println!("ok: the first time the window shows after the quiet restart it is made to fit its screen, and only then");
             finish(0, "ok: after the quiet restart the window stays closed and the page is told the app updated");
+        });
+    }
+
+    fn holds_new_program() -> bool {
+        std::fs::read_to_string(program()).unwrap().contains(AFTER)
+    }
+
+    /// The app whose window stays open: a release installs only once the screen is locked, and the app restarts only with
+    /// the page's yes, no second window and the screen still locked.
+    fn locked() -> ! {
+        let archive = std::fs::read(scratch().join("Example.app.tar.gz")).unwrap();
+        PUBLISHED.store(true, Ordering::SeqCst);
+        the_app(BEFORE, Some(signed_feed(archive)), move |app| {
+            let window = app.get_webview_window(MAIN).unwrap();
+            window.show().unwrap();
+            wait_until("the window never showed", || window.is_visible().ok() == Some(true));
+            hold_off_screen("once the window showed");
+            wait_for_line(&format!("version {AFTER} waits to install by itself: a window of the app is on screen"));
+            // The person goes to another page of the app, as an app that routes in the page does.
+            page_says(&window, &format!("(history.pushState(null, '', '{PLACE}'), location.href)"));
+            println!("ok: a release waits while the window is open and the screen unlocked");
+
+            let installing = format!("no window has been on screen for 1 second (the screen is locked), installing version {AFTER} by itself");
+            DOWNLOAD_HELD.store(true, Ordering::SeqCst);
+            LOCKED.store(true, Ordering::SeqCst);
+            wait_for_line(&installing);
+            wait_until("the app never started downloading the release", || DOWNLOADS.load(Ordering::SeqCst) == 1);
+            LOCKED.store(false, Ordering::SeqCst);
+            DOWNLOAD_HELD.store(false, Ordering::SeqCst);
+            wait_for_line(&format!("version {AFTER} downloaded, but a window of the app came on screen meanwhile, so it waits to install by itself"));
+            if holds_new_program() {
+                finish(1, "failed: the release installed though the screen was unlocked while it downloaded");
+            }
+            println!("ok: a screen unlocked while the release downloads keeps it from installing");
+
+            LOCKED.store(true, Ordering::SeqCst);
+            wait_for_lines(&installing, 2);
+            wait_for_line(&format!("version {AFTER} is installed and waits to restart: the page holds it (holdNewBuild, a request still writing, or restartsWhileAway false)"));
+            if !holds_new_program() || record().exists() {
+                finish(1, "failed: the release did not install behind the lock, or the app restarted while the page held it");
+            }
+            println!("ok: behind the lock the release installs with the window open, and waits to restart while the page holds it");
+
+            // A window of the app's own, such as Settings, never shown. Then the page says yes.
+            let second = WebviewWindowBuilder::new(&app, "second", WebviewUrl::External("about:blank".parse().unwrap()))
+                .visible(false)
+                .decorations(false)
+                .position(OFF_SCREEN, OFF_SCREEN)
+                .build()
+                .unwrap();
+            page_says(&window, "window.answer = 'yes'");
+            wait_for_line(&format!("version {AFTER} is installed and waits to restart: another window of the app is still open"));
+            LOCKED.store(false, Ordering::SeqCst);
+            wait_for_line(&format!("version {AFTER} is installed and waits to restart: a window of the app is on screen"));
+            second.destroy().unwrap();
+            wait_until("the second window never closed", || app.get_webview_window("second").is_none());
+            // Only the screen is in the way now. A restart before it locks ends the app before QUITS is set, which fails the
+            // run, and once it locks the wait starts over.
+            QUITS.store(true, Ordering::SeqCst);
+            LOCKED.store(true, Ordering::SeqCst);
+            wait_for_line(&format!("version {AFTER} is installed and waits to restart until no window has been on screen for 1 second"));
+            wait_for_line(&format!("restarting into version {AFTER} quietly: no window is on screen and the page says nothing would be lost"));
+            hold_off_screen("as the app restarted behind the lock");
+        });
+    }
+
+    /// The app that restart opens: its window is on the page it was on and shows without taking the keyboard.
+    fn back() -> ! {
+        the_app(AFTER, None, |app| {
+            wait_for_line(&format!(
+                "updated from version {BEFORE} to {AFTER}, by itself while the screen was locked, so the window shows again where it was; the update line says so"
+            ));
+            wait_for_line(STAYS_BEHIND);
+            if page_file().exists() {
+                finish(1, "failed: the file the page was handed over in is still there after the restart read it");
+            }
+            let window = app.get_webview_window(MAIN).unwrap();
+            let place = format!("{}{PLACE}", std::env::var(SITE).unwrap());
+            // The answer is JSON, in which WebKit escapes each slash.
+            let on: String = serde_json::from_str(&page_says(&window, "location.href")).unwrap();
+            if on != place {
+                finish(1, &format!("failed: after the restart the window is on {on}, not {place}"));
+            }
+            let told = page_says(&window, "window.__APP_KIT_UPDATED__ ?? null");
+            if told != format!("\"{AFTER}\"") {
+                finish(1, &format!("failed: the page was told it updated to {told}, not \"{AFTER}\""));
+            }
+            hold_off_screen("after the restart behind the lock");
+            // From here showing the window is only counted, since it is made to fit a screen first.
+            let counted = window.clone();
+            on_main(move |mtm| count_shows(&ns_window(&counted, mtm)));
+            show_once_placed(&window);
+            wait_for_line("the window shows again where it was, without taking the keyboard, since it was open when the update installed by itself");
+            if (SHOWS_BEHIND.load(Ordering::SeqCst), SHOWS.load(Ordering::SeqCst)) != (1, 0) {
+                finish(1, "failed: the window did not show once without taking the keyboard");
+            }
+            let shown = window.clone();
+            if on_main(move |mtm| NSApplication::sharedApplication(mtm).isActive() || ns_window(&shown, mtm).isKeyWindow()) {
+                finish(1, "failed: the app came forward, or its window took the keyboard");
+            }
+            finish(0, "ok: after a restart behind the lock the window shows on the page it was on, without taking the keyboard");
         });
     }
 
@@ -655,6 +795,26 @@ mod mac {
 
         run_app("after", &[&format!("--app-kit-updated-from={BEFORE}"), "--app-kit-quiet-restart"]);
 
+        // The same release with the window left open behind a locked screen. Both apps are on the site this process serves,
+        // as the app before and after a restart are.
+        make_bundle(&bundle(), BEFORE);
+        std::fs::remove_file(&record).unwrap();
+        let site = page();
+        std::env::set_var(SITE, &site);
+        let out = run_app("locked", &[]);
+        if !out.contains(&format!("{LOGGED}restarting once this copy has quit, in the background with the window shown again where it was")) {
+            finish(1, "failed: the app behind the lock never asked for a quiet restart that shows its window again");
+        }
+        let own = [format!("--app-kit-updated-from={BEFORE}"), "--app-kit-quiet-restart".into(), "--app-kit-window-open".into()];
+        opener_asked(&format!("-n\n-g\n{}\n--args\n{}\n", bundle().display(), own.join("\n")));
+        let mode = std::fs::metadata(page_file()).map(|file| file.permissions().mode() & 0o777).ok();
+        if (mode, std::fs::read_to_string(page_file()).ok()) != (Some(0o600), Some(format!("{site}{PLACE}"))) {
+            finish(1, "failed: the restart did not leave the page the window was on in a file only this account reads");
+        }
+        println!("ok: behind the lock the app restarts in the background, told its window was open, and the page it was on in a file of its own");
+        run_app("back", &own.each_ref().map(String::as_str));
+        std::env::remove_var(SITE);
+
         make_bundle(&bundle(), BEFORE);
         std::fs::remove_file(&record).unwrap();
         let out = run_app("pressed", &[]);
@@ -697,6 +857,8 @@ mod mac {
         match std::env::var(PHASE).as_deref() {
             Ok("before") => before(),
             Ok("after") => after(),
+            Ok("locked") => locked(),
+            Ok("back") => back(),
             Ok("pressed") => pressed(),
             _ => test(),
         }

@@ -1327,16 +1327,6 @@ Done when: the check counts a name drawn by a rule the app's Vite config adds to
 
 Touches: scripts/kit-features.ts, test/kit-features-entries.test.ts.
 
-## restart-while-closed-option · useUpdate lets an app that never reloads for a deploy still let the Mac app restart while its window is closed
-
-Written by: timescale/app-kit-catch-up
-
-Goal: since v0.99.0, `useUpdate({ reloadsItself: false })` holds two things at once: a deploy never reloads the page by itself, and `mayRestart` answers "held", so the Mac app never restarts by itself into a release it installed while its window was closed. Timescale's owner wants the first and not the second (2026-12-14), so Timescale's `client/src/hooks/useRestartWhileClosed.ts` sets `window.__APP_KIT_MAY_RESTART__` again to `() => mayRestart()` in an effect placed after `useUpdate` in the same component, relying on React running effects in order. It works and a browser test holds it, but it depends on the kit's effect running first and never again, which a later kit could change without any app's test failing until a restart misbehaves. A second option on `useUpdate` and `UpdateLine` and the gate's `updateLine` (for example `restartsWhileClosed`, defaulting to `reloadsItself`) would say it once in the kit.
-
-Done when: `useUpdate` takes the choice for the closed-window restart separately from `reloadsItself`, test/new-build or the lines tests hold both combinations, the README's "Updates by themselves" names it, and CHANGES says an app that overwrote the answer can drop its own.
-
-Touches: tauri/window/lines.tsx, web/sign-in/SignInGate.tsx, README.md, CHANGES via the landing.
-
 ## recording-display-vendor-constant · The window recording display's maker number is a named constant that says metamax relies on it
 
 Goal: metamax's app keeps recognising app-kit's recording display however app-kit changes, so no metamax window lands on it or on the owner's screens after a run.

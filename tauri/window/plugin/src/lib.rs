@@ -72,7 +72,11 @@ mod menu_check;
 #[cfg(target_os = "macos")]
 mod menu_walk;
 #[cfg(target_os = "macos")]
+mod quiet_start;
+#[cfg(target_os = "macos")]
 mod relaunch;
+#[cfg(target_os = "macos")]
+mod screen_lock;
 #[cfg(target_os = "macos")]
 mod settings;
 #[cfg(any(target_os = "windows", test))]
@@ -200,6 +204,8 @@ pub struct UpdateTest {
     pub away_for: std::time::Duration,
     pub ask_every: std::time::Duration,
     pub check_within: std::time::Duration,
+    /// Whether the screen is locked, in place of what macOS says.
+    pub locked: fn() -> bool,
 }
 
 impl Site {
@@ -277,17 +283,18 @@ impl Site {
         self
     }
 
-    /// The program the app was launched from, the opener its restart uses, and when it looks whether to install by
-    /// itself: the real ones, unless a test put others in their place.
+    /// The program the app was launched from, the opener its restart uses, when it looks whether to install by itself,
+    /// and what says whether the screen is locked: the real ones, unless a test put others in their place.
     #[cfg(target_os = "macos")]
-    fn update_settings(&self) -> (Option<std::path::PathBuf>, std::path::PathBuf, updates::Timing) {
+    fn update_settings(&self) -> (Option<std::path::PathBuf>, std::path::PathBuf, updates::Timing, fn() -> bool) {
         match &self.update_test {
             Some(test) => (
                 Some(test.program.clone()),
                 test.opener.clone(),
                 updates::Timing { look_every: test.look_every, away_for: test.away_for, ask_every: test.ask_every, check_within: test.check_within },
+                test.locked,
             ),
-            None => (std::env::current_exe().ok(), relaunch::OPENER.into(), updates::TIMING),
+            None => (std::env::current_exe().ok(), relaunch::OPENER.into(), updates::TIMING, screen_lock::locked),
         }
     }
 
@@ -344,9 +351,15 @@ impl Site {
 
     /// The window, opening on `start`: the site itself, or a page the app bundles that goes on to it. The app adds
     /// its title, size and first-frame color, and builds it. On the Mac and Windows it opens centered and hidden: show
-    /// it with `show_once_placed`, after the window-state plugin has put it back where it was.
+    /// it with `show_once_placed`, after the window-state plugin has put it back where it was. On the Mac, after a
+    /// restart into an update, one opened on the site itself opens on the page the window was on.
     pub fn window<'a, R: Runtime, M: Manager<R>>(&self, manager: &'a M, start: WebviewUrl) -> WebviewWindowBuilder<'a, R, M> {
         let (app, site) = (manager.app_handle().clone(), self.clone());
+        #[cfg(target_os = "macos")]
+        let start = match start {
+            WebviewUrl::External(url) if url == self.address => WebviewUrl::External(self.kept_address(manager).unwrap_or(url)),
+            start => start,
+        };
         let builder = WebviewWindowBuilder::new(manager, MAIN, start).on_new_window(move |url, features| new_window(&app, &site, url, features));
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         let builder = builder.center().visible(false);
@@ -444,22 +457,39 @@ impl Site {
     /// it cannot reach it, with Try again, so a window with no connection is never blank. The app's tauri.conf.json
     /// points `build.frontendDist` at the page's folder in the kit bun installed; the page uses no permission, so it
     /// needs nothing granted beyond `capability`. Its words name the app by its productName. The window's first frame
-    /// is the page's background. The app adds its title and size, as for `window`, and builds it.
+    /// is the page's background. The app adds its title and size, as for `window`, and builds it. On the Mac, after a
+    /// restart into an update, it goes on to the page the window was on, where that is a page of the site's.
     pub fn start_page_window<'a, R: Runtime, M: Manager<R>>(&self, manager: &'a M, page: StartPage) -> WebviewWindowBuilder<'a, R, M> {
-        let script = self.start_page_script(&manager.package_info().name, &page);
+        #[cfg(target_os = "macos")]
+        let opens_on = self.kept_address(manager);
+        #[cfg(not(target_os = "macos"))]
+        let opens_on = None;
+        let script = self.start_page_script(&manager.package_info().name, &page, opens_on.as_ref());
         #[cfg(target_os = "macos")]
         settings::keep_colors(manager, &page);
         #[cfg(target_os = "android")]
         manager.manage(android::BarColor(page.background));
-        log::info!("the window opens on the start page, which goes on to {} once it answers", loggable(&self.address));
+        let place = if opens_on.is_some() { ", on the page the window was on," } else { "" };
+        log::info!("the window opens on the start page, which goes on to {}{place} once it answers", loggable(&self.address));
         self.window(manager, WebviewUrl::App(START_PAGE.into())).background_color(page.background).initialization_script(script)
+    }
+
+    /// The page the window was on before the restart this copy came from.
+    #[cfg(target_os = "macos")]
+    fn kept_address<R: Runtime, M: Manager<R>>(&self, manager: &M) -> Option<Url> {
+        self.page_of_the_site(manager.try_state::<MacWindow>()?.after.as_ref()?.address.as_deref()?)
+    }
+
+    /// The page `address` names, when it is one of the site's: the window opens on no other, whatever a file says.
+    #[cfg(target_os = "macos")]
+    fn page_of_the_site(&self, address: &str) -> Option<Url> {
+        Url::parse(address).ok().filter(|address| self.on_site(address))
     }
 
     /// The script that hands the start page its settings before its own script runs. The window runs it on every page
     /// it loads, so it sets them only off the site, which never sees them. Each value is JSON, so no name or address
     /// can end the string it is in.
-    fn start_page_script(&self, name: &str, page: &StartPage) -> String {
-        #[cfg_attr(not(any(target_os = "windows", test)), allow(unused_mut))]
+    fn start_page_script(&self, name: &str, page: &StartPage, opens_on: Option<&Url>) -> String {
         let mut settings = serde_json::json!({
             "address": self.address.as_str(),
             "health": page.health,
@@ -467,6 +497,9 @@ impl Site {
             "background": css(page.background),
             "text": css(page.text),
         });
+        if let Some(opens_on) = opens_on {
+            settings["opensOn"] = opens_on.as_str().into();
+        }
         // An app that works in the background asks its page before an update by itself. This one holds nothing to lose,
         // and says so, or an app whose site is down could never take the update that mends it.
         #[cfg(any(target_os = "windows", test))]
@@ -523,14 +556,23 @@ impl Site {
                 _api.register_android_plugin(android::IDENTIFIER, "WindowPlugin")?;
                 #[cfg(target_os = "macos")]
                 {
-                    let (program, opener, timing) = for_setup.update_settings();
-                    let after = launch::launched_after(std::env::args_os().skip(1).collect::<Vec<_>>().iter());
+                    let (program, opener, timing, locked) = for_setup.update_settings();
+                    let mut after = launch::launched_after(std::env::args_os().skip(1).collect::<Vec<_>>().iter());
+                    // Taken at every launch, so a page a restart left is never opened by a later one.
+                    let page = app.path().app_data_dir().ok().and_then(|folder| relaunch::take_page(&folder));
+                    if let Some(after) = &mut after {
+                        after.address = page;
+                        if after.quiet {
+                            quiet_start::stay_behind();
+                        }
+                    }
                     log_launched_after(app, after.as_ref());
                     app.manage(MacWindow {
                         launched: mac::Launched::at(program.clone()),
                         opener,
-                        not_fitted: AtomicBool::new(after.as_ref().is_some_and(|after| after.quiet)),
+                        not_fitted: AtomicBool::new(after.as_ref().is_some_and(|after| after.quiet && !after.window_open)),
                         after,
+                        address: for_setup.address.clone(),
                         full_screen_told: Mutex::new(None),
                         closing: Mutex::new(full_screen::Closing::default()),
                         zoom: Mutex::new(None),
@@ -540,7 +582,7 @@ impl Site {
                     app.manage(menu::KeptChoice::default());
                     // After the log plugin's setup, so the first launch's line reaches the log.
                     login_item::ready(app);
-                    updates::start(app, program, timing);
+                    updates::start(app, program, timing, locked);
                     menu_check::start_if_asked(app, &for_setup.address);
                 }
                 #[cfg(target_os = "windows")]
@@ -689,13 +731,16 @@ fn bring_forward<R: Runtime>(app: AppHandle<R>, label: String) {
 /// Just before it shows, a window larger than the work area of its screen, or partly off it, is made to fit inside it,
 /// never below the app's minimum size, whether its size is the one the app asked for or the one the window-state plugin
 /// put back (fit.rs). A window that fits is shown where it is.
-/// After a quiet restart, into an update installed by itself while the window was closed, the window stays closed, as
-/// the person left it, until the Dock, the app's link or its shortcut brings it forward (`show`), made to fit then. So does the window of an app
-/// that works in the background on Windows, which also starts so when the person signs in (background.rs).
+/// After a quiet restart, into an update installed by itself, the window is as the person left it. One that was closed
+/// stays closed until the Dock, the app's link or its shortcut brings it forward (`show`), made to fit then. One that was
+/// open behind a locked screen shows again without bringing the app forward or taking the keyboard: it goes under the
+/// window in front, so nobody who unlocks the Mac finds it over what they left there. On Windows the window of an app that
+/// works in the background stays closed too, and also when it starts as the person signs in (background.rs).
 pub fn show_once_placed<R: Runtime>(window: &WebviewWindow<R>) {
     #[cfg(target_os = "macos")]
     {
-        if restarted_quietly(window.app_handle()) {
+        let after = window.app_handle().try_state::<MacWindow>().and_then(|state| state.after.clone()).unwrap_or_default();
+        if after.quiet && !after.window_open {
             // It is made to fit when it first shows (`show`), since the screens can change until then.
             log::info!("the window stays closed, as it was when the update installed by itself; the Dock opens it");
             return;
@@ -703,7 +748,11 @@ pub fn show_once_placed<R: Runtime>(window: &WebviewWindow<R>) {
         let window = window.clone();
         dispatch2::DispatchQueue::main().exec_async(move || {
             fit::fit_to_screen(&window);
-            let _ = window.show();
+            if after.quiet {
+                show_behind(&window);
+            } else {
+                let _ = window.show();
+            }
         });
     }
     #[cfg(target_os = "windows")]
@@ -716,6 +765,16 @@ pub fn show_once_placed<R: Runtime>(window: &WebviewWindow<R>) {
     }
     #[cfg(not(target_os = "macos"))]
     let _ = window.show();
+}
+
+/// Shows the window without making it the one that takes the keyboard, as Tauri's own `show` does. On the main thread.
+#[cfg(target_os = "macos")]
+fn show_behind<R: Runtime>(window: &WebviewWindow<R>) {
+    let Ok(pointer) = window.ns_window() else { return };
+    // Tauri hands over the window's NSWindow, and this runs on the main thread, where AppKit is used.
+    let ns_window: &objc2_app_kit::NSWindow = unsafe { &*pointer.cast() };
+    ns_window.orderFront(None);
+    log::info!("the window shows again where it was, without taking the keyboard, since it was open when the update installed by itself");
 }
 
 /// Brings the app and its window to the front, as a Dock click does: for an app's own shortcut or menu item. A window
@@ -910,6 +969,9 @@ fn run_event<R: Runtime>(app: &AppHandle<R>, event: &RunEvent, site: &Site) {
     match event {
         #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
         RunEvent::Opened { urls } => opened(app, site, urls),
+        // Tauri sends this once the app has launched, when it would have come forward, and its setup has run.
+        #[cfg(target_os = "macos")]
+        RunEvent::Ready => quiet_start::started(),
         #[cfg(target_os = "windows")]
         RunEvent::Ready => {
             background::ready(app);
@@ -1063,6 +1125,8 @@ struct MacWindow {
     launched: mac::Launched,
     opener: std::path::PathBuf,
     after: Option<launch::Relaunch>,
+    /// The site's own address.
+    address: Url,
     not_fitted: AtomicBool,
     full_screen_told: Mutex<Option<bool>>,
     closing: Mutex<full_screen::Closing>,
@@ -1161,10 +1225,25 @@ fn mac_page_loaded<R: Runtime>(webview: &Webview<R>) {
     find::page_loaded(webview);
 }
 
-/// Whether this copy came back from an update installed by itself, with its window to stay closed.
+/// A restart from the version running now, `quiet` or in front, with what the new copy needs to put the window back:
+/// whether it is open, for a quiet one, and the page it is on, when that is a page of the site's other than its first.
 #[cfg(target_os = "macos")]
-fn restarted_quietly<R: Runtime>(app: &AppHandle<R>) -> bool {
-    app.try_state::<MacWindow>().is_some_and(|state| state.after.as_ref().is_some_and(|after| after.quiet))
+fn relaunch_from_here<R: Runtime>(app: &AppHandle<R>, quiet: bool) -> launch::Relaunch {
+    let site = app.state::<MacWindow>().address.clone();
+    let window = app.get_webview_window(MAIN);
+    launch::Relaunch {
+        quiet,
+        window_open: quiet && window.as_ref().is_some_and(updates::shows),
+        from: app.package_info().version.to_string(),
+        address: window.and_then(|window| window.url().ok()).and_then(|url| address_to_keep(&site, &url)),
+    }
+}
+
+/// The address a restart carries for a window on `url`: none off the site, as on the start page, nor on the site's own
+/// address, where the window opens anyway.
+#[cfg(target_os = "macos")]
+fn address_to_keep(site: &Url, url: &Url) -> Option<String> {
+    (url.origin() == site.origin() && url != site).then(|| url.to_string())
 }
 
 /// The version this copy updated to, when a restart brought it from another one: the page says so in the update line.
@@ -1178,7 +1257,11 @@ fn updated_to<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
 fn log_launched_after<R: Runtime>(app: &AppHandle<R>, after: Option<&launch::Relaunch>) {
     let Some(after) = after else { return };
     let running = app.package_info().version.to_string();
-    let how = if after.quiet { ", by itself while the window was closed, so the window stays closed" } else { "" };
+    let how = match (after.quiet, after.window_open) {
+        (true, true) => ", by itself while the screen was locked, so the window shows again where it was",
+        (true, false) => ", by itself while the window was closed, so the window stays closed",
+        _ => "",
+    };
     if after.from == running {
         log::info!("restarted into a newer build of version {running}{how}");
     } else {
@@ -1193,8 +1276,7 @@ fn log_launched_after<R: Runtime>(app: &AppHandle<R>, after: Option<&launch::Rel
 fn restart<R: Runtime>(app: &AppHandle<R>) {
     if app.state::<MacWindow>().launched.newer_build_installed() {
         log::info!("Restart asked for with a newer build installed, restarting into it");
-        let from = app.package_info().version.to_string();
-        relaunch::request(app, launched_program(app).as_deref(), launch::Relaunch { quiet: false, from });
+        relaunch::request(app, launched_program(app).as_deref(), relaunch_from_here(app, false));
     } else {
         log::info!("Restart asked for with no newer build installed, so there is nothing to restart into; ignored");
     }
@@ -1247,12 +1329,39 @@ mod tests {
     fn the_start_page_is_handed_the_site_the_name_and_the_colors_off_the_site_only() {
         let site = Site::new("https://app.example.com/start".parse().unwrap());
         assert_eq!(
-            site.start_page_script("Example", &start_page()),
+            site.start_page_script("Example", &start_page(), None),
             r##"if (location.origin !== "https://app.example.com") window.__APP_KIT_START_PAGE__ = {"address":"https://app.example.com/start","background":"#0a0e1f","health":"/api/health","name":"Example","text":"#e0e2eb"};"##
         );
-        let script = site.start_page_script("Example \"App\"\n", &start_page().health("/health"));
+        let script = site.start_page_script("Example \"App\"\n", &start_page().health("/health"), None);
         assert!(script.contains(r#""name":"Example \"App\"\n""#), "{script}");
         assert!(script.contains(r#""health":"/health""#), "{script}");
+    }
+
+    // After a restart into an update the start page goes on to the page the window was on, and only to one of the site's.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_window_opens_on_the_page_a_restart_kept_only_when_it_is_the_sites() {
+        let site = site();
+        let after = |address: &str| site.page_of_the_site(address);
+        let on = |path: &str| site.address.join(path).unwrap();
+        let kept = after(on("/reports/7?sort=new#notes").as_str()).expect("a page of the site's is kept");
+        assert_eq!(kept, on("/reports/7?sort=new#notes"));
+        for elsewhere in ["https://elsewhere.example.com/reports/7", "file:///etc/hosts", "javascript:alert(1)", "reports/7", ""] {
+            assert_eq!(after(elsewhere), None, "{elsewhere}");
+        }
+        assert!(site.start_page_script("Example", &start_page(), Some(&kept)).contains(&format!(r#""opensOn":"{kept}""#)));
+        assert!(!site.start_page_script("Example", &start_page(), None).contains("opensOn"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_restart_carries_the_page_the_window_is_on_but_not_the_sites_own_address_or_a_page_elsewhere() {
+        let site: Url = "https://app.example.com".parse().unwrap();
+        let kept = |url: &str| address_to_keep(&site, &url.parse().unwrap());
+        assert_eq!(kept("https://app.example.com/reports/7?sort=new#notes").as_deref(), Some("https://app.example.com/reports/7?sort=new#notes"));
+        assert_eq!(kept("https://app.example.com/"), None);
+        assert_eq!(kept("tauri://localhost/index.html"), None);
+        assert_eq!(kept("https://elsewhere.example.com/reports/7"), None);
     }
 
     #[test]

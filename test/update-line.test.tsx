@@ -9,6 +9,7 @@ import { NewBuildLine, UPDATE_LINE_HEIGHT } from '../web/lines';
 import { PROVIDER_LOAD_WAIT_MS, SIGN_IN_NOT_LOADED, SIGN_OUT_FAILED, SignInGate, useSignOut, type UpdateLineSetting } from '../web/sign-in/SignInGate';
 import { standInSignIn } from '../authentication/stand-in';
 import { nameApp } from '../web/title';
+import { request } from '../web/fetch';
 import { forgetNewBuild, holdNewBuild, lookForNewBuild } from '../web/new-build';
 import {
   MAY_RESTART,
@@ -452,12 +453,74 @@ test('the page tells the Mac window a restart would lose nothing only with no ho
   expect(mayRestart()).toBe('yes');
 });
 
-test('a page whose update line does not reload by itself keeps something only in memory, so it holds the restart too', () => {
+test("the app's own function is asked last of all, and its answer is the page's", () => {
   inTheApp();
-  renderHook(() => useUpdate({ reloadsItself: false }));
+  renderHook(() => useUpdate());
   const mayRestart = page[MAY_RESTART] as () => string;
+  let saving = true;
+  const held = mock(() => saving);
+  holdNewBuild(held);
+  const field = document.createElement('input');
+  field.value = 'a STOP not yet sent';
+  document.body.append(field);
+  try {
+    expect(mayRestart()).toBe('entered');
+  } finally {
+    field.remove();
+  }
+  expect(held).not.toHaveBeenCalled();
   expect(mayRestart()).toBe('held');
+  saving = false;
+  expect(mayRestart()).toBe('yes');
+  expect(held).toHaveBeenCalledTimes(2);
 });
+
+test('a request that changes something holds the restart until it is answered or fails, and one that only reads does not', async () => {
+  inTheApp();
+  renderHook(() => useUpdate());
+  const mayRestart = page[MAY_RESTART] as () => string;
+  const answers: ReturnType<typeof Promise.withResolvers<Response>>[] = [];
+  globalThis.fetch = mock(() => {
+    const answer = Promise.withResolvers<Response>();
+    answers.push(answer);
+    return answer.promise;
+  }) as unknown as typeof fetch;
+  const reading = request('/api/reports');
+  expect(mayRestart()).toBe('yes');
+  const saving = request('/api/reports/7', { method: 'PATCH', body: '{}' });
+  const uploading = request('/api/files', { method: 'post', body: 'a file' });
+  expect(mayRestart()).toBe('held');
+  await waitFor(() => expect(answers).toHaveLength(3));
+  answers[1]!.resolve(new Response('{}'));
+  await saving;
+  expect(mayRestart()).toBe('held');
+  answers[2]!.resolve(new Response('{"error":"Too large"}', { status: 413 }));
+  await expect(uploading).rejects.toThrow('Too large');
+  expect(mayRestart()).toBe('yes');
+  answers[0]!.resolve(new Response('[]'));
+  await reading;
+});
+
+for (const [options, answer] of [
+  [{ reloadsItself: false }, 'held'],
+  [{ reloadsItself: false, restartsWhileAway: true }, 'yes'],
+  [{ reloadsItself: true, restartsWhileAway: false }, 'held'],
+  [{ restartsWhileAway: false }, 'held'],
+] as const)
+  test(`with ${JSON.stringify(options)} the page answers the restart "${answer}", from the hook, the line and the gate alike`, () => {
+    inTheApp();
+    const mayRestart = () => (page[MAY_RESTART] as () => string)();
+    renderHook(() => useUpdate(options));
+    expect(mayRestart()).toBe(answer);
+    cleanup();
+    delete page[MAY_RESTART];
+    render(<UpdateLine appName="Atlas" scheme="atlas" {...options} />);
+    expect(mayRestart()).toBe(answer);
+    cleanup();
+    delete page[MAY_RESTART];
+    render(gate({ scheme: 'atlas', ...options }));
+    expect(mayRestart()).toBe(answer);
+  });
 
 test('the line has words for every update, the note that the app updated among them', () => {
   page[UPDATED_FLAG] = '0.1.20';

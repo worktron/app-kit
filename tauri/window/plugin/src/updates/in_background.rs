@@ -249,7 +249,7 @@ pub(super) fn came_forward<R: Runtime>(app: &AppHandle<R>) {
 fn installer_args(from: String, pressed: bool) -> Vec<String> {
     let mut args: Vec<String> = if pressed { vec![] } else { vec!["/S".into()] };
     args.extend(["/R".into(), "/ARGS".into()]);
-    args.extend(own_args(&Relaunch { quiet: !pressed, from }));
+    args.extend(own_args(&Relaunch { quiet: !pressed, from, ..Relaunch::default() }));
     args
 }
 
@@ -328,7 +328,7 @@ pub(super) fn look<R: Runtime>(app: &AppHandle<R>) {
             found: found.is_some(),
             installed: held.downloaded.is_some(),
             busy: held.working() || held.pressed,
-            popup_open: false,
+            other_window: false,
             failed_ago: held.failed_at.map(|at| now.duration_since(at)),
         };
         let step = step(&look, held.off, held.tried.is_some() && held.tried == found, &timing);

@@ -1,5 +1,5 @@
 import { pageLeaving } from './leaving';
-import { isNewBuild, newBuildHeld, runningEntry, servedEntry, unsavedInput } from './new-build';
+import { appSaysHeld, holdInPlace, isNewBuild, runningEntry, servedEntry, unsavedInput } from './new-build';
 import { read, session, write, type KeyValueStore } from './storage';
 
 const KEY = 'app-kit.crashReload';
@@ -25,6 +25,7 @@ export function crashReload({
   running,
   served,
   held = false,
+  appHolds = () => false,
   typed,
   store = session,
   now = Date.now(),
@@ -33,6 +34,8 @@ export function crashReload({
   served: string | null;
   /** Whether the app holds back the loads of a newer build the kit starts by itself (holdNewBuild). */
   held?: boolean;
+  /** Asks the functions the app gave holdNewBuild, which put things away for the reload, so only once it would be made. */
+  appHolds?: () => boolean;
   /** Whether the page holds text a reload would lose, outside the part that crashed. */
   typed: boolean;
   store?: () => KeyValueStore;
@@ -40,14 +43,20 @@ export function crashReload({
 }): CrashDecision {
   if (served === null) return { reload: false, reason: 'the index page the server sent names no built entry' };
   if (!isNewBuild(running, served)) return { reload: false, reason: `the server serves this build, ${String(running)}` };
-  if (held) return { reload: false, reason: 'the app holds back every load of a newer build (holdNewBuild)' };
+  const holds = { reload: false, reason: 'the app holds back every load of a newer build (holdNewBuild)' };
+  if (held) return holds;
   if (typed) return { reload: false, reason: 'the page holds typed text a reload would lose' };
   const last = lastReload(store);
   if (last?.to === served) return { reload: false, reason: `the page already reloaded once toward ${served}` };
   if (last && now - last.at < RELOAD_GUARD_MS) return { reload: false, reason: 'the page reloaded by itself moments ago' };
+  const before = read(store, KEY);
   const memory = JSON.stringify({ to: served, at: now });
   write(store, KEY, memory);
   if (read(store, KEY) !== memory) return { reload: false, reason: 'storage is blocked, so a reload could not be remembered' };
+  if (appHolds()) {
+    write(store, KEY, before);
+    return holds;
+  }
   return { reload: true, reason: `the server serves a newer build, ${String(served)}` };
 }
 
@@ -120,7 +129,8 @@ async function decide(
   }
   // Typed text holds back only a crash's reload: code is asked for at a move to another screen, which leaves the text too.
   // The app's hold holds back both, and is read only now, so one the crashed part let go of as it went away no longer counts.
-  const decision = crashReload({ running, served, held: newBuildHeld(), typed: what === 'crash' && unsavedInput(), store });
+  const typed = what === 'crash' && unsavedInput();
+  const decision = crashReload({ running, served, held: holdInPlace(), appHolds: appSaysHeld, typed, store });
   if (!decision.reload) {
     console.info(`[app-kit] ${what}, not reloading: ${decision.reason}`);
     return false;

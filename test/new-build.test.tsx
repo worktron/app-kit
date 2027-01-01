@@ -48,6 +48,23 @@ test('a field with text in it holds back the reload that loses it', () => {
   expect(unsavedInput()).toBe(true);
 });
 
+test('a field whose words the app keeps elsewhere holds nothing back, marked on it or on what is around it', () => {
+  const stop = watchChoices();
+  try {
+    document.body.innerHTML =
+      '<input type="date" value="2026-11-11" data-kept-elsewhere><form data-kept-elsewhere="true"><textarea>a draft</textarea><input type="checkbox" id="kept"></form>';
+    document.getElementById('kept')!.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(unsavedInput()).toBe(false);
+    // React writes a false value out as the word, which marks nothing.
+    document.body.innerHTML = '<textarea data-kept-elsewhere="false">half a note</textarea>';
+    expect(unsavedInput()).toBe(true);
+    document.body.innerHTML = '<textarea data-kept-elsewhere>a draft</textarea><textarea>half a note</textarea>';
+    expect(unsavedInput()).toBe(true);
+  } finally {
+    stop();
+  }
+});
+
 test('a choice the person changed holds back the reload, and one only shown does not', () => {
   const stop = watchChoices();
   try {
@@ -289,6 +306,63 @@ test('while the app holds, a newer build loads neither on a move nor while hidde
     saving();
     expect(loadWaitingBuild()).toBe(true);
     expect(reload).toHaveBeenCalledTimes(1);
+  });
+});
+
+test('a function the app gives is asked only once nothing else stands in the way, and its no is the last word before the load', async () => {
+  await withNewerBuildServed(async (reload) => {
+    const { result } = renderHook(() => useNewBuild());
+    lookForNewBuild();
+    await waitFor(() => expect(result.current).toBe(true));
+    let saving = true;
+    const held = mock(() => saving);
+    const letGo = holdNewBuild(held);
+    const hide = () => {
+      Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    // Typed text and a hold in place each keep the page by themselves, so the function is not asked.
+    document.body.innerHTML = '<textarea>half a note</textarea>';
+    hide();
+    document.body.innerHTML = '';
+    const recording = holdNewBuild();
+    hide();
+    expect(loadWaitingBuild()).toBe(false);
+    recording();
+    expect(held).not.toHaveBeenCalled();
+    // Asked now, it holds both loads.
+    hide();
+    expect(loadWaitingBuild()).toBe(false);
+    expect(held).toHaveBeenCalledTimes(2);
+    expect(reload).not.toHaveBeenCalled();
+    saving = false;
+    hide();
+    expect(held).toHaveBeenCalledTimes(3);
+    expect(reload).toHaveBeenCalledTimes(1);
+    letGo();
+    expect(loadWaitingBuild()).toBe(true);
+    expect(held).toHaveBeenCalledTimes(3);
+  });
+});
+
+test('a function that throws keeps the page, and says so', async () => {
+  await withNewerBuildServed(async (reload) => {
+    const { result } = renderHook(() => useNewBuild());
+    lookForNewBuild();
+    await waitFor(() => expect(result.current).toBe(true));
+    const error = console.error;
+    const said = mock(() => {});
+    console.error = said;
+    try {
+      holdNewBuild(() => {
+        throw new Error('no storage');
+      });
+      expect(loadWaitingBuild()).toBe(false);
+    } finally {
+      console.error = error;
+    }
+    expect(said).toHaveBeenCalledTimes(1);
+    expect(reload).not.toHaveBeenCalled();
   });
 });
 

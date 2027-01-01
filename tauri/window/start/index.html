@@ -145,7 +145,8 @@
           // the load over, and the offline line gives way when the load is not quick.
           if (!offline.hidden) saying = setTimeout(sayReaching, SAY_REACHING_MS);
           loading = true;
-          location.replace(address.href);
+          // After a restart into an update the window goes back to the page it was on.
+          location.replace(settings.opensOn ?? address.href);
           // A load that fails after all leaves this page in place, so it says so rather than stay blank.
           givingUp = setTimeout(cannotReach, LOAD_MS);
         }

@@ -31,7 +31,7 @@ dispatch2 = "0.3"
 tauri-plugin-updater = "2.14"
 # Opening the app at login through macOS's own login items (login_item.rs), for the Settings window's switch.
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSError", "NSGeometry", "NSNotification", "NSObject", "NSString", "NSURL"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSError", "NSGeometry", "NSNotification", "NSObject", "NSString", "NSURL", "NSValue"] }
 objc2-service-management = { version = "0.3", default-features = false, features = ["std", "objc2", "objc2-foundation", "SMAppService"] }
 # The menu check a Mac release runs on a worker Mac (src/menu_check.rs) walks and chooses the app's own menu bar, and a
 # finished download is selected in Finder (src/downloads.rs).

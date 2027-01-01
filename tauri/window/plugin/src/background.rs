@@ -789,9 +789,9 @@ mod tests {
     fn only_a_background_apps_start_page_says_an_update_may_end_the_app() {
         use tauri::window::Color;
         let page = crate::StartPage::new(Color(10, 14, 31, 255), Color(224, 226, 235, 255));
-        assert!(site().start_page_script("Example", &page).contains(r#""mayRestart":true"#));
+        assert!(site().start_page_script("Example", &page, None).contains(r#""mayRestart":true"#));
         let other = crate::Site::new("https://app.example.com".parse().unwrap());
-        assert!(!other.start_page_script("Example", &page).contains("mayRestart"));
+        assert!(!other.start_page_script("Example", &page, None).contains("mayRestart"));
         let start = include_str!("../../start/index.html");
         assert!(start.contains("if (settings?.mayRestart) window.__APP_KIT_MAY_RESTART__ = () => 'yes';"));
     }

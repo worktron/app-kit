@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { DrawnUpdateLine } from '../../tauri/window/lines';
+import { type ByThemselves, DrawnUpdateLine } from '../../tauri/window/lines';
 import { asksServer, SERVER_ANSWER_WAIT_MS } from '../connection';
 import { GateUpdateLine, SignInProblemLine } from '../lines';
 import { namedApp } from '../title';
@@ -162,7 +162,8 @@ export interface SignInGateProps {
    * any scroll, with the name given to `nameApp`: a release found, installing or failed, or a newer build installed, as a
    * band, in the Mac window; a newer deploy of the site as the quiet line, everywhere. `scheme` is the app's own link
    * scheme, the one `Site::scheme` names, which Update opens to install a release; null for an app with no Mac window.
-   * `reloadsItself` is `useNewBuild`'s option of that name. `'own'` for an app that draws its own line, with `useUpdate`
+   * `reloadsItself` is `useNewBuild`'s option of that name, and `restartsWhileAway`, the same unless given, whether the
+   * Mac app may restart by itself into a release while the person is away. `'own'` for an app that draws its own line, with `useUpdate`
    * and `updateMessage` from app-kit/tauri/window. Inside the gate a placed `UpdateLine` or `NewBuildLine` draws nothing.
    */
   updateLine: UpdateLineSetting;
@@ -170,15 +171,15 @@ export interface SignInGateProps {
 }
 
 /** The sign-in gate's `updateLine`: the gate draws the update line, or the app draws its own. */
-export type UpdateLineSetting = { scheme: string | null; reloadsItself?: boolean } | 'own';
+export type UpdateLineSetting = ({ scheme: string | null } & ByThemselves) | 'own';
 
 /** The update line the gate draws, with the app's name from `nameApp`, or the page's title when it was never called. */
-function GateLine({ scheme, reloadsItself = true }: { scheme: string | null; reloadsItself?: boolean }) {
+function GateLine({ scheme, ...byThemselves }: { scheme: string | null } & ByThemselves) {
   const named = namedApp();
   useEffect(() => {
     if (!named) console.error('[app-kit] the update line names the app with nameApp, which was never called; it uses the page title instead.');
   }, [named]);
-  return <DrawnUpdateLine appName={named || document.title} scheme={scheme} reloadsItself={reloadsItself} />;
+  return <DrawnUpdateLine appName={named || document.title} scheme={scheme} {...byThemselves} />;
 }
 
 /**

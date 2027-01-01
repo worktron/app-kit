@@ -154,6 +154,37 @@ test('a crash while the app holds newer builds back never reloads, and reloads o
   }
 });
 
+test('the app\'s own function is asked only when the page would reload, and one that holds leaves no reload remembered', async () => {
+  runBuild(OLDER);
+  let reloads = 0;
+  let asked = 0;
+  let holds = true;
+  const log = console.info;
+  console.info = () => {};
+  const store = memory();
+  const crash = (from: KeyValueStore) => afterFailure('crash', { look: () => Promise.resolve(NEWER), reload: () => reloads++, store: () => from });
+  const letGo = holdNewBuild(() => {
+    asked++;
+    return holds;
+  });
+  try {
+    expect(await crash(blocked)).toBe(false);
+    expect(asked).toBe(0);
+    expect(await crash(store)).toBe(false);
+    expect([asked, reloads]).toEqual([1, 0]);
+    holds = false;
+    expect(await crash(store)).toBe(true);
+    expect([asked, reloads]).toEqual([2, 1]);
+    // The page already reloaded toward this build, so a second crash shows, and nothing is put away for it.
+    forgetReload();
+    expect(await crash(store)).toBe(false);
+    expect([asked, reloads]).toEqual([2, 1]);
+  } finally {
+    letGo();
+    console.info = log;
+  }
+});
+
 test('a hold the crashed part lets go of while the server is asked no longer counts, and one taken meanwhile does', async () => {
   runBuild(OLDER);
   let reloads = 0;

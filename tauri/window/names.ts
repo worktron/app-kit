@@ -60,8 +60,8 @@ export const UPDATED_EVENT = 'app-kit-updated';
 /**
  * The function the update line installs on the page that the window calls before an update by itself ends the app, on the
  * Mac before the restart into an update already installed, and on Windows, for an app that works in the background,
- * before the installer runs, and its answers: "yes", or "held" by `holdNewBuild`, or "entered" for something the person
- * entered on the page (plugin/src/updates.rs). A page without it is never restarted by itself.
+ * before the installer runs, and its answers: "yes", or "held" by `holdNewBuild`, a request still writing or
+ * `restartsWhileAway` false, or "entered" for something the person entered on the page (plugin/src/updates.rs). A page without it is never restarted by itself.
  */
 export const MAY_RESTART = '__APP_KIT_MAY_RESTART__';
 export const MAY_RESTART_ANSWERS = ['yes', 'held', 'entered'] as const;
@@ -88,7 +88,8 @@ export const MENU_KEPT_EVENT = 'app-kit-menu-kept';
 /**
  * Where the window hands the kit's start page its settings before the page's script runs (Site::start_page_window):
  * `{ address, health, name, background, text }`, the site's address, its health route's path, the app's name and its
- * two colors, and `mayRestart: true` for an app that works in the background on Windows, whose start page then answers
+ * two colors, `opensOn` on the Mac after a restart into an update, the page the window was on, which it goes on to in
+ * place of the site's address, and `mayRestart: true` for an app that works in the background on Windows, whose start page then answers
  * `MAY_RESTART` with "yes", since it holds nothing to lose.
  */
 export const START_PAGE_SETTINGS = '__APP_KIT_START_PAGE__';

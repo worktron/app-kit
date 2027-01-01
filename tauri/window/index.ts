@@ -176,7 +176,7 @@ export function updateLink(scheme: string): string {
   return `${scheme}://${UPDATE_HOST}`;
 }
 
-export { UpdateLine, useUpdate, updateMessage, takeUpdate, restartsTheApp, mayRestart, type Update } from './lines';
+export { UpdateLine, useUpdate, updateMessage, takeUpdate, restartsTheApp, mayRestart, type ByThemselves, type Update } from './lines';
 
 /** A menu item the page carries out: Settings…, Sign Out, or Find… for a page with its own search. */
 export type WindowMenuItem = typeof MENU_SETTINGS | typeof MENU_SIGN_OUT | typeof MENU_FIND;

@@ -170,6 +170,9 @@ test('the window hands the start page its settings under the name the page reads
     expect(startPage).toContain(`settings.${key}`);
     expect(rust).toContain(`"${key}": `);
   }
+  // The page a restart into an update goes back to, in place of the site's address.
+  expect(rust).toContain('settings["opensOn"] = ');
+  expect(startPage).toContain('settings.opensOn ?? address.href');
   // An app that works in the background on Windows asks the page before an update ends the app, and this one never holds it.
   expect(rust).toContain('settings["mayRestart"] = true.into();');
   expect(startPage).toContain(`if (settings?.mayRestart) window.${MAY_RESTART} = () => '${MAY_RESTART_ANSWERS[0]}';`);

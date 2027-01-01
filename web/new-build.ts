@@ -47,15 +47,17 @@ const lookNow = new Set<() => void>();
 
 /**
  * What this page knows of a newer build: whether a look has found one, how many looks have started, which of
- * them is the newest that ended, whether that one got the app's index page back, and how many holds the app has in place.
+ * them is the newest that ended, whether that one got the app's index page back, how many holds the app has in place, and
+ * the functions it gave to be asked whether it holds.
  */
-const waiting = { found: false, looks: 0, ended: 0, answered: true, holds: 0 };
+const waiting = { found: false, looks: 0, ended: 0, answered: true, holds: 0, asked: new Set<{ held: () => boolean }>() };
 
 /** Forgets a newer build found and every hold, as a fresh page starts: for the kit's own tests. */
 export function forgetNewBuild() {
   waiting.found = false;
   waiting.answered = true;
   waiting.holds = 0;
+  waiting.asked.clear();
 }
 
 /**
@@ -63,8 +65,23 @@ export function forgetNewBuild() {
  * screen code that failed to load) until the returned function lets it go, which may be called more than once. For
  * something the app keeps across screens that a load would lose: a recording running, typing not yet saved, a draft in a
  * panel that stays put. The person's own Update or Reload is never held.
+ *
+ * Given `held`, it holds only when that answers true, asked at the moment the kit would load or the Mac app restart, for
+ * what sends no event to hear: whether the drafts in sessionStorage are saved, say. It is asked last, once nothing else
+ * the page knows of stands in the way, so a false answer is the app's last call before the page goes, where it also puts
+ * away what it wants back, such as how far the page is scrolled. The page may still stay, when another such function
+ * answers true or the person comes back at that moment, and is then asked again later. One that throws holds.
  */
-export function holdNewBuild(): () => void {
+export function holdNewBuild(held?: () => boolean): () => void {
+  if (held) {
+    const asked = { held };
+    waiting.asked.add(asked);
+    return () => void waiting.asked.delete(asked);
+  }
+  return holdUntilLetGo();
+}
+
+function holdUntilLetGo(): () => void {
   waiting.holds += 1;
   let held = true;
   return () => {
@@ -74,12 +91,22 @@ export function holdNewBuild(): () => void {
   };
 }
 
-/**
- * Whether the app holds back the loads the kit starts by itself (`holdNewBuild`), which holds back the Mac app's restart
- * into an update it installed by itself too.
- */
-export function newBuildHeld(): boolean {
+/** Whether a hold that lasts until it is let go is in place. */
+export function holdInPlace(): boolean {
   return waiting.holds > 0;
+}
+
+/** Whether a function the app gave `holdNewBuild` says it holds now. Asked after every other check, as its comment says. */
+export function appSaysHeld(): boolean {
+  for (const asked of waiting.asked) {
+    try {
+      if (asked.held()) return true;
+    } catch (error) {
+      console.error('[app-kit] a function given to holdNewBuild threw, so the page stays as it is', error);
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -106,14 +133,16 @@ function offline(): boolean {
 export function loadWaitingBuild(): boolean {
   if (!waiting.found) return false;
   const path = window.location.pathname + window.location.search;
-  if (waiting.holds > 0) {
+  const heldByApp = () => {
     console.info(`[app-kit] a newer build waits, held by the app: moving to ${path} in place`);
     return false;
-  }
+  };
+  if (holdInPlace()) return heldByApp();
   if (offline()) {
     console.info(`[app-kit] a newer build waits, offline: moving to ${path} in place`);
     return false;
   }
+  if (appSaysHeld()) return heldByApp();
   console.info(`[app-kit] moved to ${path} with a newer build waiting: loading it`);
   window.location.reload();
   return true;
@@ -233,15 +262,22 @@ export function watchChoices(doc: Document = document): () => void {
   };
 }
 
-/** Whether the page holds something the person entered that a reload would lose: text in a field, or a choice they changed. */
+/** Marks a field, or anything around it, whose words and choices the app keeps elsewhere, so a reload loses none of them. */
+const KEPT_ELSEWHERE = '[data-kept-elsewhere]:not([data-kept-elsewhere="false"])';
+
+/**
+ * Whether the page holds something the person entered that a reload would lose: text in a field, or a choice they
+ * changed. A field the app saves as it is typed in, or fills with a value already saved, is left out with
+ * `data-kept-elsewhere` on it or on anything around it.
+ */
 export function unsavedInput(doc: Document = document): boolean {
   for (const field of doc.querySelectorAll<HTMLElement>(TEXT_FIELDS)) {
-    if (field.matches(MENU_VALUES)) continue;
+    if (field.matches(MENU_VALUES) || field.closest(KEPT_ELSEWHERE)) continue;
     const text = field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement ? field.value : field.textContent;
     if (text && text.trim()) return true;
   }
   for (const compare of menuPresses) compare();
-  for (const choice of doc.querySelectorAll(CHOICES)) if (changedChoices.has(choice)) return true;
+  for (const choice of doc.querySelectorAll(CHOICES)) if (changedChoices.has(choice) && !choice.closest(KEPT_ELSEWHERE)) return true;
   return false;
 }
 
@@ -255,7 +291,7 @@ function useReloadWhileAway(newBuild: boolean) {
   useEffect(() => {
     if (!newBuild) return;
     const reload = () => window.location.reload();
-    const safe = () => waiting.holds === 0 && !unsavedInput() && !pageLeaving() && !offline();
+    const safe = () => !holdInPlace() && !unsavedInput() && !pageLeaving() && !offline() && !appSaysHeld();
     const hidden = () => {
       if (document.visibilityState === 'hidden' && safe()) reload();
     };

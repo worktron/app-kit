@@ -108,6 +108,14 @@ async function send(path: string, init: RequestInit, fresh: boolean): Promise<{ 
   }
 }
 
+/** The requests that change something and are not finished: every method but the two that only read. */
+let writes = 0;
+
+/** Whether a request that changes something is unfinished, which holds the Mac app's restart into an update. */
+export function writing(): boolean {
+  return writes > 0;
+}
+
 /**
  * The one way an app asks its server for something. It sends the session's token, reads the status before the body,
  * and returns the parsed JSON (null for an empty body). A 401 is asked once more with a fresh token, since the cached
@@ -119,8 +127,21 @@ async function send(path: string, init: RequestInit, fresh: boolean): Promise<{ 
  *
  * A request marked `keepalive`, as one sent while the page is being left, starts at once, with the token the provider
  * holds now: see tokenFor.
+ *
+ * Until one that changes something (any method but GET and HEAD) is answered or fails, the Mac app does not restart by
+ * itself into an update.
  */
 export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  if (['GET', 'HEAD'].includes((init.method ?? 'GET').toUpperCase())) return ask<T>(path, init);
+  writes += 1;
+  try {
+    return await ask<T>(path, init);
+  } finally {
+    writes -= 1;
+  }
+}
+
+async function ask<T>(path: string, init: RequestInit): Promise<T> {
   const first = await send(path, init, false);
   let res = first.res;
   // Another origin's answer says nothing about the session.
