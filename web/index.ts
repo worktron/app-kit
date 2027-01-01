@@ -10,6 +10,7 @@ export { bookTitle, colorVariables, lookTheme, readingText } from './theme';
 export { AppearanceSetting } from './AppearanceSetting';
 export { TextSizeSetting } from './TextSizeSetting';
 export { isAndroidApp, isInstalledApp, isIphoneApp, isTauriApp } from './installed-app';
+export { useOfflineCopy, openedFromCopy, FROM_COPY_ATTRIBUTE } from './offline/page';
 export { startWebPush, turnOffWebPush, turnOnWebPush, webPushState, WORKER_ADDRESS, type WebPushOptions, type WebPushState, type WebPushSubscription } from './push/page';
 export { PullToRefresh, PULL_DISTANCE, type PullToRefreshProps } from './PullToRefresh';
 export { usePullPastTop, pullPastTopTakes, PULL_PAST, type PullPastTopOptions } from './pull-past-top';

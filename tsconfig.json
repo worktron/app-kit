@@ -33,6 +33,7 @@
     "playwright-report",
     "**/target",
     "tauri/*/plugin/android/build",
-    "web/push/worker.js"
+    "web/push/worker.js",
+    "web/offline/worker.js"
   ]
 }

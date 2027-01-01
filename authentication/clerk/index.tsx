@@ -91,6 +91,7 @@ function renewalHere(): PageRenewal {
     storage: pageStorage('localStorage') ?? NO_STORAGE,
     tabStorage: pageStorage('sessionStorage'),
     href: () => window.location.href,
+    online: () => navigator.onLine,
     replace: (address) => window.history.replaceState(window.history.state, '', address),
     assign: (address) => window.location.assign(address),
     onRestored: (restored) =>

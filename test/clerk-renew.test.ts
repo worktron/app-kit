@@ -94,6 +94,7 @@ function fakePage(
   {
     userAgent = MAC_WINDOW,
     now = NOW,
+    online = true,
     stored = {} as Record<string, string>,
     tab = {} as Record<string, string>,
   } = {},
@@ -112,6 +113,7 @@ function fakePage(
       removeItem: (key) => void delete tab[key],
     },
     href: () => address,
+    online: () => online,
     replace: (to) => void (address = new URL(to, address).toString()),
     assign: (to) => void loads.push(to),
     onRestored: (restored) => void restores.push(restored),
@@ -127,8 +129,9 @@ const touchFor = (href: string) => `https://clerk.app.example.com/v1/client/touc
 /** The address Clerk's renewal sends the page back to, read from the trip's address. */
 const returnOf = (touch: string) => new URL(touch).searchParams.get('redirect_url')!;
 
-function fakeClerk(sessionId: string | null, eligible = false): RenewingClerk {
+function fakeClerk(sessionId: string | null, eligible = false, status = 'ready'): RenewingClerk {
   return {
+    status,
     session: sessionId ? { id: sessionId } : null,
     client: {
       isEligibleForTouch: () => eligible,
@@ -268,6 +271,31 @@ describe("one page's renewal", () => {
     restore();
     expect(renewal.state()).toBe('after-sign-in');
   });
+
+  // Clerk from a copy, its servers out of reach, is degraded with the session from its cookie; the browser calls a Wi-Fi with
+  // no internet online, and a device with no network offline.
+  for (const [how, online, status] of [
+    ['Clerk could not reach its servers', true, 'degraded'],
+    ['the browser says it is offline', false, 'ready'],
+  ] as const)
+    test(`with no connection, as ${how}, a page with a renewal due shows the app and stays, and the next open with one renews`, () => {
+      const { page, loads, lines, stored, tab } = fakePage('https://app.example.com/notes', { online });
+      const renewal = pageRenewal(page);
+      const clerk = fakeClerk('sess_1', false, status);
+      expect(renewal.renewing(clerk, true)).toBe(false);
+      renewal.decideAtOpen(clerk);
+      expect(loads).toEqual([]);
+      expect(renewal.renewing(clerk, true)).toBe(false);
+      expect(lines).toEqual(["[app-kit sign-in] not renewing Clerk's cookie: there is no connection to Clerk, so the next open with one does"]);
+      // Back online on the same page, which the person is using: it stays.
+      renewal.decideAtOpen(fakeClerk('sess_1'));
+      expect(renewal.renewing(fakeClerk('sess_1'), true)).toBe(false);
+      expect(loads).toEqual([]);
+      // Nothing was noted as tried, so no hour's hold keeps the next open from renewing.
+      const next = fakePage('https://app.example.com/notes', { stored, tab, now: NOW + 1000 });
+      pageRenewal(next.page).decideAtOpen(fakeClerk('sess_1'));
+      expect(next.loads).toHaveLength(1);
+    });
 
   test('a page that opens signed out never renews, not even after a sign-in in the page', () => {
     const { page, loads } = fakePage('https://app.example.com/');

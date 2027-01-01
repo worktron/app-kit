@@ -1,5 +1,6 @@
 import { chromium, expect, test, type Browser, type BrowserContext, type CDPSession } from '@playwright/test';
 import { webPushMessage } from '../push/server';
+import { OFFLINE_WORKER_ADDRESS } from '../offline/names';
 import { WORKER_ADDRESS } from '../push/names';
 import { withoutDockIcon } from '../../testing/playwright-dock.js';
 
@@ -35,7 +36,7 @@ type Recording = typeof globalThis & { shown: Shown[]; registration: { showNotif
  * notifications kept inside the browser, Chromium's own list sometimes drops one it has just taken (1 in 30 runs, seen
  * with the worker logging an empty list right after its showNotification resolved).
  */
-async function started(): Promise<{ session: CDPSession; registrationId: string; shown: () => Promise<Shown[]> }> {
+async function started({ page: address = '/push.html', worker: workerAddress = WORKER_ADDRESS } = {}): Promise<{ session: CDPSession; registrationId: string; shown: () => Promise<Shown[]> }> {
   const context = await browser.newContext();
   contexts.push(context);
   await context.grantPermissions(['notifications'], { origin });
@@ -48,14 +49,14 @@ async function started(): Promise<{ session: CDPSession; registrationId: string;
     });
   });
   await session.send('ServiceWorker.enable');
-  const attached = context.waitForEvent('serviceworker', (w) => w.url() === `${origin}${WORKER_ADDRESS}`);
-  await page.goto(`${origin}/push.html`);
+  const attached = context.waitForEvent('serviceworker', (w) => w.url() === `${origin}${workerAddress}`);
+  await page.goto(`${origin}${address}`);
   // A start whose subscribe the browser refuses still ends, and never throws.
   await expect(page.locator('#started')).toHaveText('started');
   await page.evaluate(async (address) => {
     const registration = await navigator.serviceWorker.ready;
     if (!registration.active?.scriptURL.endsWith(address)) throw new Error(`the active worker is ${registration.active?.scriptURL}`);
-  }, WORKER_ADDRESS);
+  }, workerAddress);
   const worker = await attached;
   await worker.evaluate(() => {
     const scope = globalThis as Recording;
@@ -88,6 +89,12 @@ test("a declarative message the server half makes shows its title, body, tag and
     { title: 'Sam asked for more time', body: '30 minutes of drawing', tag: 'requests', data: { url: `${origin}/requests/7` } },
     { title: 'Sam asked again', body: '15 minutes', tag: 'requests', data: { url: `${origin}/` } },
   ]);
+});
+
+test("in an app that opens offline, a push shows through the offline worker, which takes the notification worker in", async () => {
+  const { session, registrationId, shown } = await started({ page: '/offline.html', worker: OFFLINE_WORKER_ADDRESS });
+  await session.send('ServiceWorker.deliverPushMessage', { origin: `${origin}/`, registrationId, data: webPushMessage({ title: 'Sam asked for more time', body: '30 minutes', tag: 'requests' }, { origin }) });
+  await expect.poll(shown).toEqual([{ title: 'Sam asked for more time', body: '30 minutes', tag: 'requests', data: { url: `${origin}/` } }]);
 });
 
 test('a push with data that is not a message still shows a notification, so Safari never counts it as silent', async () => {

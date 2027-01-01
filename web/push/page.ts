@@ -9,6 +9,7 @@
  * has the kit's iPhone notifications instead.
  */
 import { isInstalledApp, isTauriApp } from '../installed-app';
+import { offlineWorkerAddress } from '../offline/names';
 import { local, read, write } from '../storage';
 import { LOG_PREFIX, WORKER_ADDRESS, type WebPushSubscription } from './names';
 
@@ -85,7 +86,9 @@ function sameKey(key: ArrayBuffer | null | undefined, publicKey: Uint8Array): bo
 }
 
 async function workerRegistration(ownWorker: boolean | undefined): Promise<ServiceWorkerRegistration> {
-  if (!ownWorker) await navigator.serviceWorker.register(WORKER_ADDRESS);
+  // An app that opens offline has the kit's offline worker, which takes the notification worker in: registering the
+  // notification worker itself would replace it, since one site has one.
+  if (!ownWorker) await navigator.serviceWorker.register(offlineWorkerAddress() ?? WORKER_ADDRESS);
   // A subscription needs an active worker; ready waits for the one that controls this page's scope.
   return navigator.serviceWorker.ready;
 }

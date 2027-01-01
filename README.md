@@ -60,6 +60,7 @@ Each app keeps itself current as it is worked on. `bun scripts/owed.ts <app chec
 | Provider interface | `SignInProvider`, `ProviderSession`, `Outcome` | What the gate takes from a sign-in provider. The adapters are in `authentication/`, below. |
 | The built page, from the server | `serveBuiltPage`, from `app-kit/web/server` | The app's server sends the folder Vite built: the index page for every address the app draws, asked for again on each load, the files Vite built kept for a year, a 404 for a missing file and a JSON 404 under `/api/`, never the page. See below. |
 | Notifications on the Home Screen | `webPushState`, `turnOnWebPush`, `turnOffWebPush`, `startWebPush`; `pushWorker` from `app-kit/web/push/vite`; `sendWebPush` from `app-kit/web/push/server` | Web Push for a web app on a phone's Home Screen, on an iPhone and on Android: whether this phone can have notifications, turning them on from a tap and off, a check-in with the server at every start, the worker that shows each one and opens its page on a tap, and the server's sending, which says which phones are gone. See below. |
+| Opens with no network | `useOfflineCopy`, `openedFromCopy`; `offlineCopy` from `app-kit/web/offline/vite` | The app opens from a copy kept on the device when its server does not answer: after one visit, the page, its code, its fonts and Clerk's scripts come from there, the page is marked as a copy, and a newer build is found as soon as the server answers. Shares one worker with the notifications. See below. |
 
 ### An app built on it
 
@@ -86,7 +87,7 @@ createRoot(root).render(
 
 Two things end a Clerk sign-in, and an app needs both set right: the production instance's own session limit, a fixed 7 days unless it is changed (see "How long a sign-in lasts" under authentication/), and, in WebKit, the cookie that holds it, which the kit renews.
 
-In WebKit (Safari, the Mac and iPhone app windows, and every browser on an iPhone), the cookie would end a week after each sign-in, whatever the instance's limit: Clerk's address for an app (clerk.<the app's domain>) is a DNS alias for Clerk's servers, and WebKit caps at 7 days any cookie such an alias sets in reply to a script's request, as Clerk sets the cookie that names the signed-in browser. A page load through Clerk's renewal address sets it in reply to a page load, which WebKit does not cap, so the Clerk adapter takes one: as a page opens signed in with no renewal for its session yet, or one over six days old, or when Clerk says its cookie runs out within a day of the last; and in the Mac or iPhone window right after a sign-in it took by ticket, once the window has told the app's server the sign-in was taken. Until that is done the gate keeps up what stands, even once the app has drawn behind it, so the app never shows before the renewal's load: in the iPhone's window and the Mac's alike, the wordmark alone, the one picture that stands from the tap to the app. The page the renewal loads draws the same wordmark, where the signed-out page draws it, not the picture for a browser signed in last time: from the hand-back until the app draws, the gate keeps `app-kit.heldForSignIn` in the tab's session storage, which `firstPaint`'s script and the gate read. The gate holds its placeholder from the first render with the session until the page has gone, so nothing of the app draws or sends a request, and the page comes back to the same address: Clerk is sent it without its fragment, which this tab's session storage keeps and puts back on return, since Clerk's development instance returns a `#` in the path, and with a mark in its query that only Clerk's return carries, which comes off as the kit loads, before an app's screen code reads the address. A browser that refuses local or session storage never renews, since nothing would say the renewal was done. It never renews mid-use, so a sign-in in the page, by emailed code or Google's return, renews at the next open; never on desktop sign-in's browser page, nor on Google's return to it, in the iPhone's sheet or a browser tab; and a renewal that does not come back, as when the person goes Back from Clerk, holds off the next for an hour. Each renewal and each return writes a console line (`[app-kit sign-in] renewing Clerk's cookie with a page load ...: the first for this session`, `back from renewing Clerk's cookie`). It needs macOS or iOS 27.2 or later, where WebKit no longer caps a page load's own cookie on an aliased address. A provider tells the gate through its session's `renewing` and `renewAfterSignIn()`; the stand-in says false to both unless given `renewsAfterSignIn: true`, when after a sign-in by ticket it sets `renewing` and leaves once by `leaveForRenewal` (a reload unless a test says), as Clerk's renewal does, for a browser test of a Mac or iPhone window.
+In WebKit (Safari, the Mac and iPhone app windows, and every browser on an iPhone), the cookie would end a week after each sign-in, whatever the instance's limit: Clerk's address for an app (clerk.<the app's domain>) is a DNS alias for Clerk's servers, and WebKit caps at 7 days any cookie such an alias sets in reply to a script's request, as Clerk sets the cookie that names the signed-in browser. A page load through Clerk's renewal address sets it in reply to a page load, which WebKit does not cap, so the Clerk adapter takes one: as a page opens signed in with no renewal for its session yet, or one over six days old, or when Clerk says its cookie runs out within a day of the last; and in the Mac or iPhone window right after a sign-in it took by ticket, once the window has told the app's server the sign-in was taken. Until that is done the gate keeps up what stands, even once the app has drawn behind it, so the app never shows before the renewal's load: in the iPhone's window and the Mac's alike, the wordmark alone, the one picture that stands from the tap to the app. The page the renewal loads draws the same wordmark, where the signed-out page draws it, not the picture for a browser signed in last time: from the hand-back until the app draws, the gate keeps `app-kit.heldForSignIn` in the tab's session storage, which `firstPaint`'s script and the gate read. The gate holds its placeholder from the first render with the session until the page has gone, so nothing of the app draws or sends a request, and the page comes back to the same address: Clerk is sent it without its fragment, which this tab's session storage keeps and puts back on return, since Clerk's development instance returns a `#` in the path, and with a mark in its query that only Clerk's return carries, which comes off as the kit loads, before an app's screen code reads the address. A browser that refuses local or session storage never renews, since nothing would say the renewal was done. It never renews mid-use, so a sign-in in the page, by emailed code or Google's return, renews at the next open; never on desktop sign-in's browser page, nor on Google's return to it, in the iPhone's sheet or a browser tab; never while there is no connection to Clerk, where the page load would leave the app for the browser's error page: the next open with one renews; and a renewal that does not come back, as when the person goes Back from Clerk, holds off the next for an hour. Each renewal and each return writes a console line (`[app-kit sign-in] renewing Clerk's cookie with a page load ...: the first for this session`, `back from renewing Clerk's cookie`). It needs macOS or iOS 27.2 or later, where WebKit no longer caps a page load's own cookie on an aliased address. A provider tells the gate through its session's `renewing` and `renewAfterSignIn()`; the stand-in says false to both unless given `renewsAfterSignIn: true`, when after a sign-in by ticket it sets `renewing` and leaves once by `leaveForRenewal` (a reload unless a test says), as Clerk's renewal does, for a browser test of a Mac or iPhone window.
 
 The app draws its own sign-in screen with `useSignIn()`: `lastAccount` for Continue as that account (null after the person signs out), `google('remembered')`, `google('choose')` and `google({ account })` for an account chosen in another window, `sendEmailCode` and `checkEmailCode`, and `notice` for what to say above the buttons. Its server answers `/sso-callback` (or the gate's `callbackPath`) with the app, whatever its query, since Google returns there, with the address the person was at in its `return_to` field (path and query, never the part after `#`). The tab that started the trip goes back to its own record of that address, fragment included; a tab that kept none, as when Chrome moves Google's return into another profile, goes to the one the return carries, and only ever to a path on the app's own site. Such a tab cannot finish the sign-in: the provider keeps it in the profile that started it (Clerk in that browser's client), so the tab lands there signed out, with `notice` saying Google did not finish. The stand-in refuses the same way, so a browser test of that case sees it. The gate logs each step to the console with `[app-kit sign-in]`, and the Clerk adapter Clerk's own reason when it refuses to start Google, with `[app-kit clerk] Google did not start:`, its error code, HTTP status and words, since the person is told only to try again. With `waitForFirstDraw`, the app is rendered from the start, so its requests go out, but none of it shows until it calls `useAppDrawn()`'s function, so the whole screen appears at once. Every screen calls it once its first data is in or has failed to come, and a screen with nothing to load calls it at once: a screen that never calls it stays hidden. Every request goes through `request`.
 
@@ -891,7 +892,7 @@ import { pushWorker } from 'app-kit/web/push/vite';
 export default defineConfig({ plugins: [react(), pushWorker()] });
 ```
 
-The worker shows each push as a notification and opens its page on a tap: it brings forward a window of the app it controls and moves it there, or opens one. It never calls `skipWaiting` or `clients.claim`, so a new version takes over at the next launch and never under an open page. It has no fetch handler, so it never answers for the page, and the new-deploy line and the crash reload work as they do without it. `serveBuiltPage` sends it with `no-cache`.
+The worker shows each push as a notification and opens its page on a tap: it brings forward a window of the app it controls and moves it there, or opens one. It never calls `skipWaiting` or `clients.claim`, so a new version takes over at the next launch and never under an open page. It has no fetch handler, so it never answers for the page, and the new-deploy line and the crash reload work as they do without it. `serveBuiltPage` sends it with `no-cache`. An app that opens with no network has the kit's offline worker, which takes this one in by itself ("An app that opens with no network", below).
 
 An app with a service worker of its own keeps it. It takes the kit's in with `importScripts('/push-worker.js')`, and with vite-plugin-pwa that is workbox's `importScripts: ['push-worker.js']`. It then passes `ownWorker: true` to the page's calls, which take the app's worker. Without that option they register the kit's, which would replace the app's.
 
@@ -1151,6 +1152,58 @@ removed[task.id] ? <UndoRow {...removed[task.id]} onUndone={reload} />
 - **What it does not do.** No trash screen of things removed earlier, no step history with redo (an editor's ⌘Z), and nothing in another service, such as an email archived in Gmail, whose way back stays the app's own.
 
 `test/undo-server.test.ts` holds the server half on Postgres, `test/undo-readme.test.ts` runs the three blocks above as they are, `test/undo-row.test.tsx` the line, and `web/e2e/undo.e2e.ts` a grocery list in the fixture (`undo.html`) in Chromium. Needs `hono` and the Postgres piece's drizzle-orm.
+
+### An app that opens with no network
+
+`useOfflineCopy` and `openedFromCopy` from `app-kit/web` for the page, and `offlineCopy` from `app-kit/web/offline/vite` for the worker. After one visit, the app opens from a copy kept on the device when its server does not answer: in a browser tab, on a phone's Home Screen and in a Mac app's window. The app's data is not in it: that is the app's to keep, as with `savedCopies` above, whose copies are deleted at sign-out.
+
+Turn it on in two places. The Vite plugin is given the app's addresses that open without a network, as exact paths, each of which the server answers with the app's one index page:
+
+```ts
+import { offlineCopy } from 'app-kit/web/offline/vite';
+
+export default defineConfig({ plugins: [react(), offlineCopy({ pages: ['/', '/account'] })] });
+```
+
+The hook goes in the component that draws the app, inside the sign-in gate and the error boundary that would catch its crash:
+
+```tsx
+import { openedFromCopy, useOfflineCopy } from 'app-kit/web';
+
+function Screens() {
+  useOfflineCopy();
+  // …
+}
+```
+
+What is kept, and when:
+
+- The page keeps the copy itself, once it has drawn, so a build that crashes as it opens never becomes the copy. It keeps its own index page, and the built files, fonts and Clerk scripts it loaded; the code of a screen opened later is added when it loads. A screen never opened on this device is not there offline.
+- There is one copy per build. A new build's is whole before the older one is deleted, so a page closed partway leaves the copy from before. When the server already serves another build than the one running, nothing is kept until that build's own page has drawn.
+- The first visit keeps it, and the next page load can come from it.
+
+What the worker answers, and what it leaves alone:
+
+- A page load at one of `pages`, and Clerk's scripts (`/npm/@clerk/` on Clerk's host): the network first. The copy answers when the network fails, when a proxy answers 502, 503 or 504 for a server that is down, or when nothing has answered in five seconds.
+- A built file under `/assets/`: the copy first, since its name says what it holds. So a page from the copy never waits for its own code, or gets a 404 for it after a deploy.
+- Everything else goes to the network untouched, the app's API and the page's own looks for a newer build included, so the new-deploy line and the crash reload work as they do without it.
+- It never calls `skipWaiting` or `clients.claim`, so a new version of it takes over at the next launch and never under an open page.
+
+A page opened from the copy has `data-from-copy` on its `<html>` element from its first frame, for the app's styles, and `openedFromCopy()` says the same in code. It asks the server at once; while there is no answer `useServerReachable` is false and `ConnectionLine` shows, and as soon as there is one, `onReconnect` is called and a page that uses `useNewBuild` looks for a newer build.
+
+With Clerk, a page with no connection waits 10 to 16 seconds while Clerk tries its own servers, then opens signed in from Clerk's cookie. `usePerson()` has the person's `id` then, and `null` for their email and name, which only Clerk's servers have, so an app that shows either shows the one it saved. The kit does not renew that cookie without a connection (see "An app built on it"): the next open with one does.
+
+With notifications too (`pushWorker()` among the plugins), nothing more is needed. One site has one worker, so the offline worker takes the notification worker in, and `startWebPush` and `turnOnWebPush` register the offline one. A phone that had the notification worker alone keeps its subscription, and gets the offline one once every window of the app has closed. An app with a service worker of its own, such as vite-plugin-pwa's, does not take this part: the two would replace each other.
+
+To take it off, remove the plugin and leave the hook for a while: on each device, the next page to draw deletes the copy, and the worker left behind then only passes requests on.
+
+What it cannot do:
+
+- A Tauri app's iPhone window has no service worker unless the app limits which sites it can open (Apple's app-bound domains), so there it does nothing and the console says so. The same app on the Home Screen has it.
+- Safari deletes what a site stored after seven days of Safari use without a tap or key press on the site. An app on the Home Screen is not affected.
+- It needs `https`, or localhost, as every service worker does, and the server must send `/offline-worker.js` to be asked for again each time, as `serveBuiltPage` does.
+
+The console says what was decided in lines starting `[offline copy]`: what was kept, what was not and why, and, from the worker, why a page opened from the copy.
 
 ## extension/: the extension kit
 

@@ -1,6 +1,7 @@
 // The page half of Web Push, against a stand-in browser: its push manager, its worker container and its permission.
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { ApiError } from '../web/fetch';
+import { OFFLINE_WORKER_ADDRESS, OFFLINE_WORKER_META } from '../web/offline/names';
 import { startWebPush, turnOffWebPush, turnOnWebPush, webPushState, WORKER_ADDRESS, type WebPushSubscription } from '../web/push/page';
 
 const KEY = 'BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8';
@@ -113,6 +114,16 @@ function server(refuse?: (subscription: WebPushSubscription) => unknown) {
     },
   };
 }
+
+test('an app that opens offline registers the offline worker for its notifications, never the one that would replace it', async () => {
+  document.head.insertAdjacentHTML('beforeend', `<meta name="${OFFLINE_WORKER_META}" content="${OFFLINE_WORKER_ADDRESS}">`);
+  try {
+    await startWebPush({ publicKey: KEY, register: server().register });
+    expect(browser.calls).toEqual([`register ${OFFLINE_WORKER_ADDRESS}`]);
+  } finally {
+    document.querySelector(`meta[name="${OFFLINE_WORKER_META}"]`)!.remove();
+  }
+});
 
 test('an iPhone or iPad browser tab needs the Home Screen; opened from there it can ask', async () => {
   place(IPHONE);

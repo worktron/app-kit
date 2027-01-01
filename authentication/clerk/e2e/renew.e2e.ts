@@ -5,6 +5,8 @@
 // testing token to every request to Clerk, also fetches the renewal as if it answered JSON and logs that it could not
 // read the page it was sent back to; the browser's own trip is untouched.
 import { expect, test } from '@playwright/test';
+import { join } from 'node:path';
+import { builtSite } from '../../../web/e2e/offline-site';
 import { countLoads, expectQuietSignIn } from '../../../web/playwright.js';
 import { signInWithTicket, throwawayUser } from '../playwright.js';
 import { countedApi, DOMAIN, PREFIX, secretKey } from './names';
@@ -58,6 +60,51 @@ test(`a page that opens signed in at ${address} renews Clerk's cookie once, unde
   }
 });
 }
+
+// Offline, Clerk loads from the copy, gives up on its own servers after 10 to 16 seconds and says it is degraded, with the
+// session from its cookie. A page that left for the renewal then would trade the kept app for the browser's error page.
+test('a page opened from its copy with no network and a renewal due shows the app and stays, and the next open online renews', async ({ page, context }) => {
+  test.setTimeout(120_000);
+  const user = await throwawayUser({ secretKey: secretKey(), apiUrl: countedApi('renew'), domain: DOMAIN, prefix: PREFIX });
+  const site = await builtSite(join(import.meta.dirname, 'page', 'dist'), 'offline.html');
+  try {
+    const lines: string[] = [];
+    page.on('console', (message) => void lines.push(message.text()));
+    const renewals: string[] = [];
+    page.on('request', (request) => {
+      if (request.isNavigationRequest() && new URL(request.url()).pathname.endsWith('/v1/client/touch')) renewals.push(request.url());
+    });
+    // Signed in inside the page, so the next open has a renewal due, the first for this session.
+    await page.goto(site.origin);
+    await signInWithTicket(page, await user.ticket());
+    await expect(page.getByTestId('person')).toHaveText(user.email);
+    const id = (await page.getByTestId('person').getAttribute('data-person'))!;
+    await expect.poll(() => lines.join('\n')).toContain('[offline copy] kept /assets/');
+    await page.evaluate(() => navigator.serviceWorker.ready.then(() => null));
+
+    // Clerk's testing library answers the page's requests to Clerk from outside the browser, network or none.
+    await context.unrouteAll();
+    await page.unrouteAll();
+    await context.setOffline(true);
+    await page.reload();
+    // Clerk knows who it is from its cookie, and their email only once its servers answer.
+    await expect(page.getByTestId('person')).toHaveAttribute('data-person', id, { timeout: 60_000 });
+    await expect(page.getByTestId('person')).toHaveText('');
+    await expect(page.getByTestId('opened')).toHaveText('from the copy');
+    expect(lines).toContain("[app-kit sign-in] not renewing Clerk's cookie: there is no connection to Clerk, so the next open with one does");
+    expect(renewals).toEqual([]);
+    expect(page.url()).toBe(`${site.origin}/`);
+
+    await context.setOffline(false);
+    await page.reload();
+    await expect(page.getByTestId('opened')).toHaveText('from the server', { timeout: 30_000 });
+    await expect(page.getByTestId('person')).toHaveText(user.email);
+    expect(renewals).toHaveLength(1);
+  } finally {
+    await site.close();
+    await user.remove();
+  }
+});
 
 // Google's return on the page the iPhone's sheet or the Mac app's browser opened: Clerk has the session while the address
 // is still the callback's, where a renewal once loaded the page again in front of the person.

@@ -34,6 +34,8 @@ Done when: app-kit/server/anthropic exports the refusal reading and whatever of 
 
 Goal: urge-surfer built its own new-build flow on vite-plugin-pwa (src/ui/newBuild.ts:1-89, NewBuildLine.tsx, main.tsx:62-78, vite.config.ts:11-33; fa12e8a, abc4203, 6927232, 1c9bdd0, e5a4780, 85637be) and runs without the kit's ErrorBoundary and reloadOnFailedLoad. Unverified: a precache answering the kit's fetch of / from its cache would leave the new-build line and the crash reload blind to a deploy. Its 6927232 also found unsavedInput blind to state held only in memory, with no way for an app to say a page holds something. An iPhone web view runs a service worker only for app-bound domains. Investigate first; the deliverable is a plan naming what the kit changes (a service-worker-aware new-build piece, a holds-something hook, a serveNewerBuild that covers the worker's own requests, as urge-surfer's ownServer().deploy() at e2e/flows.spec.ts:1125-1166 does). Found by the harvest thread, 2026-10-26.
 
+Settled since, by the kit's own offline copy (web/offline): under the kit's worker all three hold. It passes a script's fetch of / to the server untouched, so the new-build line, the crash reload and the built page see a deploy as they do with no worker, which web/e2e/offline.e2e.ts and test/web-offline-worker.test.ts hold, and an app can open offline without a precache. Still open: an app that keeps vite-plugin-pwa or another precaching worker, the holds-something hook, and a serveNewerBuild that covers a worker's own requests.
+
 Done when: a plan in .claude/plans says, from a browser test that installs a precaching service worker over the kit's fixture, whether each kit piece sees a new deploy, and names the tickets that follow.
 
 ## mac-sign-in-https · Mac sign-in runs in Apple's sign-in session and hands back to the app's own https address, so neither click is needed
@@ -99,6 +101,9 @@ Do not touch: how a pull starts and what it reloads.
 ## crash-check-past-service-worker · A crash's look for a newer build gets past the app's service worker
 
 Goal: ErrorBoundary's look for a newer build (`servedEntry`, web/new-build.ts:38) is `fetch('/', { cache: 'no-store' })`, and in an app with a Workbox precache service worker that fetch is answered from the precache: workbox-precaching 7.4.1's PrecacheRoute matches on the URL alone, with no check of the request's mode or cache setting, and generateURLVariations turns `/` into the precached `/index.html` (directoryIndex). So the crash check always reads "the server serves this build" and never reloads onto a deploy; the new-deploy line's look (`lookForNewBuild`) asks the same way. Found moving urge-surfer onto ErrorBoundary (urge-surfer app-kit-adoption, landed 2026-10-29 as e8267ad; its vite-plugin-pwa generateSW precaches index.html). A likely fix: ask for `/?build` (any query), which misses the precache's `/index.html` match and is no navigation, so it reaches the server, where serveBuiltPage answers it with the index page and no-cache.
+
+Settled since, by the kit's own offline copy (web/offline): its worker never answers that fetch, so an app on it needs no fix here. Still open for an app whose worker is a Workbox precache.
+
 Done when: a browser test with a precache service worker controlling the page (serviceWorkers allowed, the page reloaded once so it is controlled) serves a newer build and finds the crash check reading it, and the same test without the fix fails.
 Do not touch: the apps; each takes the fix with its next upgrade.
 Needs: nothing.

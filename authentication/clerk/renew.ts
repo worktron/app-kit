@@ -171,6 +171,8 @@ function noteLeaving(tabStorage: RenewalPage['tabStorage'], left: LeavingNote): 
 
 /** The part of Clerk the renewal reads, so tests can pass a fake. */
 export interface RenewingClerk {
+  /** `degraded` when Clerk loaded without reaching its own servers, with the session from its cookie. */
+  readonly status?: string;
   readonly session?: { readonly id: string } | null;
   readonly client?: {
     isEligibleForTouch(): boolean;
@@ -186,6 +188,8 @@ export interface RenewalPage {
   /** This tab's session storage, which lasts through the trip to Clerk and back; null when the browser refuses it. */
   tabStorage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null;
   href(): string;
+  /** Whether the browser says the device has a connection. */
+  online(): boolean;
   /** Replaces the address without a load, as `history.replaceState` does. */
   replace(address: string): void;
   /** Loads the address, as `location.assign` does. */
@@ -250,9 +254,20 @@ export function pageRenewal(page: RenewalPage) {
     });
   };
 
+  /**
+   * Whether the trip to Clerk would arrive. With no connection it would replace the page, which may have opened from a copy
+   * kept on the device, with the browser's own page saying so. A Wi-Fi with no internet still reads as online, and there
+   * Clerk says it loaded without reaching its servers.
+   */
+  const connected = (clerk: RenewingClerk) => clerk.status !== 'degraded' && page.online();
+
   const leave = (clerk: RenewingClerk, reason: string): boolean => {
     const sessionId = clerk.session?.id;
     if (!clerk.client || !sessionId) return false;
+    if (!connected(clerk)) {
+      page.log(`${LOG_PREFIX} not renewing Clerk's cookie: there is no connection to Clerk, so the next open with one does`);
+      return false;
+    }
     const now = page.now();
     const record = readRecord(page.storage);
     writeRecord(page.storage, { sessionId, renewedAt: record?.sessionId === sessionId ? record.renewedAt : 0, attemptedAt: now });
@@ -292,7 +307,7 @@ export function pageRenewal(page: RenewalPage) {
      */
     renewing(clerk: RenewingClerk, loaded: boolean): boolean {
       if (state === 'leaving' || state === 'after-sign-in') return true;
-      return state === 'undecided' && loaded && due(clerk) !== null;
+      return state === 'undecided' && loaded && connected(clerk) && due(clerk) !== null;
     },
     /** As Clerk has loaded: renews now when one is due, and otherwise decides there is none on this page. */
     decideAtOpen(clerk: RenewingClerk) {
