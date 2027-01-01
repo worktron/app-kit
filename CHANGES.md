@@ -2,6 +2,12 @@
 
 What an app does when it moves to each version, newest first, written by the landing from each change's Urgency and Apps lines. A version not listed asks nothing of an app. The kit starts no upgrades: each app keeps itself current by reading this, when it is next worked on, from the oldest version any of its package.json files installs, and taking in what that work needs. Urgency says what a version asks: now (a security hole, lost data, or something broken people hit; take it first, and its landing names the apps on an older version to the owner and files a catch-up ticket in each), next round (something an app must change or will want, taken when the app is next worked on) or rides along (nothing for an app to do). scripts/owed.ts lists the now and next round versions an app has not taken, for metamax's landing of the app's code to hold on once one is more than 14 days old.
 
+## v0.118.0
+
+Urgency: rides along
+
+- nothing to change. A web app that should open with no network adds `offlineCopy({ pages: ['/'] })` from `app-kit/web/offline/vite` to its Vite plugins, naming each address that opens offline, and calls `useOfflineCopy()` from `app-kit/web` in the component that draws the app (README, "An app that opens with no network"); its data stays the app's own to keep. An app with a service worker of its own does not take it. With Clerk, a page opened with no connection now stays on the app when its cookie's renewal is due.
+
 ## v0.117.0
 
 Urgency: next round
