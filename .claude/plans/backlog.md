@@ -2148,3 +2148,13 @@ To reproduce: render `<TextField multiline minRows={2} value="" />` from @mui/ma
 Goal: an empty multi-line MUI field holds nothing, and one with words in it still does.
 
 Done when: a browser test over a real MUI multi-line field, in Chromium and WebKit, answers "yes" while it is empty and "entered" once it holds a word, and the first half fails on the code as it is. An `aria-hidden`, read-only textarea the person cannot reach is left out of `TEXT_FIELDS`.
+
+## product-page-called-purchase-page · Fault: an extension throws away the page of a wallet or an address book, taking its name for a payment page
+
+Goal: an Amazon product can be read whatever it is called. `onTheList` in extension/worker/amazon-never-sent.js tests `/wallet/i`, `/address/i`, `/payment/i`, `/checkout/i` and `/proceed/i` against the whole path, and Amazon writes a product's name in its address. So `landedOutside('https://www.amazon.com/Example-Slim-Leather-Wallet/dp/B000000001')` is true, and the page of any wallet, address book or payment ledger that Amazon redirects to its named address is dropped as if it were checkout. `refusal('GET', …)` refuses the same paths. Every time for such a name; `/Example-Slim-Leather-Case/dp/B000000001` is let through. Seen by running both functions on those four paths, 2027-01-01, with the kit's copy and with Getter's (v0.115.0). In Getter such a product can't be added to a cart or have its price read.
+
+The list must stay as strict everywhere else: a name is only ever the part before `/dp/<id>`, and a path such as `/checkout/dp/B000000001/../../p/place-order` or one with an encoded segment must still be refused once decoded and resolved.
+
+Written by: getter/bug-read-fixes
+
+Done when: a test in extension/test/amazon-never-sent.test.ts reads a product page whose name holds each of those words, and every path refused there today, encoded ones included, is still refused.
