@@ -2171,3 +2171,23 @@ Why: `pairedAppleTvs` in `swift/apple-tv/install.ts` picks the TV by `properties
 What to build: read the new names first and the older ones where a listing has only those, as `pairedPhones` in `tauri/iphone-run/index.ts` does.
 
 Done when: a test with a listing that has only the new names finds the Apple TV, one with the older names still does, and an iPhone, an iPad and a Simulator are left out of both.
+
+## text-size-before-stylesheet · Fault: followTextSize multiplies the browser's 16px when the page starts before its stylesheet has come
+Written by: fleet/dashboard-unread-reports
+
+Goal: an app whose root size is in its stylesheet draws at the size it set, whatever order its files arrive in.
+
+What fails: `setRoot` in `web/text-size.ts` reads the root's computed font size once, as `followTextSize()` is called at start, and writes the product inline. When the stylesheet has not come yet that reads the browser's 16px, not the app's own size, and nothing reads it again: the page stays at the wrong size until the phone's Text Size changes. It shows only at a scale other than 1. `textSizeScript` reads it the same way; whether its place at the end of the head can meet this was not looked at.
+
+Seen: 2027-01-01 on the Mac Studio, load average over 100, in fleet's iPhone page (app-kit v0.117.0, root size 15px in `style.css`, a Vite build). Its largest-text-size test went red once in two runs of the file: `expectFits` listed "dt Tailscale", "dt Home network", "dt metamax", "dt Last report" and "button Turn Tailscale on" past the right edge. Then reproduced 1 of 1 in Playwright's WebKit with the stylesheet's request held until the page had drawn: the root stayed at 49.92px (16 x 3.12) where it is 46.8px (15 x 3.12) otherwise. main's `setRoot` is the same today. Not seen on an iPhone, where the files are in the app.
+
+Ruled out: the phone's own reading (the scale was 3.12 both times) and the fonts.
+
+Reproduce: a page with `html { font-size: 15px }` in a linked stylesheet that calls `followTextSize()` in its module script; `largestTextSize(page)`, hold `**/*.css`, go to the page with `waitUntil: 'commit'`, wait for its heading to be attached, let the stylesheet go, and read the root's font size.
+
+Fleet's own way round it is the root size inline on `<html>` in its `index.html`, which the kit then multiplies (branch dashboard-unread-reports).
+
+Done when: a browser test that holds the stylesheet back shows the root at the app's own size times the scale once it has come.
+
+Needs: none.
+Touches: web/text-size.ts, its browser test, and the README's section on Text Size if the answer is to say where the root size goes.
