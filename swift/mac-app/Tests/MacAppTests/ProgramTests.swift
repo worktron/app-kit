@@ -131,7 +131,10 @@ func waitForEnd(of pid: pid_t, within seconds: TimeInterval = 20) -> Bool {
     @Test func aServiceThatKeepsTheOutputOpenDoesNotKeepTheAppWaiting() throws {
         let service = folder.appendingPathComponent("service")
         let later = HandLater()
-        let run = BackgroundRun("/bin/sh", ["-c", "set -m; echo read so far; echo and this >&2; sleep 600 & echo $! > '\(service.path).part'; mv '\(service.path).part' '\(service.path)'"], later: later)
+        // The service moves itself to its own group, then says so. The shell's job control (set -m) has the shell and
+        // the service both move it, and macOS refuses one of them now and then, which the shell prints in the errors read.
+        let moveThenSleep = #"setpgrp(0, 0) or die "setpgrp: $!"; open(my $f, ">", "$ARGV[0].part") or die; print $f $$; close $f; rename("$ARGV[0].part", $ARGV[0]) or die; exec "sleep", "600""#
+        let run = BackgroundRun("/bin/sh", ["-c", "echo read so far; echo and this >&2; /usr/bin/perl -e '\(moveThenSleep)' '\(service.path)' &"], later: later)
         #expect(later.waitForNext())
         #expect(waitForFile(service))
         let pid = try #require(pid_t(String(contentsOf: service, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
