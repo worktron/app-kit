@@ -2,7 +2,7 @@
 // the browser for Microsoft, the browser page that hands sign-in back, and the iPhone's sheet and its lines.
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   GOOGLE_CALLBACK_PATH,
   GOOGLE_UNFINISHED,
@@ -14,7 +14,10 @@ import {
 } from '../web/sign-in/SignInGate';
 import { googleCallback, lastAccount, lastAccountWith } from '../web/sign-in/remembered';
 import type { IphoneSignIn, IphoneSignInWindow } from '../web/sign-in/iphone-sign-in';
-import type { SignInWith } from '../web/sign-in/provider';
+import type { GoogleReturnProps, SignInWith } from '../web/sign-in/provider';
+import { finishGoogleReturn, type RedirectClerk } from '../authentication/clerk/google';
+import { firstFactorError, signInFrom, thrownError } from './clerk-errors';
+import refusals from './fixtures/clerk-refused-return.json';
 import { STAND_IN_CODE, standInSignIn, type StandInSignIn } from '../authentication/stand-in';
 import { desktopSignInAddress, desktopSignInRequest, startGoogleHere, useDesktopSignInBrowserPage, WITH_PARAM } from '../tauri/sign-in';
 import { iphoneSignInForGate } from '../tauri/iphone-sign-in';
@@ -147,6 +150,62 @@ test('a Microsoft return that did not finish says Microsoft did not finish; a Go
   sessionStorage.removeItem('stand-in.google');
   await comeBack(provider);
   expect(screen.getByRole('alert').textContent).toBe(GOOGLE_UNFINISHED);
+});
+
+/** The stand-in, its returns finished by the kit's Clerk adapter with a Clerk that ends them as `clerk` does. */
+function returnsThrough(clerk: RedirectClerk): StandInSignIn {
+  function GoogleReturn({ onUnfinished }: GoogleReturnProps) {
+    const ran = useRef(false);
+    useEffect(() => {
+      if (ran.current) return;
+      ran.current = true;
+      void finishGoogleReturn(clerk, onUnfinished);
+    }, [onUnfinished]);
+    return null;
+  }
+  return { ...standInSignIn({ store: sessionStorage, leaveForGoogle: () => {} }), GoogleReturn };
+}
+
+/** Clerk with an error on the sign-in's first factor, and with one thrown as it makes the account. */
+const endsWith = (error: unknown): RedirectClerk => ({
+  session: null,
+  client: { signIn: { status: 'needs_identifier', identifier: null, firstFactorVerification: { status: 'failed', error } } },
+  handleRedirectCallback: async (_params, customNavigate) => customNavigate?.('/sign-in'),
+});
+const throws = (error: unknown): RedirectClerk => ({
+  session: null,
+  client: { signIn: { status: 'needs_identifier', identifier: null, firstFactorVerification: { status: 'transferable', error: null } } },
+  handleRedirectCallback: () => Promise.reject(error),
+});
+
+test('a return Clerk refuses for an address with no account says so, naming the address when Clerk does, and a cancelled one still says to try again', async () => {
+  const said = async (clerk: RedirectClerk, name: 'Google' | 'Microsoft') => {
+    const provider = returnsThrough(clerk);
+    cleanup();
+    draw(provider);
+    await press(name);
+    await comeBack(provider);
+    return screen.getByRole('alert').textContent;
+  };
+  const named = 'There is no account for new-person@example.com.';
+  expect(await said(endsWith(firstFactorError(refusals.notAllowed)), 'Microsoft')).toBe(named);
+  expect(await said(throws(thrownError(refusals.notAllowed)), 'Google')).toBe(named);
+  expect(await said(endsWith(firstFactorError(refusals.restricted)), 'Microsoft')).toBe('There is no account here for that Microsoft account.');
+  expect(await said(throws(thrownError(refusals.restricted)), 'Google')).toBe('There is no account here for that Google account.');
+
+  const cancelled: RedirectClerk = { ...endsWith(null), client: { signIn: signInFrom(refusals.cancelled) } };
+  expect(await said(cancelled, 'Microsoft')).toBe(MICROSOFT_UNFINISHED);
+  expect(await said(cancelled, 'Google')).toBe(GOOGLE_UNFINISHED);
+  expect(await said(throws(new Error('offline')), 'Google')).toBe(GOOGLE_UNFINISHED);
+});
+
+test('the stand-in told that nobody has an account refuses a return, for an app to test its sign-in screen', async () => {
+  const provider = standInSignIn({ store: sessionStorage, leaveForGoogle: () => {}, noAccount: { email: 'new-person@example.com' } });
+  draw(provider);
+  await press('Microsoft');
+  await comeBack(provider);
+  expect(heading()).toBe('Sign in');
+  expect(screen.getByRole('alert').textContent).toBe('There is no account for new-person@example.com.');
 });
 
 test("the desktop app's window asks the browser for Microsoft by name, Google's address is as before, and a sign-in by ticket remembers Microsoft", async () => {

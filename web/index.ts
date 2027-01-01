@@ -59,7 +59,7 @@ export {
   type SignInGateProps,
   type UpdateLineSetting,
 } from './sign-in/SignInGate';
-export { noAccountFor, NoConnectionError, TICKET_FAILED, type SignInProvider, type ProviderSession, type GoogleReturnProps, type SignedInPerson, type Outcome, type SignInWith } from './sign-in/provider';
+export { noAccountFor, noAccountWith, NoConnectionError, TICKET_FAILED, type SignInProvider, type ProviderSession, type GoogleReturnProps, type NoAccount, type SignedInPerson, type Outcome, type SignInWith } from './sign-in/provider';
 export { lastAccount, lastAccountWith } from './sign-in/remembered';
 export { recordSignInScreen } from './sign-in/record';
 export type { IphoneSignIn, IphoneSignInWindow } from './sign-in/iphone-sign-in';

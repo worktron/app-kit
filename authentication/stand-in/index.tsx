@@ -1,5 +1,5 @@
 import { useEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
-import { noAccountFor, TICKET_FAILED, type GoogleReturnProps, type Outcome, type ProviderSession, type SignedInPerson, type SignInProvider } from '../../web/sign-in/provider';
+import { noAccountFor, TICKET_FAILED, type GoogleReturnProps, type NoAccount, type Outcome, type ProviderSession, type SignedInPerson, type SignInProvider } from '../../web/sign-in/provider';
 import type { KeyValueStore } from '../../web/storage';
 import { STAND_IN_CODE } from './code.js';
 
@@ -68,6 +68,11 @@ export interface StandInOptions {
    * the person first, and the person is signed in again on the next page load.
    */
   signOutFails?: 'refused' | 'no-answer';
+  /**
+   * Every return from Google or Microsoft is refused because the person has no account, as by a Clerk instance that
+   * takes no new ones: with the address, or with null, as when the provider does not say it.
+   */
+  noAccount?: NoAccount;
 }
 
 /** A sign-in provider with no network, for tests of the kit and of apps built on it. */
@@ -80,6 +85,7 @@ export function standInSignIn({
   renewsAfterSignIn = false,
   leaveForRenewal = () => window.location.reload(),
   signOutFails,
+  noAccount,
 }: StandInOptions = {}): StandInSignIn {
   const stored = store?.getItem(PERSON_KEY);
   let state = { loaded, renewing: false, person: stored ? (JSON.parse(stored) as SignedInPerson) : stored === '' ? null : person };
@@ -202,7 +208,8 @@ export function standInSignIn({
       ran.current = true;
       const account = store?.getItem(GOOGLE_KEY);
       store?.removeItem(GOOGLE_KEY);
-      if (account) set({ person: { id: `person-${account}`, email: account } });
+      if (account && noAccount) onUnfinished(noAccount);
+      else if (account) set({ person: { id: `person-${account}`, email: account } });
       else onUnfinished();
     }, [onUnfinished]);
     return null;

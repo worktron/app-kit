@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { checkEmailCode, cleanCode, googleAccountParams, messageFor, sendEmailCode, SIGN_UP_UNFINISHED, type EmailCodeSignIn, type EmailCodeSignUp } from '../authentication/clerk/email-code';
-import { clerkMove, clerkReason, finishGoogleReturn, startGoogle, startProvider, unfinishedReason, whileGoogleReturns, type GoogleStartSignIn, type RedirectClerk } from '../authentication/clerk/google';
+import { clerkMove, clerkReason, finishGoogleReturn, noAccountIn, startGoogle, startProvider, unfinishedReason, whileGoogleReturns, type GoogleStartSignIn, type RedirectClerk } from '../authentication/clerk/google';
 import { signOutOfClerk } from '../authentication/clerk/sign-out';
 import { signInWithTicket, type TicketSignIn } from '../authentication/clerk/ticket';
 import { TICKET_FAILED } from '../web/sign-in/provider';
+import refusals from './fixtures/clerk-refused-return.json';
+import { firstFactorError, signInFrom, thrownError } from './clerk-errors';
 import recorded from './fixtures/clerk-sign-up.json';
 
 const apiError = (code: string) => ({ errors: [{ code, message: 'from Clerk' }] });
@@ -150,7 +152,32 @@ describe('the trip to Google', () => {
     expect(unfinishedReason({ client: { signIn: { status: 'needs_identifier', firstFactorVerification: { status: 'failed', error: refused } } } })).toBe(
       'sign-in needs_identifier, first factor failed, external_account_email_address_verification_required (HTTP 422): Verify the email.',
     );
+    // As Clerk's script holds it: the one error itself, with no list around it.
+    expect(unfinishedReason({ client: { signIn: { status: 'needs_identifier', firstFactorVerification: { status: 'failed', error: firstFactorError(refusals.restricted) } } } })).toBe(
+      'sign-in needs_identifier, first factor failed, sign_up_mode_restricted (no HTTP status): New sign-ups are currently restricted.',
+    );
     expect(unfinishedReason({ client: { signIn: { status: null, firstFactorVerification: null } } })).toBe('sign-in without a status, first factor without a status');
+  });
+
+  test('a return refused because the person has no account is told apart, with the address when Clerk’s answer names it', () => {
+    const refusedWith = (error: unknown, status = 'failed', identifier: string | null = null) => ({ client: { signIn: { status: 'needs_identifier', identifier, firstFactorVerification: { status, error } } } });
+    const nobody = { client: null };
+    for (const { name, answer, email } of [
+      { name: 'restricted', answer: refusals.restricted, email: null },
+      { name: 'not allowed', answer: refusals.notAllowed, email: 'new-person@example.com' },
+      { name: 'not found', answer: refusals.notFound, email: null },
+    ]) {
+      expect([name, noAccountIn(refusedWith(firstFactorError(answer)))]).toEqual([name, { email }]);
+      expect([name, noAccountIn(nobody, thrownError(answer))]).toEqual([name, { email }]);
+    }
+    expect(noAccountIn(refusedWith(firstFactorError(refusals.restricted), 'failed', 'new-person@example.com'))).toEqual({ email: 'new-person@example.com' });
+
+    // Anything else is worth trying again: a cancelled trip, a request lost while Clerk made the account, and a sign-up
+    // Clerk went on to that wants more from the person.
+    expect(noAccountIn(nobody)).toBeUndefined();
+    expect(noAccountIn({ client: { signIn: signInFrom(refusals.cancelled) } })).toBeUndefined();
+    expect(noAccountIn(refusedWith(firstFactorError(refusals.notFound), 'transferable'), new Error('offline'))).toBeUndefined();
+    expect(noAccountIn(refusedWith(firstFactorError(refusals.notFound), 'transferable'))).toBeUndefined();
   });
 
   test('a refused start writes Clerk’s own reason to the console, since the person is told only to try again', async () => {

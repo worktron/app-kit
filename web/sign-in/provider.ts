@@ -20,6 +20,14 @@ export const TICKET_FAILED = 'Signing in from the browser did not finish. Try ag
 /** What the person is told when an address has no account and the app makes none. */
 export const noAccountFor = (email: string) => `There is no account for ${email}.`;
 
+/** The same after a Google or Microsoft sign-in, when the provider does not say which address was refused. */
+export const noAccountWith = (signInWith: SignInWith) => `There is no account here for that ${signInWith === 'microsoft' ? 'Microsoft' : 'Google'} account.`;
+
+/** Google or Microsoft said who the person is, and no account here is theirs: `email` is their address, or null when the provider did not say. */
+export interface NoAccount {
+  email: string | null;
+}
+
 /**
  * What a provider's `token` rejects with when it could not ask for a new one because there is no connection, so a request
  * fails as it does when the server cannot be reached.
@@ -95,10 +103,11 @@ export interface ProviderSession {
 /**
  * Finishes a sign-in Google or Microsoft has just sent back, drawing nothing of its own. Named for Google, which it was
  * written for first. Once its session is active the gate
- * moves to the address the person asked for, with no page load; a sign-in Google did not finish calls `onUnfinished`.
+ * moves to the address the person asked for, with no page load; any other return calls `onUnfinished`, with `NoAccount`
+ * when trying again cannot work, since the person has no account and the app makes none.
  */
 export interface GoogleReturnProps {
-  onUnfinished: () => void;
+  onUnfinished: (noAccount?: NoAccount) => void;
 }
 
 /** A sign-in provider as the gate takes it: its own context around the app, the session hook, and the return from Google or Microsoft. */

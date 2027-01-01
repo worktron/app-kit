@@ -1,0 +1,65 @@
+{
+  "_about": "Two kinds of answer. cancelled is recorded: the sign-in in GET /v1/client on the return page after Google's trip was cancelled, on 2027-01-01 against the kit's development instance with sign-up mode restricted, Google's own page answered by the test browser with error=access_denied; kept to the fields the kit reads, with Google's address cut to its path. The others, which refuse a person with no account, are from Clerk's Frontend API error reference (clerk.com/docs/guides/development/errors/frontend-api.md, read 2027-01-01), not recorded: that takes a person signing in at Google. The reference writes the words and the address of not_allowed_access as placeholders: the address here is a stand-in. Only that answer names the address; the one an instance with sign-up mode restricted gives does not. Not known until a real return is recorded: whether Clerk puts such an answer on the sign-in's first factor or gives it to the transfer into a sign-up, so the tests try both, and whether the sign-in's identifier then holds the address.",
+  "cancelled": {
+    "status": 200,
+    "sign_in": {
+      "object": "sign_in_attempt",
+      "status": "needs_identifier",
+      "identifier": null,
+      "first_factor_verification": {
+        "object": "verification_oauth",
+        "status": "unverified",
+        "strategy": "oauth_google",
+        "attempts": null,
+        "expire_at": 1798839431312,
+        "external_verification_redirect_url": "https://accounts.google.com/o/oauth2/auth",
+        "error": {
+          "code": "oauth_access_denied",
+          "message": "Access denied to Google account",
+          "long_message": "You did not grant access to your Google account"
+        }
+      }
+    }
+  },
+  "restricted": {
+    "status": 403,
+    "body": {
+      "errors": [
+        {
+          "message": "Sign-ups restricted",
+          "long_message": "New sign-ups are currently restricted.",
+          "code": "sign_up_mode_restricted"
+        }
+      ]
+    }
+  },
+  "notAllowed": {
+    "status": 403,
+    "body": {
+      "errors": [
+        {
+          "message": "Access not allowed.",
+          "long_message": "new-person@example.com is not allowed to access this application.",
+          "code": "not_allowed_access",
+          "meta": {
+            "identifiers": [
+              "new-person@example.com"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "notFound": {
+    "status": 404,
+    "body": {
+      "errors": [
+        {
+          "message": "Invalid external account",
+          "long_message": "The External Account was not found.",
+          "code": "external_account_not_found"
+        }
+      ]
+    }
+  }
+}

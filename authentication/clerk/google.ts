@@ -1,6 +1,6 @@
-import type { Outcome, SignInWith } from '../../web/sign-in/provider';
+import type { NoAccount, Outcome, SignInWith } from '../../web/sign-in/provider';
 import { RETURN_PARAM } from '../../web/sign-in/remembered';
-import { googleAccountParams, messageFor } from './email-code';
+import { errorCode, googleAccountParams, messageFor } from './email-code';
 
 /**
  * Clerk's classic sign-in as the start of Google or Microsoft uses it. Its creation takes the account to sign in as,
@@ -59,15 +59,17 @@ export const startGoogle = (signIn: GoogleStartSignIn, start: ProviderStart): Pr
 
 /**
  * Clerk's own reason for a refusal, for the console: its error code, the HTTP status and its words, as its API errors
- * carry them, since the person is told only to try again.
+ * carry them, or as a sign-in's first factor does, which holds the one error itself.
  */
 export function clerkReason(error: unknown): string {
   const refusal = (typeof error === 'object' && error !== null ? error : {}) as {
     status?: unknown;
+    code?: unknown;
     message?: unknown;
+    longMessage?: unknown;
     errors?: { code?: unknown; message?: unknown; longMessage?: unknown }[];
   };
-  const first = refusal.errors?.[0];
+  const first = refusal.errors?.[0] ?? refusal;
   const code = typeof first?.code === 'string' ? first.code : 'no code';
   const status = typeof refusal.status === 'number' ? `HTTP ${refusal.status}` : 'no HTTP status';
   const words = [first?.longMessage, first?.message, refusal.message].find((each) => typeof each === 'string') ?? String(error);
@@ -113,7 +115,7 @@ export const clerkMove: ClerkMove = (to, metadata) => {
 export interface RedirectClerk {
   session: unknown;
   /** The sign-in the return was for, whose state says why it ended with no session. */
-  client?: { signIn?: { status?: string | null; firstFactorVerification?: { status?: string | null; error?: unknown } | null } | null } | null;
+  client?: { signIn?: { status?: string | null; identifier?: string | null; firstFactorVerification?: { status?: string | null; error?: unknown } | null } | null } | null;
   handleRedirectCallback(
     params: { signInFallbackRedirectUrl: string; signUpFallbackRedirectUrl: string },
     customNavigate?: (to: string) => Promise<unknown>,
@@ -132,13 +134,40 @@ export function unfinishedReason(clerk: Pick<RedirectClerk, 'client'>): string {
   return `sign-in ${signIn.status ?? 'without a status'}, first factor ${verification?.status ?? 'without a status'}${error}`;
 }
 
+/** The parts of a Clerk error's details that can name the person refused. */
+interface RefusalMeta {
+  identifiers?: string[];
+  emailAddresses?: string[];
+}
+
+/** Clerk's codes for a person with no account on an instance that makes none for them. */
+const NO_ACCOUNT_CODES = new Set(['sign_up_mode_restricted', 'sign_up_restricted_waitlist', 'not_allowed_access', 'external_account_not_found']);
+
+/**
+ * Whether Clerk refused a return because the person has no account, and for which address. `thrown` is what Clerk's
+ * handling failed with, which then decides alone: a request lost while making the account is worth trying again. With
+ * nothing thrown the first factor's error says, unless it is `transferable`: then Clerk went on to make the account and
+ * wants more from the person. Clerk's reference gives an address only with `not_allowed_access`, in `identifiers`; the
+ * account the trip named is never used for it, since the person may have picked another.
+ */
+export function noAccountIn(clerk: Pick<RedirectClerk, 'client'>, thrown?: unknown): NoAccount | undefined {
+  const signIn = clerk.client?.signIn;
+  const verification = signIn?.firstFactorVerification;
+  const error = thrown ?? (verification?.status === 'transferable' ? undefined : verification?.error);
+  if (!NO_ACCOUNT_CODES.has(errorCode(error) ?? '')) return undefined;
+  const { errors, meta } = error as { errors?: { meta?: RefusalMeta }[]; meta?: RefusalMeta };
+  const named = errors?.[0]?.meta ?? meta;
+  const email = [...(named?.identifiers ?? []), ...(named?.emailAddresses ?? []), signIn?.identifier].find((each) => each?.includes('@'));
+  return { email: email ?? null };
+}
+
 /**
  * Finishes the sign-in Google has sent back to this page with Clerk's own handling, and calls `onUnfinished` when it
- * ends with no session. It calls the loaded Clerk, which the page holds as `window.Clerk`, rather than `useClerk()`'s:
- * Clerk React's own `handleRedirectCallback` (6.18.1) starts Clerk's without waiting for it, drops the function Clerk
+ * ends with no session, saying so when that is because the person has no account. It calls the loaded Clerk, which the
+ * page holds as `window.Clerk`, rather than `useClerk()`'s: Clerk React's own `handleRedirectCallback` (6.18.1) starts Clerk's without waiting for it, drops the function Clerk
  * calls when the sign-in is not done, and swallows its errors. `clerk` is used only before Clerk has loaded.
  */
-export async function finishGoogleReturn(clerk: RedirectClerk, onUnfinished: () => void): Promise<void> {
+export async function finishGoogleReturn(clerk: RedirectClerk, onUnfinished: (noAccount?: NoAccount) => void): Promise<void> {
   const loaded = (globalThis as { Clerk?: RedirectClerk }).Clerk ?? clerk;
   const here = window.location.pathname;
   // Clerk loads the address it is given again, through its renewal address, when it made or linked the account in WebKit
@@ -152,11 +181,11 @@ export async function finishGoogleReturn(clerk: RedirectClerk, onUnfinished: () 
         // As when Chrome moved Google's return into another of its profiles: Clerk keeps a sign-in in the client of the
         // browser that started it, and this one holds none it can finish.
         console.log(`[app-kit clerk] back from Google: Clerk ended with no session in this browser (${unfinishedReason(loaded)})`);
-        onUnfinished();
+        onUnfinished(noAccountIn(loaded));
       }),
     );
   } catch (error) {
     console.warn('[app-kit clerk] back from Google: Clerk could not finish the sign-in', error);
-    onUnfinished();
+    onUnfinished(noAccountIn(loaded, error));
   }
 }

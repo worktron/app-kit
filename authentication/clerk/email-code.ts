@@ -37,7 +37,7 @@ export const SIGN_UP_UNFINISHED = 'Making your account did not finish. Try again
 const TRANSFER_TO_SIGN_UP = 'sign_up_if_missing_transfer';
 
 /** Clerk puts the reason in the first of its API errors, or on the error itself. */
-function errorCode(error: unknown): string | undefined {
+export function errorCode(error: unknown): string | undefined {
   if (typeof error !== 'object' || error === null) return undefined;
   const { errors, code } = error as { errors?: { code?: string }[]; code?: string };
   return errors?.[0]?.code ?? code;

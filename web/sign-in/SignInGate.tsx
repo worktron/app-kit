@@ -7,7 +7,7 @@ import { announceSignedOut, numberSignIn, setCurrentSession } from './current';
 import type { IphoneSignIn } from './iphone-sign-in';
 import { setSignInProblem } from './problem';
 import { ensureSignInRecord, recordSignInStep, signInRecordEnds } from './record';
-import type { Outcome, ProviderSession, SignedInPerson, SignInProvider, SignInWith } from './provider';
+import { type NoAccount, noAccountFor, noAccountWith, type Outcome, type ProviderSession, type SignedInPerson, type SignInProvider, type SignInWith } from './provider';
 import {
   currentAddress,
   forgetAccount,
@@ -66,7 +66,7 @@ export interface SignIn {
   lastAccount: string | null;
   /** Which provider `lastAccount` signed in with, so Continue as goes back to it: Google unless it was Microsoft. */
   lastAccountWith: SignInWith;
-  /** Something to say above the buttons: Google or Microsoft did not finish, or the server ended the session. */
+  /** Something to say above the buttons: Google or Microsoft did not finish, or its account has none here, or the server ended the session. */
   notice: string | null;
   /**
    * In an open gate, while it draws this screen because the server ended the session: puts the app back, signed out.
@@ -221,6 +221,12 @@ interface SignOutAsked {
   accountWith: SignInWith;
   tries: number;
   ended: boolean;
+}
+
+/** What a return from Google or Microsoft with nobody signed in says: that there is no account, or to try again. */
+function returnNotice(signInWith: SignInWith | null, noAccount?: NoAccount): string {
+  if (noAccount) return noAccount.email ? noAccountFor(noAccount.email) : noAccountWith(signInWith ?? 'google');
+  return signInWith === 'microsoft' ? MICROSOFT_UNFINISHED : GOOGLE_UNFINISHED;
 }
 
 /** The provider by the name people know it by, for the console. */
@@ -584,12 +590,12 @@ function Gate({
           <>
             {placeholder}
             <GoogleReturn
-              onUnfinished={() => {
+              onUnfinished={(noAccount) => {
                 const back = takeReturn();
-                console.log(`[app-kit sign-in] back from Google: the sign-in did not finish in this tab, back to ${new URL(back, window.location.origin).pathname}`);
+                console.log(`[app-kit sign-in] back from Google: ${noAccount ? 'no account for the person who signed in' : 'the sign-in did not finish in this tab'}, back to ${new URL(back, window.location.origin).pathname}`);
                 recordSignInStep('back-unfinished');
                 window.history.replaceState(null, '', back);
-                setNotice(tripWith() === 'microsoft' ? MICROSOFT_UNFINISHED : GOOGLE_UNFINISHED);
+                setNotice(returnNotice(tripWith(), noAccount));
                 setReturningFromGoogle(false);
               }}
             />
