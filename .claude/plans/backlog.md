@@ -1332,16 +1332,6 @@ Done when: `useUpdate` takes the choice for the closed-window restart separately
 
 Touches: tauri/window/lines.tsx, web/sign-in/SignInGate.tsx, README.md, CHANGES via the landing.
 
-## mac-menu-front-window · The Mac menu's Back, Forward and Find act on the window in front, a popup's window too
-
-Written by: app-kit/popup-own-window
-
-Goal: since v0.102.0 a page's popup of its own site opens a window of the app's own on the Mac (`Site::opened_window` in tauri/window/plugin/src/lib.rs). The Mac menu's items that act on a page, Back and Forward (src/menu.rs) and Edit's Find with its find bar (src/find.rs), still act on the main window only, so with a popup in front they go to the window behind it, which an app whose page opens a popup (mythic's film reading) will meet. The approved plan for the popup left the menu on the main window and named this as later work. Each such item would act on the app's window that has focus, the main window or an `opened-*` one, and on the main window when none has.
-
-Done when: with a popup in front, Back, Forward and Find act on the popup's page, tests/back_forward.rs and tests/find.rs each hold that case in a real window off screen, and Settings and the app-wide items stay as they are.
-
-Touches: tauri/window/plugin/src/menu.rs, src/find.rs, tests/back_forward.rs, tests/find.rs, README's "A window onto the hosted site".
-
 ## recording-display-vendor-constant · The window recording display's maker number is a named constant that says metamax relies on it
 
 Goal: metamax's app keeps recognising app-kit's recording display however app-kit changes, so no metamax window lands on it or on the owner's screens after a run.
