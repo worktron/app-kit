@@ -23,6 +23,16 @@ test('an order reads as number, date, total, delivery, its products with their s
         { asin: 'B0TEST0005', name: 'Example Bok Choy, 3 Count', store: 'Amazon Fresh' },
       ],
       moreItems: 6,
+      packages: [
+        {
+          line: 'Delivered October 18',
+          stillComing: false,
+          items: [
+            { asin: 'B0TEST0001', name: 'Example Greek Yogurt 32oz', store: 'Amazon Fresh' },
+            { asin: 'B0TEST0005', name: 'Example Bok Choy, 3 Count', store: 'Amazon Fresh' },
+          ],
+        },
+      ],
     },
     {
       orderNumber: '111-0000000-0000002',
@@ -33,6 +43,7 @@ test('an order reads as number, date, total, delivery, its products with their s
       status: 'Arriving tomorrow',
       items: [{ asin: 'B0TEST0003', name: 'Example Tall Kitchen Bags, 13 Gallon, 60ct', store: 'Amazon' }],
       moreItems: 0,
+      packages: [{ line: 'Arriving tomorrow', stillComing: true, items: [{ asin: 'B0TEST0003', name: 'Example Tall Kitchen Bags, 13 Gallon, 60ct', store: 'Amazon' }] }],
     },
   ]);
 });
@@ -67,6 +78,57 @@ test("a card's status is Amazon's whole delivery line, and the first of several"
     '15': 'Delivered today',
     '16': 'Delivered yesterday',
   });
+});
+
+test("an order whose day moved up, and one out for delivery, have Amazon's line as their status", () => {
+  const statuses = Object.fromEntries(readOrders(fixture('orders-on-the-way.html')).map((order) => [order.orderNumber.slice(-2), order.status]));
+  expect(statuses).toEqual({
+    // "Previously expected January 8", under it, is not the line.
+    '20': 'Now arriving January 2 - January 3',
+    '21': 'Out for delivery',
+    // The first of its two packages.
+    '22': 'Delivered December 30',
+  });
+});
+
+test("an order in two packages gives each package's line, whether it is still to come, and its products", () => {
+  const order = readOrders(fixture('orders-on-the-way.html'))[2]!;
+  const mug = { asin: 'B0TEST0063', name: 'Example Travel Mug', store: 'Amazon' as const };
+  const lid = { asin: 'B0TEST0064', name: 'Example Mug Lid', store: 'Amazon' as const };
+  const kettle = { asin: 'B0TEST0065', name: 'Example Tea Kettle', store: 'Amazon' as const };
+  expect(order.packages).toEqual([
+    { line: 'Delivered December 30', stillComing: false, items: [mug, lid] },
+    { line: 'Now arriving January 2 - January 3', stillComing: true, items: [kettle, lid] },
+  ]);
+  // A product sent in both packages is in each, and once in the order.
+  expect(order.items).toEqual([mug, lid, kettle]);
+});
+
+test('each line Amazon writes while a package is on its way is a status and still to come, and a refund it expects is neither', () => {
+  const page = fixture('orders.html');
+  const read = (line: string) => readOrders(page.replace('Arriving tomorrow', line))[1]!;
+  for (const line of ['Now arriving today by 10 PM', 'Out for delivery', 'Expected January 8', 'Estimated delivery January 8', 'Shipped', 'Not yet shipped', 'Preparing for shipment', 'On the way', 'Delayed', 'Running late']) {
+    expect(read(line).status).toBe(line);
+    expect(read(line).packages[0]).toMatchObject({ line, stillComing: true });
+  }
+  for (const line of ['Estimated refund January 8', 'Expected refund January 8']) {
+    expect(read(line).status).toBeNull();
+    expect(read(line).packages[0]).toMatchObject({ line, stillComing: false });
+  }
+  for (const line of ['Delivered today', 'Cancelled', 'Refunded']) expect(read(line).packages[0]).toMatchObject({ line, stillComing: false });
+});
+
+test("a package whose line is not one the kit knows gives Amazon's words as they are, and none when it marks none", () => {
+  const packagesOf = (name: string) => readOrders(fixture(name))[0]!.packages;
+  // An in-store purchase's box says where it was bought.
+  expect(packagesOf('orders-instore.html')).toEqual([
+    { line: 'Purchased at Whole Foods Market', stillComing: false, items: [{ asin: 'B0TEST0021', name: 'Example Protein Powder', store: 'Whole Foods Market' }] },
+  ]);
+  expect(packagesOf('orders-delivered.html')).toEqual([
+    { line: null, stillComing: false, items: [{ asin: 'B0TEST0032', name: 'Example Red Plum, 1 LB', store: 'Whole Foods Market' }] },
+  ]);
+  // A card with no box at all has no packages.
+  expect(readOrders(fixture('orders.html').replaceAll('class="delivery-box"', ''))[0]!.packages).toEqual([]);
 });
 
 test('a card with no marked delivery line, or a blank one, still says it was cancelled, refunded or delivered', () => {
@@ -343,7 +405,7 @@ test('the part has one import name, and happy-dom is an optional peer only it im
 
 test('every fixture holds only made-up order numbers, product numbers, names and card digits', () => {
   const pages = readdirSync(FIXTURES).filter((name) => name.endsWith('.html'));
-  expect(pages).toHaveLength(8);
+  expect(pages).toHaveLength(9);
   for (const name of pages) {
     const text = fixture(name);
     for (const [number] of text.matchAll(/\b\d{3}-\d{7}-\d{7}\b/g)) expect(number).toStartWith('111-0000000-');

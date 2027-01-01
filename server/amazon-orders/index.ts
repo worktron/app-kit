@@ -84,6 +84,19 @@ export function storeOfBrand(brandId: string): Store | null {
 
 export type OrderItem = { asin: string; name: string; store: Store };
 
+/** One package of an order, or one delivery of a grocery order: a box on the order's card. */
+export type OrderPackage = {
+  /**
+   * Amazon's line for it, whole, such as "Now arriving January 2 - January 3". When none reads as a delivery line, the first
+   * words Amazon marks in the box as they are, such as "Purchased at Whole Foods Market", or null when it marks none.
+   */
+  line: string | null;
+  /** Whether that line says it is still on its way. False is not a yes to having come: a line not known reads false too. */
+  stillComing: boolean;
+  /** The products the card names in it. One sent in two packages is in both. */
+  items: OrderItem[];
+};
+
 export type Order = {
   orderNumber: string;
   /** Amazon's "Order placed", which for an evening order can be the next day. The order's own page has the day it was made. */
@@ -96,11 +109,16 @@ export type Order = {
    */
   deliveredOn: string | null;
   total: number | null;
-  /** Amazon's delivery line, whole, such as "Delivered October 18" or "Arriving today by 10 PM", the first on a card with several. */
+  /**
+   * Amazon's delivery line, whole, such as "Delivered October 18", "Arriving today by 10 PM" or "Out for delivery", the first
+   * on a card with several: an order sent in parts can read "Delivered" with a part still to come, which `packages` says.
+   */
   status: string | null;
   items: OrderItem[];
   /** Products still not read: 0 when `items` holds the whole order. */
   moreItems: number;
+  /** Each package the card shows, in its order. Empty on a card that shows none. */
+  packages: OrderPackage[];
   /** Why products are still not read, when the order's details page did not give them. */
   note?: string;
 };
@@ -119,14 +137,41 @@ export const orderDetailsPath = (orderNumber: string) => `/your-orders/order-det
 const productNumber = (href: string) => href.match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})/)?.[1];
 const brandOf = (href: string) => storeOfBrand(href.match(/almBrandId=([\w=]+)/)?.[1] ?? 'retail') ?? 'Amazon';
 
+/** How Amazon's line for a package starts while it is still to come. A refund it expects or estimates is not a delivery. */
+const STILL_COMING = /^(?:(?:now )?arriving|(?:expected|estimated)(?! refund)|out for delivery|(?:not yet )?shipped|preparing|on the way|delayed|running late)\b/i;
+
+/** Whether a line Amazon marks on a card says where a delivery stands, rather than being a heading or a note under the line. */
+const isDeliveryLine = (line: string) => STILL_COMING.test(line) || /^(?:Delivered|Cancelled|Refunded)\b/.test(line);
+
+/** What Amazon marks in a card, or in one package's box: its primary and secondary texts, in the page's order. */
+const markedLines = (within: Element) => [...within.querySelectorAll('.delivery-box__primary-text, .delivery-box__secondary-text')].map(textOf);
+
 /**
  * The first delivery line Amazon marks on a card, whole, or on a card that marks none, the first words in it that read as one.
  * A regular order marks the line as its box's primary text. A Fresh order's primary text is its heading, "Amazon Fresh
  * delivery", with the line in the secondary text under it, so a marked line counts only when it begins as a delivery line does.
  */
 function statusOf(card: Element, text: string): string | null {
-  const marked = [...card.querySelectorAll('.delivery-box__primary-text, .delivery-box__secondary-text')].map(textOf);
-  return marked.find((line) => /^(?:Delivered|Arriving|Cancelled|Refunded)\b/.test(line)) ?? text.match(/(Delivered [A-Z][a-z]+ \d{1,2}|Arriving [a-zA-Z0-9 ]+?(?= [A-Z])|Cancelled|Refunded)/)?.[1] ?? null;
+  return markedLines(card).find(isDeliveryLine) ?? text.match(/(Delivered [A-Z][a-z]+ \d{1,2}|Arriving [a-zA-Z0-9 ]+?(?= [A-Z])|Cancelled|Refunded)/)?.[1] ?? null;
+}
+
+/** The products a card, or one package's box, names, each once. An in-store purchase has no store in its links. */
+function itemsIn(within: Element, inStore: boolean): OrderItem[] {
+  const items = new Map<string, OrderItem>();
+  for (const link of within.querySelectorAll('a[href*="/dp/"]')) {
+    const href = link.getAttribute('href') ?? '';
+    const asin = href.match(/\/dp\/([A-Z0-9]{10})/)?.[1];
+    const name = link.querySelector('img')?.getAttribute('alt')?.trim() || textOf(link);
+    if (!asin || !name || items.has(asin)) continue;
+    items.set(asin, { asin, name, store: inStore ? 'Whole Foods Market' : brandOf(href) });
+  }
+  return [...items.values()];
+}
+
+function packageIn(box: Element, inStore: boolean): OrderPackage {
+  const marked = markedLines(box);
+  const line = marked.find(isDeliveryLine) ?? marked.find(Boolean) ?? null;
+  return { line, stillComing: line !== null && STILL_COMING.test(line), items: itemsIn(box, inStore) };
 }
 
 /** Reads one page of order history. */
@@ -136,16 +181,8 @@ export function readOrders(html: string): Order[] {
     const text = textOf(card);
     const orderNumber = text.match(/Order # ?(\d{3}-\d{7}-\d{7})/)?.[1];
     if (!orderNumber) return [];
-    // An in-store purchase has no store in its links; its card says where it was bought.
+    // The card of an in-store purchase says where it was bought.
     const inStore = /Purchased at Whole Foods Market/.test(text);
-    const items = new Map<string, OrderItem>();
-    for (const link of card.querySelectorAll('a[href*="/dp/"]')) {
-      const href = link.getAttribute('href') ?? '';
-      const asin = href.match(/\/dp\/([A-Z0-9]{10})/)?.[1];
-      const name = link.querySelector('img')?.getAttribute('alt')?.trim() || textOf(link);
-      if (!asin || !name || items.has(asin)) continue;
-      items.set(asin, { asin, name, store: inStore ? 'Whole Foods Market' : brandOf(href) });
-    }
     const placed = isoDate(text.match(/Order placed ([A-Z][a-z]+ \d{1,2}, \d{4})/)?.[1]);
     return [
       {
@@ -155,8 +192,9 @@ export function readOrders(html: string): Order[] {
         deliveredOn: deliveredOn(text, placed),
         total: dollars(text.match(/Total (\$[\d,.]+)/)?.[1]),
         status: statusOf(card, text),
-        items: [...items.values()],
+        items: itemsIn(card, inStore),
         moreItems: Number(text.match(/and (\d+) more/)?.[1] ?? 0),
+        packages: [...card.querySelectorAll('.delivery-box')].map((box) => packageIn(box, inStore)),
       },
     ];
   });

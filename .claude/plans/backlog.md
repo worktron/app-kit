@@ -2123,17 +2123,6 @@ Done when: a test shows `while (state.asked < 1) await Promise.resolve()` is ref
 Needs: none.
 Touches: `testing/clock-waits.js`, `test/clock-waits.test.ts`, `test/fixtures/clock-waits.json`.
 
-## amazon-orders-now-arriving · Fault: readOrders gives no status for an order Amazon says is "Now arriving January 2 - January 3"
-Written by: getter/on-its-way
-
-Goal: an app that reads `status` off Amazon's order list can tell an order still on its way from one Amazon says nothing of.
-What was seen: On 2026-12-31 a real order list held a card whose delivery line was "Now arriving January 2 - January 3", with "Previously expected January 8" under it, as Amazon writes when a day moves up. `readOrders` gave it `status: null`. "Out for delivery" gives null too, tried on a made-up card. One real card of the four still coming had such a line.
-Cause: `statusOf` in `server/amazon-orders/index.ts` takes a marked line only when it begins with Delivered, Arriving, Cancelled or Refunded, and the words it then looks for in the card's text need a capital "Arriving".
-Also so: the status is the first package's alone, so an order sent in two packages, one delivered and one not, reads as Delivered.
-To reproduce: `readOrders` on any card in the shape of `test/fixtures/amazon-orders/orders.html` with its primary text changed to that line.
-Done another way in Getter: `packagesOn` in Getter's `server/purchases/arrivals.ts` reads each package's own line and products off the same card, and `STILL_COMING` in `shared/on-its-way.ts` holds the lines known to mean it has not come. Both could move here, as a `packages` list on each order, and Getter would then drop its copy.
-Done when: that line and "Out for delivery" come back as the status, an order in two packages gives each package's line and products, and fixtures hold both.
-
 ## unsaved-input-hidden-textarea · Fault: an empty multi-line MUI field counts as text typed, so the page never reloads or restarts by itself
 Written by: matter/mac-app-print-buttons
 
