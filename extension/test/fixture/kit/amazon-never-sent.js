@@ -1,4 +1,4 @@
-// Copied from app-kit 0.71.2 by `app-kit extension copy`. Change it in the kit.
+// Copied from app-kit 0.121.0 by `app-kit extension copy`. Change it in the kit.
 // The Amazon requests no extension of ours ever sends: checkout, placing an
 // order, payment, addresses, sign-in and changes to subscriptions, in the path,
 // the query or the body. Each extension that reaches Amazon keeps its own short
@@ -8,31 +8,44 @@
 
 export const AMAZON_ORIGIN = "https://www.amazon.com";
 
-// Refused on the path or anywhere in the query.
-const NEVER = [
+// Refused anywhere in the path or the query, except in a product's name.
+const NEVER_WORDS = [
   /checkout/i,
   /place-?order/i,
-  /\/gp\/buy\//i,
-  /\/spc\//i,
-  /^\/ap\//i,
-  /^\/ax\//i,
-  /^\/cpe\//i,
   /payment/i,
   /wallet/i,
   /address/i,
   /handle-buy-box/i,
   /buy-?now/i,
   /proceed/i,
+  /subscribe-?and-?save/i,
+];
+
+// Refused by where they are in the path, a product's name included, since
+// Amazon's own pages start this way.
+const NEVER_PLACES = [
+  /^\/checkout\//i,
+  /\/gp\/buy\//i,
+  /\/spc\//i,
+  /^\/ap\//i,
+  /^\/ax\//i,
+  /^\/cpe\//i,
   /^\/cart\/byc/i,
   /^\/cart\/luxury/i,
   /^\/gp\/css\/account\//i,
   /^\/gp\/your-account\/(?!order-history)/i,
   /^\/hz\/mycd/i,
-  /subscribe-?and-?save/i,
   // The subscription list is a page to read. Everything else here edits,
   // starts or sells a subscription, and it changes what the person is charged.
   /^\/auto-deliveries(?!\/subscriptionList$)/i,
 ];
+
+// A product's name in its page's address, as in
+// /Example-Slim-Leather-Wallet/dp/B000000001: the one segment before /dp/ and
+// the product's id, in letters, digits and hyphens, with a letter outside ASCII
+// escaped as %C3%A9 is. An escaped ASCII character is never part of one, since
+// it could hide a slash or a word.
+const PRODUCT_NAME = /^\/(?:[\w-]|[\x80-\xff]|%[89A-Fa-f][0-9A-Fa-f])+(?=\/dp\/[A-Z0-9]{10}(?:\/|$))/;
 
 // Refused in a request's body: the fields and phrases that start a purchase.
 // Whole phrases only, since bodies carry words like "marketplaceId".
@@ -44,7 +57,8 @@ export const NEVER_SENT = "Checkout, placing an order, payment, addresses, sign-
  * Why `method` on `path` (a path on www.amazon.com, with its query) with `body`
  * is never sent, or null when nothing in it is on the list. Only GET and POST
  * are ever sent, and a GET carries no body. Search words (the `k` field of the
- * query) are left out of the check, since a search for "address book" is a search.
+ * query) are left out of the check, since a search for "address book" is a search,
+ * and so is a product's name in the path of a GET, since a wallet's page is a page to read.
  * @param {string} method
  * @param {string} path
  * @param {string | null | undefined} [body]
@@ -62,7 +76,7 @@ export function refusal(method, path, body) {
   }
   if (url.origin !== AMAZON_ORIGIN) return "Only paths on www.amazon.com are sent";
   const query = plainText([...url.searchParams].filter(([name]) => name !== "k").map(([name, value]) => `${name}=${value}`).join("&"));
-  if (onTheList(url.pathname) || NEVER.some((rule) => rule.test(query))) return NEVER_SENT;
+  if (onTheList(url.pathname, method === "GET") || [...NEVER_WORDS, ...NEVER_PLACES].some((rule) => rule.test(query))) return NEVER_SENT;
   if (body !== undefined && body !== null) {
     if (typeof body !== "string") return "A body is text";
     if (method === "GET" && body) return "A GET carries no body";
@@ -74,11 +88,13 @@ export function refusal(method, path, body) {
 /**
  * Whether a path is on the list as Amazon would read it: as written, decoded as
  * plainText decodes a body (so /check%6fut is /checkout), and decoded with its
- * dot segments resolved (so /dp/%2e%2e/ap/signin is /ap/signin).
+ * dot segments resolved (so /dp/%2e%2e/ap/signin is /ap/signin). When the path is
+ * `read` and each of those is a product's page, the product's name is left out.
  * @param {string} pathname
+ * @param {boolean} read
  * @returns {boolean}
  */
-function onTheList(pathname) {
+function onTheList(pathname, read) {
   const decoded = plainText(pathname);
   /** @type {string[]} */
   const forms = [pathname, decoded];
@@ -87,7 +103,11 @@ function onTheList(pathname) {
   } catch {
     // A decoded path the URL parser refuses is checked as written and decoded.
   }
-  return forms.some((form) => NEVER.some((rule) => rule.test(form)));
+  const named = read && forms.every((form) => PRODUCT_NAME.test(form));
+  return forms.some((form) => {
+    const unnamed = named ? form.replace(PRODUCT_NAME, "") : form;
+    return NEVER_PLACES.some((rule) => rule.test(form)) || NEVER_WORDS.some((rule) => rule.test(unnamed));
+  });
 }
 
 /**
@@ -123,7 +143,7 @@ export function landedOutside(url) {
   try {
     const { origin, pathname } = new URL(url);
     if (origin !== AMAZON_ORIGIN) return true;
-    return onTheList(pathname) && !pathname.startsWith("/ap/");
+    return onTheList(pathname, true) && !pathname.startsWith("/ap/");
   } catch {
     return true;
   }

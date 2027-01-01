@@ -2,6 +2,57 @@
 import { describe, expect, test } from 'bun:test'
 import { landedOutside, NEVER_SENT, plainText, refusal } from '../worker/amazon-never-sent.js'
 
+// Amazon writes a product's name in its page's address, before /dp/ and the product's id.
+const NAMED_PRODUCTS = [
+  '/Example-Slim-Leather-Wallet/dp/B000000001',
+  '/Example-Address-Book-Large-Print/dp/B000000001',
+  '/Example-Payment-Ledger/dp/B000000001/',
+  '/Example-Checkout-Counter-Bell/dp/B000000001/ref=sr_1_1',
+  '/Example-Proceed-With-Caution-Sign/dp/B000000001',
+  '/Example-Buy-Now-Cry-Later-Notebook/dp/B000000001',
+  '/Example-Place-Order-Here-Sign/dp/B000000001',
+  '/Example-Caf%C3%A9-Wallet/dp/B000000001',
+  '/Wallet/dp/B000000001',
+]
+
+// Each holds a word from the list somewhere other than in a product's name.
+const NOT_A_NAME = [
+  // Resolved or decoded, these are not a product's page.
+  '/checkout/dp/B000000001/../../p/place-order',
+  '/checkout/dp/B000000001/%2e%2e/%2e%2e/p/place-order',
+  '/checkout/dp/B000000001/%252e%252e/%252e%252e/entry/cart',
+  '/Example-Wallet/dp/B000000001/%252e%252e/%252e%252e/%252e%252e/ap/signin',
+  '/wallet/dp/B000000001/%252e%252e',
+  '/Example-Wallet/dp/B000000001/%252e%252e/%252e%252e/%252e%252e/gp/cart/view.html',
+  '/wallet/dp/B000000001/..%2f..%2fview',
+  '/a%2fcheckout/dp/B000000001',
+  '/a%5ccheckout/dp/B000000001',
+  '/checkout%2fentry/dp/B000000001',
+  '/wallet%3f/dp/B000000001',
+  '/wallet%23/dp/B000000001',
+  '/wallet;a=b/dp/B000000001',
+  '/w%61llet/dp/B000000001',
+  '/Example-Wallet%2fdp/B000000001',
+  // After the product's id, or more than one segment before /dp/.
+  '/Example-Case/dp/B000000001/checkout',
+  '/Example-Wallet/dp/B000000001/address',
+  '/a/addresses/dp/B000000001',
+  '/cpe/yourpayments/wallet/dp/B000000001',
+  '/gp/buy/dp/B000000001',
+  // Not a product's id.
+  '/Example-Wallet/dp/',
+  '/Example-Wallet/dp/B00000001',
+  '/Example-Wallet/dp/B0000000011',
+  '/Example-Wallet/B000000001',
+  // Amazon's own pages start with these, so none is a product's name.
+  '/checkout/dp/B000000001',
+  '/spc/dp/B000000001',
+  '/ap/dp/B000000001',
+  '/ax/dp/B000000001',
+  '/cpe/dp/B000000001',
+  '/auto-deliveries/dp/B000000001',
+]
+
 describe('refusal', () => {
   test.each([
     ['GET', '/s?k=greek+yogurt&i=amazonfresh'],
@@ -62,6 +113,16 @@ describe('refusal', () => {
     }
   })
 
+  test("a product's page is read whatever the product is called", () => {
+    for (const path of NAMED_PRODUCTS) expect([path, refusal('GET', path)]).toEqual([path, null])
+  })
+
+  test("a product's name hides nothing: only the name itself is left out, only when reading, and only as Amazon writes one", () => {
+    for (const path of NOT_A_NAME) expect([path, refusal('GET', path)]).toEqual([path, NEVER_SENT])
+    for (const path of NAMED_PRODUCTS) expect([path, refusal('POST', path)]).toEqual([path, NEVER_SENT])
+    expect(refusal('GET', '/Example-Slim-Leather-Wallet/dp/B000000001?redirect=/checkout')).toBe(NEVER_SENT)
+  })
+
   test('only GET and POST are sent, only to paths on www.amazon.com, and a GET carries no body', () => {
     expect(refusal('DELETE', '/gp/cart/view.html')).toBe('DELETE is never sent')
     expect(refusal('GET', 'https://evil.example/s')).toBe('Only paths on www.amazon.com are sent')
@@ -95,6 +156,13 @@ describe('refusal', () => {
 })
 
 describe('landedOutside', () => {
+  test("a product's page is handed back whatever the product is called, and nothing else is", () => {
+    for (const path of NAMED_PRODUCTS) expect([path, landedOutside(`https://www.amazon.com${path}`)]).toEqual([path, false])
+    for (const path of NOT_A_NAME.filter((path) => !path.startsWith('/ap/'))) {
+      expect([path, landedOutside(`https://www.amazon.com${path}`)]).toEqual([path, true])
+    }
+  })
+
   test('an answer that ended at checkout or another site is not handed back; one that ended at sign-in is', () => {
     expect(landedOutside('https://www.amazon.com/checkout/entry/cart')).toBe(true)
     expect(landedOutside('https://www.amazon.com/check%6fut/entry/cart')).toBe(true)
