@@ -2158,3 +2158,16 @@ The list must stay as strict everywhere else: a name is only ever the part befor
 Written by: getter/bug-read-fixes
 
 Done when: a test in extension/test/amazon-never-sent.test.ts reads a product page whose name holds each of those words, and every path refused there today, encoded ones included, is still refused.
+
+## simulators-in-use-missed · Fault: the idle check shuts down a Simulator that a check is using
+Written by: together-game/catch-cannonballs
+
+Goal: the idle check never shuts down a Simulator a program is using, however many programs the Mac runs. To learn what is in use, tauri/iphone-simulator/lifetime.ts reads the output of `ps -axww -o pid=,command=` through runCommand, and command-line/run.ts keeps only the last 1,000,000 characters of any output (KEPT_OUTPUT, lines 53, 145 and 146 at v0.119.2). On a Mac with many agent sessions that listing was about 1,280,000 characters, so its start was cut off without a word. A program listed there, such as an app's own xcodebuild, was missed, and its Simulator was shut down after 10 idle minutes.
+
+Seen in together-game on 2026-12-31: three of its full checks stopped partway through the app's tests, each when its Simulator was shut down. They passed once the check's Simulator was held with `app-kit iphone-simulator keep`. It comes and goes with the size of the listing: on 2027-01-01 at 10:51 AM the listing was 542,971 characters, under the limit. Ruled out: the checks' own clean-up, and a crash of the Simulator.
+
+To reproduce: give the idle check's stand-in `ps` a command listing longer than 1,000,000 characters with the program that names the Simulator on its first line; the check finds nobody using it.
+
+Done when: a test holds that the idle check sees a program on the first line of a listing of 2,000,000 characters, a listing that was cut is treated as one that could not be read, so nothing is shut down on it, and the Mac's scheduled idle check, which runs the version pinned under app_kit in fleet's machines.yaml (v0.59.1), is moved to the fixed version.
+
+Touches: command-line/run.ts, tauri/iphone-simulator/lifetime.ts, test/iphone-simulator-lifetime.test.ts; fleet's machines.yaml.
