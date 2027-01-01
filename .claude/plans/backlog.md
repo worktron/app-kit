@@ -1706,26 +1706,6 @@ Not this ticket: `loadWaitingBuild`, which is `offline-move-load`.
 
 Done when: with the connection off, each of those buttons leaves the page in place and says why, held by a unit test for each and one browser test in web/e2e that fails on the code before it.
 
-## iphone-sideways-margins · Fault: an iPhone app built with Tauri gets the upright margins when the phone is sideways, so its page can run under the notch
-Written by: fleet/phone-shell-under-the-notch
-
-Goal: a page in an iPhone app on the kit is told the right safe-area margins whichever way the phone is turned.
-Done when: the kit's iPhone set-up writes or asks for the scene declaration below, its README says why, and an iPhone app on the kit that allows landscape shows `env(safe-area-inset-left)` and `-right` of 62 on a sideways iPhone 17 Simulator.
-
-What fails: seen 2026-12-29 in Fleet's iPhone app (app-kit 0.101.0, tao 0.38.0, Xcode 27.3, iPhone 17 Simulator on iOS 27.3). Turned either way, the page's safe-area margins stayed the upright ones, 62 at the top, 34 at the bottom and 0 at the sides, where Safari on the same Simulator gets 0, 20 and 62 at each side. The status bar's clock also stayed on screen.
-
-How often: every time, each turn and each launch, debug build.
-
-Cause: with no `UIApplicationSceneManifest` in its Info.plist, tao makes the app's window before iOS's scene connects and only attaches it after (`register_scene_less_window`), and the window never learns its orientation: UIKit's `_windowInterfaceOrientation` read 0 in Fleet and 3 in a plain UIKit app. tao's https://github.com/tauri-apps/tao/pull/1362 names the same symptom as not fixed there.
-
-The fix that worked in Fleet: in src-tauri/Info.ios.plist, `UIApplicationSceneManifest` with `UIApplicationSupportsMultipleScenes` false. After it both sideways positions got 62 at each side, in a debug and a release build, and links and coming back from the home screen still worked. tao older than 0.36 crashed release builds with it (https://github.com/tauri-apps/tao/issues/1244), so check an app's tao first.
-
-Ruled out: the web page, the status bar being shown, the launch storyboard, the supported orientations and tao's way of making the window with a scene: a plain UIKit app with each of those gets the right margins.
-
-Not checked: any other app. On 2026-12-29 no Info.ios.plist in ~/Workspace had the declaration, among them metamax, getter, icarus, yuzu, caticorn and checkpoint; which of them allow landscape was not looked at one by one.
-
-To reproduce: an XCUITest that sets `XCUIDevice.shared.orientation = .landscapeLeft` turns a windowless Simulator, which `simctl` cannot; read a web element's frame, or a page that prints its safe-area insets.
-
 ## swift-mac-key-second-key · Fault: `app-kit mac key` makes a second update key for a Swift app that already has one
 Written by: app-kit/mac-releases-stay-safe
 

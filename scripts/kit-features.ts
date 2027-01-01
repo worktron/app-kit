@@ -8,7 +8,7 @@
 // It reads what landed (the ref scripts/apps.ts reads) and Apple's copy of a site's association file; it changes nothing.
 
 import { posix } from 'node:path'
-import { ENCRYPTION_KEY, MAC_RELEASE_KEY, shellsOf, TESTFLIGHT_KEY, WINDOWS_RELEASE_KEY, type Shell } from '../tauri/updates-set-up/needs.ts'
+import { ENCRYPTION_KEY, MAC_RELEASE_KEY, SCENE_KEY, shellsOf, sidewaysLacks, TESTFLIGHT_KEY, WINDOWS_RELEASE_KEY, type Shell } from '../tauri/updates-set-up/needs.ts'
 
 /** An app's files as they landed at one ref. */
 export type Landed = {
@@ -665,6 +665,21 @@ const TESTFLIGHT_SET_UP: Feature = {
   present: async (app) => shellLacks(app, 'iphone'),
 }
 
+// A Tauri iPhone app's page gets the right margins with the phone sideways only when the app declares its scenes, on a
+// tao whose release build starts with the declaration (tauri/updates-set-up/needs.ts). A native app has no tao and
+// declares its own.
+const tauriIphones = (app: Landed) => shellsOf(app).filter((shell) => shell.kind === 'iphone' && !shell.native)
+const SIDEWAYS: Feature = {
+  feature: 'iPhone page clear of the notch when sideways',
+  readme: 'An iPhone turned sideways',
+  names: [SCENE_KEY, 'updates set-up'],
+  appliesTo: (app) => tauriIphones(app).length > 0,
+  present: async (app) => {
+    const lacking = tauriIphones(app).flatMap((shell) => sidewaysLacks(app, shell.folder)?.lacks ?? [])
+    return lacking.length ? { lacks: lacking.join('; ') } : 'has'
+  },
+}
+
 // A Mac app written in Swift on the kit (its Swift imports the menu bar theme or the Mac app package) updates itself from
 // a signed feed of its own: its Swift imports the updates package, and a package.json says where `app-kit mac release`
 // publishes (README's "Updates for a Swift app"). An app with no Swift on the kit's packages, as a Tauri app, is not asked.
@@ -899,6 +914,7 @@ export const FEATURES: Feature[] = [
   WINDOWS_SET_UP,
   WINDOWS_PROXY,
   TESTFLIGHT_SET_UP,
+  SIDEWAYS,
   SWIFT_UPDATES,
   TOOLBAR_ICON,
   AGE,

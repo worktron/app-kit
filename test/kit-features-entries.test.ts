@@ -633,6 +633,18 @@ test("a Mac shell's files carry its updater, identity and release line, and an i
   expect(await verdict(IPHONE, { 'ios/project.yml': host })).toBe('not asked')
 })
 
+test("a Tauri iPhone app declares its scenes, on a tao that can take it, and a native one is not asked", async () => {
+  const SIDEWAYS = 'iPhone page clear of the notch when sideways'
+  const lock = (tao: string) => ({ 'src-tauri/Cargo.lock': `[[package]]\nname = "tao"\nversion = "${tao}"\n` })
+  const phone = { 'src-tauri/tauri.conf.json': '{}', 'src-tauri/gen/apple/project.yml': 'name: demo\n' }
+  const scenes = { 'src-tauri/Info.ios.plist': '<plist><dict><key>UIApplicationSceneManifest</key><dict/></dict></plist>\n' }
+  expect(await verdict(SIDEWAYS, { ...phone, ...lock('0.38.0'), ...scenes })).toBe('has')
+  expect(await verdict(SIDEWAYS, { ...phone, ...lock('0.38.0') })).toEqual({ lacks: expect.stringMatching(/^src-tauri\/Info\.ios\.plist with UIApplicationSceneManifest/) })
+  // On an older tao the declaration itself crashes the release build, so the tao is what it lacks.
+  expect(await verdict(SIDEWAYS, { ...phone, ...lock('0.35.3'), ...scenes })).toEqual({ lacks: expect.stringMatching(/^tao 0\.36\.0 or newer in src-tauri\/Cargo\.lock, which has 0\.35\.3/) })
+  expect(await verdict(SIDEWAYS, { 'ios/project.yml': 'name: App\ntargets:\n  App:\n    type: application\n    platform: iOS\n' })).toBe('not asked')
+})
+
 test("an app that ships only on Windows carries its updater and its workflow; one that also signs a Mac app is a Mac app", async () => {
   const WINDOWS = 'Windows releases set up in its files';
   const updater = { pubkey: 'RWQkey', endpoints: ['https://github.com/example/demo-releases/releases/latest/download/latest.json'], requireSignedVersion: true };

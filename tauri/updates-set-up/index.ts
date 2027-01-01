@@ -11,7 +11,7 @@
  * it. For an app that ships only on Windows: the same, less the identity, which its workflow holds, and last
  * `"app-kit": { "windows-release": "<file>" }` once a workflow that can build its installer is there; the workflow itself is
  * a person's to write. For an iPhone or Apple TV app: the root package.json's `"testflight"` line, which the TestFlight watcher finds it
- * by, the export-compliance answer in src-tauri/Info.ios.plist, the App Store icon's opacity, and at Apple, the app's
+ * by, the export-compliance answer and the scene declaration in src-tauri/Info.ios.plist, the App Store icon's opacity, and at Apple, the app's
  * record and a tester group that reaches every build, which are checked, never made.
  *
  * What an app already has is never replaced: an updater address, a key or an identity is checked, and a disagreement is
@@ -33,7 +33,7 @@ import { nativeIconProblem, nativeProject } from '../testflight/native.ts';
 import { bundleIdentifier } from '../testflight/signing.ts';
 import { appStoreIconProblem } from '../testflight/upload.ts';
 import { appAddress, repositoryOf } from '../watch-main.ts';
-import { appKitSettings, ENCRYPTION_KEY, IOS_PLIST, MAC_RELEASE_KEY, plainFolder, shellsOf, TESTFLIGHT_KEY, testflightFolders, WINDOWS_RELEASE_KEY, windowsByHand, windowsWorkflows, type AppFiles, type Shell } from './needs.ts';
+import { appKitSettings, ENCRYPTION_KEY, IOS_PLIST, MAC_RELEASE_KEY, plainFolder, SCENE_KEY, shellsOf, sidewaysLacks, TESTFLIGHT_KEY, testflightFolders, WINDOWS_RELEASE_KEY, windowsByHand, windowsWorkflows, type AppFiles, type Shell } from './needs.ts';
 
 export type SetUpOptions = {
   /** A folder inside the app's checkout. */
@@ -100,6 +100,27 @@ function githubRepository(url: string): string | null {
 /** The fingerprints of the keychain's valid Developer ID Application identities, from `security find-identity -v`. */
 export function developerIdFingerprints(listing: string): string[] {
   return [...listing.matchAll(/^\s*\d+\)\s+([0-9A-F]{40})\s+"Developer ID Application: [^"]*"/gm)].map((match) => match[1]!);
+}
+
+/** The scene declaration as src-tauri/Info.ios.plist holds it: iOS's scenes, one window only. */
+const SCENE_ENTRY = `  <!-- The window is made once iOS's scene is there. Without this it never learns which way the phone is turned, and
+       sideways the page gets the upright margins, none beside the notch. -->
+  <key>${SCENE_KEY}</key>
+  <dict>
+    <key>UIApplicationSupportsMultipleScenes</key>
+    <false/>
+  </dict>
+`;
+
+/**
+ * A plist's text with `entry` added last, or null when it does not end in </dict></plist>. It is added as text because
+ * plutil writes the whole file again and drops the comments an app keeps in it.
+ */
+function withEntry(text: string, entry: string): string | null {
+  const end = text.search(/<\/dict>\s*<\/plist>\s*$/);
+  if (end < 0) return null;
+  const kept = text.slice(0, end).replace(/[ \t]*$/, '');
+  return `${kept}${kept.endsWith('\n') ? '' : '\n'}${entry}${text.slice(end)}`;
 }
 
 const IOS_PLIST_TEXT = `<?xml version="1.0" encoding="UTF-8"?>
@@ -394,10 +415,27 @@ export async function updatesSetUp(options: SetUpOptions): Promise<0 | 1 | 3> {
       else {
         if (!existsSync(plist)) writeFileSync(plist, IOS_PLIST_TEXT);
         else {
-          const added = await run(['plutil', '-insert', ENCRYPTION_KEY, '-bool', 'false', plist], { env });
+          const read = await run(['plutil', '-lint', plist], { env });
+          if (read.code !== 0) return say('failed', `${plistName} is not a plist plutil can read: ${lastLine(read.out)}`);
+          const text = withEntry(readFileSync(plist, 'utf8'), `  <key>${ENCRYPTION_KEY}</key>\n  <false/>\n`);
+          if (text) writeFileSync(plist, text);
+          const added = text ? { code: 0, out: '' } : await run(['plutil', '-insert', ENCRYPTION_KEY, '-bool', 'false', plist], { env });
           if (added.code !== 0) return say('failed', `plutil could not add ${ENCRYPTION_KEY} to ${plistName}: ${lastLine(added.out)}`);
         }
         say('made', `${plistName} saying ${ENCRYPTION_KEY} false`);
+      }
+      // The scene declaration the page's margins need when the phone is sideways.
+      const files = await list();
+      const sideways = sidewaysLacks(files, shell.folder);
+      if (!sideways) say('already there', `${where(shell)}'s ${SCENE_KEY}, which keeps the page clear of the notch when the phone is sideways`);
+      else if (sideways.first) say('a person must', `first have ${sideways.first}; then run this again`);
+      else if (check) say('missing', sideways.lacks);
+      else {
+        const text = withEntry(readFileSync(plist, 'utf8'), SCENE_ENTRY);
+        if (text) {
+          writeFileSync(plist, text);
+          say('made', `${plistName} with ${SCENE_KEY}, which keeps the page clear of the notch when the phone is sideways`);
+        } else say('a person must', `add ${SCENE_KEY} to ${plistName} by hand (README, "An iPhone turned sideways"), since the file does not end as Xcode writes a plist's end`);
       }
       const icon = appStoreIconProblem(folder);
       if (icon) say('a person must', icon);

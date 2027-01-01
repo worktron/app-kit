@@ -274,8 +274,10 @@ const USAGE = `app-kit <part> <command>
                               app that ships only on Windows the same, less the
                               identity, then "windows-release" once its workflow is
                               there; an
-                              iPhone app's "app-kit": { "testflight": … } and its
-                              export-compliance answer; checks the App Store icon and
+                              iPhone app's "app-kit": { "testflight": … }, its
+                              export-compliance answer and, built with Tauri, the
+                              scene declaration that keeps its page clear of the
+                              notch when the phone is sideways; checks the App Store icon and
                               App Store Connect's app record and tester group; never
                               replaces a key, address or identity the app has; safe to
                               run again; --identity names the signing identity by its

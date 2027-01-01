@@ -34,6 +34,11 @@ function opaquePng(): Uint8Array {
   return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', header), chunk('IDAT', deflateSync(Buffer.from([0, 255, 255, 255]))), chunk('IEND', Buffer.alloc(0))]);
 }
 
+/** A Cargo.lock naming a tao, as cargo writes one. */
+function lockWithTao(version: string): string {
+  return `version = 4\n\n[[package]]\nname = "tao"\nversion = "${version}"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n\n[[package]]\nname = "tao-macros"\nversion = "0.1.3"\n`;
+}
+
 const ICONS = 'src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset';
 /** A Tauri app on the window plugin's Mac menu with Tauri's iPhone project, as it is before anything is set up. */
 const DEMO = {
@@ -41,6 +46,7 @@ const DEMO = {
   'src-tauri/tauri.conf.json': `${JSON.stringify({ productName: 'Demo', version: '0.1.0', identifier: 'com.example.demo', build: { frontendDist: '../dist' } }, null, 2)}\n`,
   'src-tauri/src/lib.rs': 'pub fn run() { let menu = AppMenu::new(app); }\n',
   'src-tauri/gen/apple/project.yml': 'name: demo\n',
+  'src-tauri/Cargo.lock': lockWithTao('0.37.2'),
   [`${ICONS}/Contents.json`]: JSON.stringify({ images: [{ idiom: 'ios-marketing', size: '1024x1024', scale: '1x', filename: 'AppIcon-512@2x.png' }] }),
   [`${ICONS}/AppIcon-512@2x.png`]: opaquePng(),
 };
@@ -402,4 +408,91 @@ test('one with no workflow yet, in a subfolder, or installing for every user wai
   makeApp({ 'package.json': DEMO['package.json'], 'app/src-tauri/tauri.conf.json': windowsConf(), '.github/workflows/windows-release.yml': WINDOWS_WORKFLOW });
   expect((await setUp({ check: true })).code).toBe(3);
   expect(printed.some((line) => line.includes("src-tauri at the repository's root, not in app/"))).toBe(true);
+});
+
+// The set-up reads and checks a plist with the Mac's own plutil, so these skip themselves elsewhere.
+const onMac = test.skipIf(process.platform !== 'darwin');
+
+/** The iPhone app's Info.ios.plist as plutil reads it. */
+function iosPlist(path = 'src-tauri/Info.ios.plist') {
+  const read = Bun.spawnSync(['/usr/bin/plutil', '-convert', 'json', '-o', '-', join(app, path)]);
+  expect(read.exitCode).toBe(0);
+  return JSON.parse(read.stdout.toString());
+}
+const ONE_WINDOW = { UIApplicationSupportsMultipleScenes: false };
+const plistWith = (entries: string) => `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0">\n<dict>\n${entries}</dict>\n</plist>\n`;
+const EXEMPT = '  <!-- Only the system\'s HTTPS. -->\n  <key>ITSAppUsesNonExemptEncryption</key>\n  <false/>\n';
+
+onMac('an iPhone app gets the scene declaration its page needs when the phone is sideways, and everything its plist held stays, comments too', async () => {
+  makeApp({ ...DEMO, 'src-tauri/Info.ios.plist': plistWith(`${EXEMPT}  <key>CFBundleDisplayName</key>\n  <string>Demo</string>\n`) });
+  expect((await setUp({ check: true })).code).toBe(3);
+  expect(printed.some((line) => line.startsWith('[updates] missing: src-tauri/Info.ios.plist with UIApplicationSceneManifest'))).toBe(true);
+  expect((await setUp()).code).toBe(0);
+  expect(iosPlist()).toEqual({ ITSAppUsesNonExemptEncryption: false, CFBundleDisplayName: 'Demo', UIApplicationSceneManifest: ONE_WINDOW });
+  expect(readFileSync(join(app, 'src-tauri/Info.ios.plist'), 'utf8')).toContain(EXEMPT);
+
+  // The export answer, added to a plist without one, leaves its comments too.
+  place.done();
+  place = scratch('updates-set-up-');
+  const comment = '  <!-- The name under the icon. -->\n  <key>CFBundleDisplayName</key>\n  <string>Demo</string>\n';
+  makeApp({ ...DEMO, 'src-tauri/Info.ios.plist': plistWith(comment) });
+  await setUp();
+  expect(iosPlist()).toEqual({ CFBundleDisplayName: 'Demo', ITSAppUsesNonExemptEncryption: false, UIApplicationSceneManifest: ONE_WINDOW });
+  expect(readFileSync(join(app, 'src-tauri/Info.ios.plist'), 'utf8')).toContain(comment);
+
+  // A new plist gets both answers.
+  place.done();
+  place = scratch('updates-set-up-');
+  makeApp();
+  await setUp();
+  expect(iosPlist()).toEqual({ ITSAppUsesNonExemptEncryption: false, UIApplicationSceneManifest: ONE_WINDOW });
+});
+
+onMac("an app's own scene declaration is kept, in whichever plist Tauri's build reads it from, and a commented one is none", async () => {
+  const scenes = '  <key>UIApplicationSceneManifest</key>\n  <dict>\n    <key>UIApplicationSupportsMultipleScenes</key>\n    <true/>\n  </dict>\n';
+  const own = { ...DEMO, 'src-tauri/Info.ios.plist': plistWith(EXEMPT + scenes) };
+  const elsewhere = { ...DEMO, 'src-tauri/Info.ios.plist': plistWith(EXEMPT), 'src-tauri/gen/apple/demo_iOS/Info.plist': plistWith(scenes) };
+  const named = { ...DEMO, 'src-tauri/Info.ios.plist': plistWith(EXEMPT), 'src-tauri/tauri.ios.conf.json': JSON.stringify({ bundle: { iOS: { infoPlist: './Phone.plist' } } }), 'src-tauri/Phone.plist': plistWith(scenes) };
+  for (const files of [own, elsewhere, named]) {
+    place.done();
+    place = scratch('updates-set-up-');
+    makeApp(files);
+    await setUp();
+    expect(readFileSync(join(app, 'src-tauri/Info.ios.plist'), 'utf8')).toBe(files['src-tauri/Info.ios.plist']);
+    expect(printed.some((line) => line.startsWith("[updates] already there: the repository's root's UIApplicationSceneManifest"))).toBe(true);
+  }
+  // A plist only the base config names is not built in once the iPhone config names another.
+  place.done();
+  place = scratch('updates-set-up-');
+  makeApp({ ...named, 'src-tauri/tauri.conf.json': JSON.stringify({ ...JSON.parse(DEMO['src-tauri/tauri.conf.json']), bundle: { iOS: { infoPlist: './Base.plist' } } }), 'src-tauri/Base.plist': plistWith(scenes), 'src-tauri/Phone.plist': plistWith('') });
+  await setUp();
+  expect(iosPlist().UIApplicationSceneManifest).toEqual(ONE_WINDOW);
+
+  place.done();
+  place = scratch('updates-set-up-');
+  makeApp({ ...DEMO, 'src-tauri/Info.ios.plist': plistWith(`${EXEMPT}  <!--\n${scenes}  -->\n`) });
+  await setUp();
+  expect(iosPlist().UIApplicationSceneManifest).toEqual(ONE_WINDOW);
+});
+
+onMac('an app on a tao older than 0.36, or with no Cargo.lock to say, is asked for that first, and no declaration is written', async () => {
+  makeApp({ ...DEMO, 'src-tauri/Cargo.lock': lockWithTao('0.35.3') });
+  expect((await setUp()).code).toBe(3);
+  expect(printed.some((line) => line.startsWith('[updates] a person must: first have tao 0.36.0 or newer in src-tauri/Cargo.lock, which has 0.35.3'))).toBe(true);
+  expect(iosPlist()).toEqual({ ITSAppUsesNonExemptEncryption: false });
+
+  const { 'src-tauri/Cargo.lock': _lock, ...none } = DEMO;
+  place.done();
+  place = scratch('updates-set-up-');
+  makeApp(none);
+  expect((await setUp()).code).toBe(3);
+  expect(printed.some((line) => line.startsWith('[updates] a person must: first have a Cargo.lock naming tao for src-tauri'))).toBe(true);
+  expect(iosPlist()).toEqual({ ITSAppUsesNonExemptEncryption: false });
+
+  // A Cargo workspace keeps its lock file above src-tauri.
+  place.done();
+  place = scratch('updates-set-up-');
+  makeApp({ ...none, 'Cargo.lock': lockWithTao('0.36.0') });
+  await setUp();
+  expect(iosPlist().UIApplicationSceneManifest).toEqual(ONE_WINDOW);
 });

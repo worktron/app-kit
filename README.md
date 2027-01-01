@@ -1892,7 +1892,7 @@ Once per Mac that releases: a code signing identity in its keychain, the same fo
 
 An app other people download, such as Messages Service, is signed with the team's Developer ID Application certificate instead, and the release notarizes it, since macOS blocks a Developer ID app that is not notarized on any Mac but the one that built it. `signingIdentity` may then be the certificate's SHA-1 fingerprint, the 40 hex digits `security find-identity -p codesigning` lists before its name, so the config never holds the name, which for a Developer ID is a person's: the release looks the name up in that listing, notarizes when it starts with `Developer ID Application`, checks after the build that the app's leaf certificate has that fingerprint, and never prints the name. It notarizes with the team's App Store Connect key, the one the TestFlight upload reads (TestFlight, below), through the TestFlight vault's service account when the keychain holds its token and else the signed-in `op`. Tauri's build notarizes and staples when it is given that key, and Tauri reads it only from a file, so the key is written readable by you alone into a folder of its own named for the release's process, handed to that one build in `APPLE_API_KEY`, `APPLE_API_ISSUER` and `APPLE_API_KEY_PATH`, and removed however the build ends; each release that notarizes also removes such folders of releases no longer running, which a hard kill left. Tauri only warns when it is given no key and ignores a failed staple, so before publishing the release unpacks the archive it is about to upload and requires `xcrun stapler validate` to pass on the app in it and `spctl -a -t exec -vv` to say `source=Notarized Developer ID`.
 
-Once per app, from anywhere in its checkout, the command that does the four steps below for every Mac shell the repository holds, and for its iPhone apps what TestFlight needs (TestFlight, below):
+Once per app, from anywhere in its checkout, the command that does the four steps below for every Mac shell the repository holds, and for its iPhone apps what TestFlight needs (TestFlight, below) and the declaration that keeps the page clear of the notch ([An iPhone turned sideways](#an-iphone-turned-sideways)):
 
 ```sh
 bun run app-kit updates check     # says what is missing, changes nothing
@@ -2201,6 +2201,24 @@ await messagesService().openConnectLink('ABCDE12345', link);
 `installService` opens an installed copy and never replaces it: macOS refuses one app changing another's files unless the same team signs both, and the service updates itself. When it is missing, it downloads the latest release, the same archive the service's updater takes, unpacks it into a fresh folder beside Applications, and checks it there with codesign: Apple's chain, the given team, notarized by Apple, and the service's bundle identifier. Only a copy that passes is moved into `/Applications` (`~/Applications` when that is not writable) and opened. A refused install leaves nothing behind, and the hidden folder left by one the app quit under is removed by the next install. The check is the only one, since a file an app downloads itself carries no quarantine mark and macOS does not check it on opening. An installed copy goes through the same codesign check before it is opened, and one that fails is refused rather than opened, so a bundle that only borrows the service's name and identifier never gets the person's Full Disk Access grant. `openConnectLink` hands the connect link, and nothing else, to that checked copy by its path, so another app that claims the `messages-service:` scheme never sees the code: the window opens no other app's links itself.
 
 An app moving onto the plugin from its own reader ships its Mac release first: the page comes from the server and the shell from the installed build, so a page that calls the plugin before that build is installed reads nothing.
+
+### An iPhone turned sideways
+
+A Tauri iPhone app that turns with the phone declares its scenes in `src-tauri/Info.ios.plist`:
+
+```xml
+<key>UIApplicationSceneManifest</key>
+<dict>
+  <key>UIApplicationSupportsMultipleScenes</key>
+  <false/>
+</dict>
+```
+
+Without it, tao, the library Tauri makes windows with, makes the app's window before iOS has the scene it belongs to, and the window never learns which way the phone is turned. Sideways, iOS then keeps giving the page the upright margins: on an iPhone 17, `env(safe-area-inset-left)` and `env(safe-area-inset-right)` stay 0 where they should be 62, so the page runs under the notch, and 62 is kept empty at the top. Every iPhone app should have it, since Tauri's iPhone project lets the phone turn unless the app says otherwise.
+
+`bun run app-kit updates set-up` adds it and keeps everything else the file holds, its comments too; `updates check` says when it is missing. A scene declaration the app already has, in any plist Tauri's build reads, is left as it is. tao older than 0.36 crashes a release build at launch with the declaration (https://github.com/tauri-apps/tao/issues/1244), so with an older one in the app's `Cargo.lock`, or no `Cargo.lock` to read, the command asks for that first and leaves the declaration out: `cargo update` in `src-tauri` raises Tauri, and tao with it. A native Xcode app has no tao and is not asked.
+
+To see it, turn a windowless Simulator with an XCUITest that sets `XCUIDevice.shared.orientation = .landscapeLeft`, which `simctl` cannot do, on a page that prints its margins.
 
 ### iPhone notifications
 
@@ -2975,7 +2993,7 @@ Once per Apple team, by its Account Holder:
 2. The distribution certificate, below.
 3. Rust's release tools: `rustup component add llvm-tools` and `rustup target add aarch64-apple-ios`. Without llvm-tools, Xcode 27's release build hides the Swift entry points of Tauri and its plugins and the link fails; a release build made before installing it needs `src-tauri/target/aarch64-apple-ios/release` removed.
 
-Once per app, `bun run app-kit updates check` from anywhere in its checkout says which of these it lacks, and `updates set-up` writes the watcher's line (above) and step 2's plist, and checks the rest: the app record and a tester group that reaches every build at App Store Connect, and the App Store icon's opacity.
+Once per app, `bun run app-kit updates check` from anywhere in its checkout says which of these it lacks, and `updates set-up` writes the watcher's line (above) and step 2's plist, with the declaration [An iPhone turned sideways](#an-iphone-turned-sideways) needs, and checks the rest: the app record and a tester group that reaches every build at App Store Connect, and the App Store icon's opacity.
 
 1. The app record: App Store Connect, Apps, +, New App. The API cannot make one, and altool fails with "Unable to find Apple ID for Bundle ID" until it exists.
 2. `src-tauri/Info.ios.plist` saying `ITSAppUsesNonExemptEncryption` false, or App Store Connect asks the export question of every build; and `CFBundleIconName` `AppIcon` when `Info.plist` names a Mac icon.

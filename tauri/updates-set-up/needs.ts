@@ -14,6 +14,7 @@ import { posix } from 'node:path';
 import { declaresWindowsAlone, MAC_DECLARATION_KEY, releasesRepository, WINDOWS_DECLARATION_KEY } from '../mac-release/app.ts';
 import { INSTALLER_ARTIFACT } from '../mac-release/windows-step.ts';
 import { setting } from '../testflight/native.ts';
+import { belowFloor } from '../version.ts';
 import { appAddress, declaredEntries } from '../watch-main.ts';
 
 /** An app's files: every path it holds, from the repository's root, and one file's text, or '' when it is not there. */
@@ -29,6 +30,14 @@ const TAURI_CONFIG = 'src-tauri/tauri.conf.json';
 /** The iPhone app's export-compliance answer, which App Store Connect otherwise asks of every build. */
 export const IOS_PLIST = 'src-tauri/Info.ios.plist';
 export const ENCRYPTION_KEY = 'ITSAppUsesNonExemptEncryption';
+/**
+ * The iPhone app's scene declaration. Without it tao, Tauri's window library, makes the window before iOS's scene is
+ * there, and the window never learns which way the phone is turned: sideways, iOS gives the page the upright safe-area
+ * margins, none beside the notch.
+ */
+export const SCENE_KEY = 'UIApplicationSceneManifest';
+/** The first tao whose release build starts with the declaration; an older one crashes at launch (tao's issue 1244). */
+const TAO_FOR_SCENES = [0, 36, 0] as const;
 /** The window plugin's Mac menu, built whole or from its pieces: a shell that builds it is a Mac app. */
 const MAC_MENU = /\bAppMenu::new\b|\bzoom_items\b/;
 
@@ -160,6 +169,44 @@ function iphoneLacks(files: AppFiles, folder: string, native: boolean): string[]
     lacks.push(`${inFolder(folder, IOS_PLIST)} saying ${ENCRYPTION_KEY} false, or App Store Connect asks the export question of every build`);
   }
   return lacks;
+}
+
+/** The oldest tao the lock file of `folder`'s src-tauri names, the nearest one up to the root that names any, with that file's path, or null. */
+function lockedTao(files: AppFiles, folder: string): { version: string; lock: string } | null {
+  for (let at = inFolder(folder, 'src-tauri'); ; at = plainFolder(posix.dirname(at))) {
+    const lock = inFolder(at, 'Cargo.lock');
+    const versions = [...files.show(lock).matchAll(/^name = "tao"\r?\nversion = "([^"]+)"/gm)].map((match) => match[1]!);
+    if (versions.length) return { version: versions.find((version) => belowFloor(version, TAO_FOR_SCENES)) ?? versions[0]!, lock };
+    if (!at) return null;
+  }
+}
+
+/** Whether any plist Tauri's build makes the iPhone app's Info.plist from already declares its scenes, in whatever way. */
+function declaresScenes(files: AppFiles, folder: string): boolean {
+  const shell = inFolder(folder, 'src-tauri/');
+  // The iPhone config's named plist wins over the base's, and only that one is built in (testflight/upload.ts, tauriInfo).
+  const named = ['tauri.ios.conf.json', 'tauri.conf.json']
+    .map((name) => object(object(parse(files.show(`${shell}${name}`))?.bundle).iOS).infoPlist)
+    .find((plist) => typeof plist === 'string');
+  const generated = files.tracked.filter((path) => path.startsWith(`${shell}gen/apple/`) && /^[^/]+_iOS\/Info\.plist$/.test(path.slice(`${shell}gen/apple/`.length)));
+  return [inFolder(folder, IOS_PLIST), `${shell}Info.plist`, ...(typeof named === 'string' ? [posix.join(shell, named)] : []), ...generated].some((path) => files.show(path).replace(/<!--[\s\S]*?-->/g, '').includes(`<key>${SCENE_KEY}</key>`));
+}
+
+/**
+ * What the Tauri iPhone app in `folder` lacks for its page to get the right margins with the phone sideways, or null.
+ * `first` is what has to happen before the declaration may be written, asked too of an app that already has one, since
+ * its release build crashes at launch on an older tao.
+ */
+export function sidewaysLacks(files: AppFiles, folder: string): { first?: string; lacks: string } | null {
+  const tao = lockedTao(files, folder);
+  if (tao && belowFloor(tao.version, TAO_FOR_SCENES)) {
+    const first = `tao ${TAO_FOR_SCENES.join('.')} or newer in ${tao.lock}, which has ${tao.version}: a release build on an older one crashes at launch with ${SCENE_KEY}; raise Tauri, which brings tao with it (cargo update in ${posix.dirname(tao.lock)})`;
+    return { first, lacks: first };
+  }
+  if (declaresScenes(files, folder)) return null;
+  const lacks = `${inFolder(folder, IOS_PLIST)} with ${SCENE_KEY}, without which the page gets the upright margins when the phone is sideways and can run under the notch`;
+  if (!tao) return { first: `a Cargo.lock naming tao for ${inFolder(folder, 'src-tauri')}, since ${SCENE_KEY} crashes a release build on tao older than ${TAO_FOR_SCENES.join('.')}; cargo generate-lockfile there writes one`, lacks };
+  return { lacks };
 }
 
 /**
