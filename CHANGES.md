@@ -2,6 +2,12 @@
 
 What an app does when it moves to each version, newest first, written by the landing from each change's Urgency and Apps lines. A version not listed asks nothing of an app. The kit starts no upgrades: each app keeps itself current by reading this, when it is next worked on, from the oldest version any of its package.json files installs, and taking in what that work needs. Urgency says what a version asks: now (a security hole, lost data, or something broken people hit; take it first, and its landing names the apps on an older version to the owner and files a catch-up ticket in each), next round (something an app must change or will want, taken when the app is next worked on) or rides along (nothing for an app to do). scripts/owed.ts lists the now and next round versions an app has not taken, for metamax's landing of the app's code to hold on once one is more than 14 days old.
 
+## v0.122.0
+
+Urgency: next round
+
+- ConnectionLine is now pinned along the bottom of the window wherever you place it; keep it placed once on every screen, and remove any wrapper of your own that pins it or styles it in the page. A page that scrolls as a whole changes nothing else. A page exactly the window's height with a box scrolling inside adds the line's height to that box's bottom padding, `padding-bottom: calc(24px + var(--app-kit-connection-line, 0px))` (`CONNECTION_LINE_HEIGHT`), or its last row is under the line while the server is away, and a short screen stretched to the window (`min-height: 100dvh`) has `margin-bottom: var(--app-kit-connection-line, 0px)`. The line covers a bar of your own along the bottom of the window, such as a message box, while it shows: there, leave ConnectionLine out and draw the words yourself above the bar, from useServerReachable and unreachableMessage.
+
 ## v0.121.4
 
 Urgency: rides along
