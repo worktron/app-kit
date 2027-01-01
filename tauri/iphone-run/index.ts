@@ -122,7 +122,8 @@ export type Phone = { udid: string; name: string; connected: boolean };
 
 type DevicectlDevice = {
   properties?: {
-    hardware?: { reality?: string; deviceType?: string; udid?: string };
+    /** Xcode 27.3 lists what was `reality` as `fidelity`, and what was `deviceType` as `productFamily`. */
+    hardware?: { fidelity?: string; productFamily?: string; reality?: string; deviceType?: string; udid?: string };
     connection?: { pairingState?: string; state?: string };
     state?: { name?: string };
   };
@@ -136,7 +137,11 @@ export function pairedPhones(listing: string): Phone[] {
   const devices = (JSON.parse(listing) as { result?: { devices?: DevicectlDevice[] } }).result?.devices ?? [];
   return devices
     .map((device) => device.properties ?? {})
-    .filter((p) => p.hardware?.reality === 'physical' && p.hardware.deviceType === 'iPhone' && p.connection?.pairingState === 'paired' && p.hardware.udid)
+    .filter(({ hardware, connection }) => {
+      const physical = (hardware?.fidelity ?? hardware?.reality) === 'physical';
+      const iPhone = (hardware?.productFamily ?? hardware?.deviceType) === 'iPhone';
+      return physical && iPhone && connection?.pairingState === 'paired' && hardware?.udid;
+    })
     .map((p) => ({ udid: p.hardware!.udid!, name: p.state?.name ?? p.hardware!.udid!, connected: p.connection?.state === 'connected' }))
     .sort((a, b) => Number(b.connected) - Number(a.connected));
 }

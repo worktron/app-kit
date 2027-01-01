@@ -1,0 +1,60 @@
+{
+  "info" : {
+    "commandType" : "devicectl.list.devices",
+    "jsonVersion" : 6,
+    "outcome" : "success",
+    "version" : "699.4"
+  },
+  "result" : {
+    "devices" : [
+      {
+        "identifier" : "00000000-0000-0000-0000-0000000005A1",
+        "properties" : {
+          "connection" : { "pairingState" : "paired", "state" : "connected", "transportType" : "sameMachine" },
+          "hardware" : { "fidelity" : "simulated", "osPlatform" : "iOS", "productFamily" : "iPhone", "productType" : "iPhone18,3", "udid" : "00000000-0000-0000-0000-0000000005A1" },
+          "state" : { "bootState" : "booted", "name" : "iPhone 17" }
+        }
+      },
+      {
+        "identifier" : "00000000-0000-0000-0000-0000000001D0",
+        "properties" : {
+          "connection" : { "pairingState" : "paired", "state" : "disconnected", "transportType" : "localNetwork" },
+          "hardware" : { "fidelity" : "physical", "osPlatform" : "iOS", "productFamily" : "iPhone", "productType" : "iPhone18,1", "udid" : "00008100-0000000000000001" },
+          "state" : { "bootState" : "booted", "name" : "Old Test iPhone" }
+        }
+      },
+      {
+        "identifier" : "00000000-0000-0000-0000-0000000001DA",
+        "properties" : {
+          "connection" : { "pairingState" : "paired", "state" : "connected", "transportType" : "wired" },
+          "hardware" : { "fidelity" : "physical", "osPlatform" : "iOS", "productFamily" : "iPad", "productType" : "iPad19,1", "udid" : "00008100-0000000000000003" },
+          "state" : { "bootState" : "booted", "name" : "Test iPad" }
+        }
+      },
+      {
+        "identifier" : "00000000-0000-0000-0000-0000000001D4",
+        "properties" : {
+          "connection" : { "pairingState" : "paired", "state" : "connected", "transportType" : "localNetwork" },
+          "hardware" : { "fidelity" : "physical", "osPlatform" : "tvOS", "productFamily" : "appleTV", "productType" : "AppleTV14,1", "udid" : "00008100-0000000000000004" },
+          "state" : { "bootState" : "booted", "name" : "Test Apple TV" }
+        }
+      },
+      {
+        "identifier" : "00000000-0000-0000-0000-0000000005A2",
+        "properties" : {
+          "connection" : { "pairingState" : "paired", "state" : "disconnected", "transportType" : "sameMachine" },
+          "hardware" : { "fidelity" : "simulated", "osPlatform" : "tvOS", "productFamily" : "appleTV", "productType" : "AppleTV18,1", "udid" : "00000000-0000-0000-0000-0000000005A2" },
+          "state" : { "bootState" : "shutdown", "name" : "Apple TV 4K" }
+        }
+      },
+      {
+        "identifier" : "00000000-0000-0000-0000-0000000001D2",
+        "properties" : {
+          "connection" : { "pairingState" : "paired", "state" : "connected", "transportType" : "wired" },
+          "hardware" : { "fidelity" : "physical", "osPlatform" : "iOS", "productFamily" : "iPhone", "productType" : "iPhone18,1", "udid" : "00008100-0000000000000002" },
+          "state" : { "bootState" : "booted", "name" : "Test iPhone" }
+        }
+      }
+    ]
+  }
+}

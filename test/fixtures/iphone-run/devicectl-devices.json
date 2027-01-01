@@ -31,6 +31,14 @@
         }
       },
       {
+        "identifier" : "00000000-0000-0000-0000-0000000001D4",
+        "properties" : {
+          "connection" : { "pairingState" : "paired", "state" : "connected", "transportType" : "localNetwork" },
+          "hardware" : { "deviceType" : "appleTV", "reality" : "physical", "udid" : "00008100-0000000000000004" },
+          "state" : { "bootState" : "booted", "name" : "Test Apple TV" }
+        }
+      },
+      {
         "identifier" : "00000000-0000-0000-0000-0000000001D2",
         "properties" : {
           "connection" : { "pairingState" : "paired", "state" : "connected", "transportType" : "wired" },

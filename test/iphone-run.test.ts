@@ -2,7 +2,7 @@
 // and shut-down time, and its shut-down when the run fails after the boot, the phone path with and without the phone in
 // a development profile, the Xcode project with a terminal's FORCE_COLOR written in, and the stop by signal, against
 // stand-ins for xcrun, bunx, xcodebuild and security; git and plutil are real. The listings are written by hand in the
-// shape this Mac's Xcode 27.1 prints, with made-up names, ids and team.
+// shape this Mac's Xcode 27.1 prints, and devicectl's also in Xcode 27.3's, with made-up names, ids and team.
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -100,6 +100,8 @@ type Stand = {
   shutdownRefused?: boolean;
   /** What `launchctl print-disabled system` inside the Simulator prints, or a failure; a trimmed boot's when left out. */
   servicesListing?: string | 'fails';
+  /** devicectl's listing, by its fixture's name; the older Xcode's when left out. */
+  devices?: string;
 };
 
 /** Stand-ins for Apple's tools and Tauri, recording each call; the sound step and the watcher are recorded among them. */
@@ -143,7 +145,7 @@ function apple(stand: Stand = {}) {
     if (line.startsWith('xcrun simctl launch ') && stand.launch) return exit(stand.launch, 'An error was encountered processing the command (domain=FBSOpenApplicationServiceErrorDomain, code=4):\nThe request to open "app.example.sample-app" failed.');
     if (/^xcrun simctl (terminate|install|launch) /.test(line)) return ok();
     if (line.startsWith('xcrun devicectl list devices')) {
-      writeFileSync(command[command.indexOf('--json-output') + 1], fixture('devicectl-devices.json'));
+      writeFileSync(command[command.indexOf('--json-output') + 1], fixture(stand.devices ?? 'devicectl-devices.json'));
       return ok();
     }
     if (command[0] === 'security') return ok(readFileSync(command.at(-1)!, 'utf8'));
@@ -583,6 +585,13 @@ describe('iphone run phone', () => {
     expect(printed.at(-1)).toBe('! installed sample-shell.ipa on Test iPhone, but it did not open: BSErrorCodeDescription = Locked. A locked phone opens nothing: unlock it and open the app.');
   });
 
+  test('with Xcode 27.3, whose listing names the fields anew, the paired iPhone is found and the app started on it', async () => {
+    addProfile('app', profile(`${TEAM}.${BUNDLE}`, [PHONE]));
+    const { code, printed } = await runIn(app, apple({ devices: 'devicectl-devices-27.3.json' }), { target: 'phone' });
+    expect(printed).toEqual([`using Test iPhone (${PHONE})`, `Test iPhone is in a development profile for ${BUNDLE}`, `running on Test iPhone (${PHONE})`]);
+    expect(code).toBe(0);
+  });
+
   test('a udid picks the phone and skips the listing', async () => {
     addProfile('app', profile(`${TEAM}.${BUNDLE}`, ['OTHER-PHONE']));
     const { code, calls } = await runIn(app, apple(), { target: 'phone', udid: 'OTHER-PHONE' });
@@ -600,8 +609,11 @@ describe('the pure parts', () => {
     expect(readApp(join(place.folder, 'nowhere'))).toContain("run this from a Tauri app's checkout");
   });
 
-  test('the paired iPhones, connected ones first, without Simulators or iPads', () => {
-    expect(pairedPhones(fixture('devicectl-devices.json'))).toEqual([
+  test.each([
+    ['before 27.3', 'devicectl-devices.json'],
+    ['27.3', 'devicectl-devices-27.3.json'],
+  ])("the paired iPhones in the listing of Xcode %s, connected ones first, without Simulators, iPads or Apple TVs", (_xcode, listing) => {
+    expect(pairedPhones(fixture(listing))).toEqual([
       { udid: PHONE, name: 'Test iPhone', connected: true },
       { udid: '00008100-0000000000000001', name: 'Old Test iPhone', connected: false },
     ]);
