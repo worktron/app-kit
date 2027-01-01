@@ -1185,7 +1185,7 @@ What is kept, and when:
 What the worker answers, and what it leaves alone:
 
 - A page load at one of `pages`, and Clerk's scripts (`/npm/@clerk/` on Clerk's host): the network first. The copy answers when the network fails, when a proxy answers 502, 503 or 504 for a server that is down, or when nothing has answered in five seconds.
-- A built file under `/assets/`: the copy first, since its name says what it holds. So a page from the copy never waits for its own code, or gets a 404 for it after a deploy.
+- A file the build made, under `/assets/`: the copy first, since its name says what it holds. So a page from the copy never waits for its own code, or gets a 404 for it after a deploy. A file the app puts in `public/assets/` itself keeps its name when a deploy changes it, so that one comes from the network first.
 - Everything else goes to the network untouched, the app's API and the page's own looks for a newer build included, so the new-deploy line and the crash reload work as they do without it.
 - It never calls `skipWaiting` or `clients.claim`, so a new version of it takes over at the next launch and never under an open page.
 

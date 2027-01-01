@@ -1,4 +1,5 @@
 import { chromium, expect, test, webkit, type BrowserContext, type Page } from '@playwright/test';
+import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { webkitWithoutDockIcon } from '../playwright-webkit.js';
 import { withoutDockIcon } from '../../testing/playwright-dock.js';
@@ -28,6 +29,12 @@ async function visit(page: Page, address: string, build: 'older' | 'newer' = 'ol
   await page.evaluate(() => navigator.serviceWorker.ready.then(() => null));
   return lines;
 }
+
+test('the build tells the worker every file it made, its styles and fonts included', async () => {
+  const worker = await readFile(join(DIST, 'offline-worker.js'), 'utf8');
+  const made = JSON.parse(/^self\.builtFiles = (.*);$/m.exec(worker)![1]!) as string[];
+  expect(made).toEqual((await readdir(join(DIST, 'assets'))).map((name) => `/assets/${name}`).sort());
+});
 
 const copies = (page: Page) => page.evaluate(() => caches.keys());
 

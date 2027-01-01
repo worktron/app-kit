@@ -1,14 +1,15 @@
 // The kit's offline worker: when the server does not answer, it opens the app from the copy the page kept on this device
-// (page.ts). A plain classic script, which the Vite plugin (vite.js) serves at /offline-worker.js with two lines before
-// it: the app's addresses it answers for, and, in an app that has the kit's notification worker too, that worker taken in
-// with importScripts, since one site has one worker.
+// (page.ts). A plain classic script, which the Vite plugin (vite.js) serves at /offline-worker.js with a few lines
+// before it: the app's addresses it answers for, the files its build made, and, in an app that has the kit's notification
+// worker too, that worker taken in with importScripts, since one site has one worker.
 //
 // It answers three things and passes everything else untouched, the page's own looks for a newer build (new-build.ts)
 // included, which ask for / with fetch and are no page load:
 //   - a page load at one of the app's addresses, and Clerk's scripts: the network first, and the copy when it fails, when
 //     a proxy answers for a server that is down, or when nothing has answered in five seconds;
-//   - a built file, named after what it holds: the copy first, so a page from the copy never waits for its own code, or
-//     is told a deploy removed it.
+//   - a file under /assets/: the copy first for one its build made, which is named after what it holds, so a page from the
+//     copy never waits for its own code. Any other, one the app put there itself or one of another build's than this
+//     worker's, may have changed under its name: the network first, and the copy also when a deploy removed it.
 //
 // It never calls skipWaiting or clients.claim: a new version takes over at the next launch, never under an open page.
 // It writes nothing: the page keeps the copy, once it has drawn.
@@ -16,7 +17,7 @@
 // Checked by its own tsconfig.json beside it, under the service worker's types rather than the page's. In a function of
 // its own, since the notification worker taken in beside it has top-level names too.
 (() => {
-  const worker = /** @type {ServiceWorkerGlobalScope & { offlinePages: string[] }} */ (/** @type {unknown} */ (self));
+  const worker = /** @type {ServiceWorkerGlobalScope & { offlinePages: string[], builtFiles: string[] }} */ (/** @type {unknown} */ (self));
 
   const COPY_PREFIX = 'app-kit-offline:';
   const COPY_PAGE = '/';
@@ -31,6 +32,7 @@
   const PROXY_FAILURES = [502, 503, 504];
 
   const pages = worker.offlinePages;
+  const built = new Set(worker.builtFiles);
 
   /**
    * What is kept under an address, from the newest build that has it, or undefined. Read by the cache's name rather than
@@ -55,11 +57,12 @@
    * late and whatever it says.
    * @param {Request} request
    * @param {string} address what the copy is kept under
+   * @param {number[]} failures the answers that count as none
    */
-  async function networkFirst(request, address) {
+  async function networkFirst(request, address, failures = PROXY_FAILURES) {
     /** @type {Promise<{ response: Response, why: string | null } | { error: unknown, why: string }>} */
     const network = fetch(request).then(
-      (response) => ({ response, why: PROXY_FAILURES.includes(response.status) ? `the server answered ${response.status}` : null }),
+      (response) => ({ response, why: failures.includes(response.status) ? `the server answered ${response.status}` : null }),
       (error) => ({ error, why: 'the network failed' }),
     );
     /** @type {ReturnType<typeof setTimeout> | undefined} */
@@ -93,6 +96,8 @@
       if (url.pathname.startsWith(CLERK_SCRIPTS)) event.respondWith(networkFirst(request, request.url));
     } else if (request.mode === 'navigate') {
       if (pages.includes(url.pathname)) event.respondWith(networkFirst(request, new URL(COPY_PAGE, url.origin).href));
-    } else if (url.pathname.startsWith(BUILT_FILES)) event.respondWith(copyFirst(request));
+    } else if (url.pathname.startsWith(BUILT_FILES)) {
+      event.respondWith(built.has(url.pathname) ? copyFirst(request) : networkFirst(request, request.url, [...PROXY_FAILURES, 404]));
+    }
   });
 })();

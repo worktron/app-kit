@@ -14,5 +14,5 @@ export function offlineCopy(options: OfflineCopyOptions): {
   name: string;
   configResolved(config: { plugins: readonly { name: string }[] }): void;
   transformIndexHtml(html: string, context: { server?: unknown }): { tag: string; attrs: Record<string, string>; injectTo: 'head' }[] | undefined;
-  generateBundle(this: { emitFile(file: { type: 'asset'; fileName: string; source: string }): string }): void;
+  generateBundle: { order: 'post'; handler(this: { emitFile(file: { type: 'asset'; fileName: string; source: string }): string }, options: unknown, bundle: Record<string, unknown>): void };
 };

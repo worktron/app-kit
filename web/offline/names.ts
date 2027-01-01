@@ -22,7 +22,10 @@ export const COPY_PAGE = '/';
 /** The attribute on the html element of a page that was opened from its copy. */
 export const FROM_COPY_ATTRIBUTE = 'data-from-copy';
 
-/** The folder of built files on the page's own site, each named after what it holds. */
+/**
+ * The folder of built files on the page's own site. Each is named after what it holds, but for one an app put in
+ * public/assets/, so the worker carries the list of those its build made.
+ */
 export const BUILT_FILES = '/assets/';
 
 /** Where Clerk serves its scripts on its own host. */

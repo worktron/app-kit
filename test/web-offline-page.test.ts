@@ -80,13 +80,16 @@ test('it keeps its own page, marked as the copy, with the built files, fonts and
   expect(lines).toEqual(['[offline copy] kept /assets/index-now.js with 4 files']);
 });
 
-test('a later open of the same build asks again only for the page and for what changes under its address', async () => {
+test("a later open of the same build keeps what changed under its address: Clerk's script, and a file the app put in /assets/ itself", async () => {
+  loaded.push(full('/assets/logo.png'));
+  served['/assets/logo.png'] = 'the logo before';
   await keepOfflineCopy();
-  asked = [];
+  expect(kept.get(NOW)!.get(full('/assets/logo.png'))).toBe('the logo before');
   served[CLERK] = 'clerk, a newer release';
+  served['/assets/logo.png'] = 'the logo now';
   await keepOfflineCopy();
-  expect(asked).toEqual(['/', CLERK]);
   expect(kept.get(NOW)!.get(CLERK)).toBe('clerk, a newer release');
+  expect(kept.get(NOW)!.get(full('/assets/logo.png'))).toBe('the logo now');
 });
 
 test('with a file that does not come, the copy from before stays, and nothing of the new one is written', async () => {

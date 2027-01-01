@@ -20,6 +20,7 @@ function worker(kept: Record<string, Record<string, string>>, network: Record<st
   const scope = {
     location: new URL(`${ORIGIN}/offline-worker.js`),
     offlinePages: ['/', '/account'],
+    builtFiles: ['/assets/index-new.js', '/assets/Later-1.js'],
     addEventListener: (type: string, listener: (event: unknown) => void) => listeners.set(type, listener),
     caches: {
       keys: async () => Object.keys(kept),
@@ -117,6 +118,20 @@ test('a built file comes from the copy without asking the network, and from the 
   expect(await text(`${ORIGIN}/assets/index-new.js`)).toBe('the kept code');
   expect(asked).toEqual([]);
   expect(await text(`${ORIGIN}/assets/Later-1.js`)).toBe('fetched code');
+});
+
+test("a file the app put in /assets/ itself comes from the network, since a deploy changes it under its name, and from the copy with no network", async () => {
+  const logo = `${ORIGIN}/assets/logo.png`;
+  const kept = { [NEW]: { [logo]: 'the logo before' } };
+  expect(await worker(kept, { [logo]: new Response('the logo now') }).text(logo)).toBe('the logo now');
+  expect(await worker(kept).text(logo)).toBe('the logo before');
+});
+
+test("another build's file, which a worker from before does not know, comes from the copy once a deploy removed it", async () => {
+  const code = `${ORIGIN}/assets/index-old.js`;
+  const gone = { [code]: new Response('Not found', { status: 404 }) };
+  expect(await worker({ [OLD]: { [code]: 'the old code' } }, gone).text(code)).toBe('the old code');
+  expect((await worker({}, { [code]: new Response('Not found', { status: 404 }) }).ask(code)!).status).toBe(404);
 });
 
 test('the newest whole copy opens: a newer build still being kept has its files but no page yet', async () => {
