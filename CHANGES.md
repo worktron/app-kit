@@ -2,6 +2,12 @@
 
 What an app does when it moves to each version, newest first, written by the landing from each change's Urgency and Apps lines. A version not listed asks nothing of an app. The kit starts no upgrades: each app keeps itself current by reading this, when it is next worked on, from the oldest version any of its package.json files installs, and taking in what that work needs. Urgency says what a version asks: now (a security hole, lost data, or something broken people hit; take it first, and its landing names the apps on an older version to the owner and files a catch-up ticket in each), next round (something an app must change or will want, taken when the app is next worked on) or rides along (nothing for an app to do). scripts/owed.ts lists the now and next round versions an app has not taken, for metamax's landing of the app's code to hold on once one is more than 14 days old.
 
+## v0.119.2
+
+Urgency: now
+
+- an app with `offlineCopy`, on v0.118.0 or any later version before this one, takes this version; nothing in its own code changes. Until then, in Chromium, a write sent with `keepalive` as its page reloads or closes is lost. A device gets the new worker at the first launch after every window of the app has closed.
+
 ## v0.119.0
 
 Urgency: next round
