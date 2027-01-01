@@ -1179,7 +1179,7 @@ function Screens() {
 What is kept, and when:
 
 - The page keeps the copy itself, once it has drawn, so a build that crashes as it opens never becomes the copy. It keeps its own index page, and the built files, fonts and Clerk scripts it loaded; the code of a screen opened later is added when it loads. A screen never opened on this device is not there offline.
-- There is one copy per build. A new build's is whole before the older one is deleted, so a page closed partway leaves the copy from before. When the server already serves another build than the one running, nothing is kept until that build's own page has drawn.
+- There is one copy per build. A new build's is whole before the older one is deleted, so a page closed partway leaves the copy from before. A tab still open on the older build then loads a screen it had not opened from the server, as with no copy, and `reloadOnFailedLoad` reloads it once when a deploy removed that code. When the server already serves another build than the one running, nothing is kept until that build's own page has drawn.
 - The first visit keeps it, and the next page load can come from it.
 
 What the worker answers, and what it leaves alone:
