@@ -609,7 +609,8 @@ function Gate({
     if (open) return openApp();
 
     // Until the app has drawn its first data, it renders, so its requests go out, but nothing of it shows: the whole
-    // screen appears at once. The wrapper is always there, with no box of its own, so drawing the app never remounts it.
+    // screen appears at once. Only its connection line does, pinned along the bottom of the window outside the wrapper, so
+    // a person waiting on a server that is down is told. The wrapper is always there, with no box of its own, so drawing the app never remounts it.
     const over = held ? wordmark(!cameThroughSignIn) : null;
     return [
       over ? over[0] : 'app',

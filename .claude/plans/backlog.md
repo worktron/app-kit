@@ -1182,12 +1182,12 @@ Goal: an app whose page has a dark scheme still opens light on a dark phone. The
 
 Done when: an app passes a light and a dark pair to the start page and gets a launch screen in both; a Simulator screenshot set to Dark shows the launch screen, the start page and the page's first frame in the same dark color, and set to Light the same in light; the README's iPhone section shows it; and mosquito's backlog gets the follow-up to take it (its iPhone build goes out through TestFlight).
 
-## connection-line-gate · The sign-in gate draws the connection line too, pinned with the update line
+## connection-line-gate · The sign-in gate draws the connection line too, as it does the update line
 Written by: app-kit/update-line-in-view
 
-Goal: the server-unreachable line ("You are offline. This page reconnects by itself.", `ConnectionLine` in web/lines.tsx) is still placed by each app at the top of its screens, so it scrolls out of view the same way the update line did before v0.96.0, when the gate took the update line over and pinned it along the bottom of the window (`PinnedLine`, `GateUpdateLine`, `--app-kit-update-line`). Moving the connection line into the gate the same way would put "you are offline" in view at any scroll and take another per-screen placement out of every app. It needs a decision on where the two sit when both show (stacked in one pinned strip, or the connection line alone while the server is unreachable, since an update cannot be taken offline), and an apps-report entry like the update line's for leftover placed ConnectionLines.
+Goal: an app on the sign-in gate gets the server-unreachable line ("You are offline. This page reconnects by itself.", `ConnectionLine` in web/lines.tsx) with nothing placed. The line is pinned along the bottom of the window, right above the update line while both show, but each app still places it on its screens, so a screen that leaves it out says nothing while the server is away. The gate would draw it as it draws the update line (`GateUpdateLine`), with an apps-report entry like the update line's for leftover placed ConnectionLines. An app with a bar of its own along the bottom of the window needs a way to keep the line off it.
 
-Done when: in the fixture with no ConnectionLine placed, cutting the server shows the connection line in view along the bottom of the window at any scroll, with the update line's room-below behaviour, held by a browser test scrolled down, and a CHANGES.md entry saying what an app removes.
+Done when: in the fixture with no ConnectionLine placed, cutting the server shows the connection line along the bottom of the window, held by a browser test, and a CHANGES.md entry saying what an app removes.
 
 ## swift-mac-watch · The Mac release watcher releases Swift Mac apps after each landing, as it does Tauri ones
 Written by: app-kit/swift-updater
@@ -1277,15 +1277,6 @@ Written by: mythic/psych-risk-presses
 Goal: mythic's demo chose on 11 December a row of choices drawn as words: the row's name small and gray over its choices, the choices gray words 24px apart that wrap back to the row's edge, and the chosen one in ink and semibold with a check hung in the gap before it, its width held so no word moves when it is picked (Spacing Rest Studies, https://share.worktron.com/e9qHjtw365qHDIEb?v=6, K with H). Its look is in mythic's demo/src/actions/controls.ts (choice, chosenChoice, choiceRow) on the branch spacing-scale-rest; the row itself (name over choices, arrow keys between them, staying open or folding to its sentence) is inside demo/src/screens/TodayNote.tsx (Choices, ChoiceRow, RowLabel). The kit has no choice control: its own Appearance setting draws choices a third way, an underline under the picked word (web/AppearanceSetting.tsx). The owner asked on 11 December that this become a standard control for mythic and for app-kit. Asked by the owner in the thread psych-risk-presses, 2026-12-11.
 
 Done when: app-kit/web exports one choice row (single or several, its name over its choices or none, staying open or folding to its sentence, arrow keys and aria-pressed) drawn from the kit's theme tokens, with a browser test at 390 and 1280 that a pick moves no word and the check stays inside a phone's window; the kit's Appearance and text size settings draw with it; and CHANGES.md says how an app moves its own rows onto it.
-
-## connection-line-in-flow · Fault: ConnectionLine pushes an app's page down when the server becomes unreachable
-Written by: grammer/offline-line-shift
-
-Seen: web/lines.tsx's ConnectionLine ("You are offline. This page reconnects by itself.") is a Box in the page's flow, and apps place it under their bar as the README says, so when a request fails every screen below the bar moves down by the line's height and back up when the server answers. In grammer's editor (app-kit v0.85.7) it moved the diagram bar 47 pixels on a 390-wide phone, where the words wrap to two lines, and 27.5 on desktop, measured headless 2026-12-11; a browser test's tap meant for the canvas landed on Delete. Same on main's lines.tsx today: NewBuildLine moved to PinnedLine (v0.96.0), ConnectionLine did not.
-
-Fix: draw ConnectionLine through PinnedLine too (or its own pinned box), with room below the page's last row the way useRoomBelow gives it, and keep that room after the line goes, since removing it shortens a list scrolled to its end and the browser scrolls it down under the finger. Then apps drop their own wrappers: grammer's client/src/OfflineLine.tsx (pinned along the bottom, --offline-line variable, its test e2e/offline.e2e.ts) is the shape to fold in. Watch that the update line and the offline line do not draw over each other when both show.
-
-Done when: an app that places ConnectionLine moves nothing on the page as it appears and goes, held by a kit browser test that measures the page before and after.
 
 ## ask-model-side-step-model · Fault: askModel's sign-in answer and log name Claude Code's side-step model (Haiku) instead of the model asked
 Written by: mythic/ask-model-from-kit

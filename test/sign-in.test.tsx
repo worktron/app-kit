@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { useEffect, useLayoutEffect, useState } from 'react';
 import { request } from '../web/fetch';
-import { resetConnection } from '../web/connection';
+import { markUnreachable, resetConnection } from '../web/connection';
+import { ConnectionLine, unreachableMessage } from '../web/lines';
 import {
   accountFor,
   GATE_SHOWS_ATTRIBUTE,
@@ -100,6 +101,14 @@ test('the placeholder holds while the provider loads, then the sign-in screen', 
   expect(screen.getByRole('progressbar')).toBeTruthy();
   act(() => provider.finishLoading());
   expect(heading()).toBe('Sign in');
+});
+
+test('while the app is held back until its first data, its connection line shows over the placeholder, and nothing else of it', () => {
+  draw(standInSignIn({ person: { id: 'p1', email: 'ana@example.com' } }), <><ConnectionLine /><App drawn={false} /></>, true);
+  act(() => markUnreachable());
+  expect(screen.getByRole('progressbar')).toBeTruthy();
+  expect(screen.queryByRole('heading')).toBeNull();
+  expect(screen.getByRole('status').textContent).toBe(unreachableMessage(true));
 });
 
 test('signing in by emailed code lands on the address the person asked for, and remembers the account', async () => {

@@ -28,6 +28,15 @@ export const usePlacedLineDraws = () => useContext(GateUpdateLine) === null;
 export const UPDATE_LINE_HEIGHT = '--app-kit-update-line';
 
 /**
+ * The CSS variable on `<html>` holding the connection line's height once it has shown, unset before, and kept after the
+ * line goes. A box scrolling inside a page exactly the window's height adds it to the room below its last row, as in
+ * `padding-bottom: calc(24px + var(--app-kit-connection-line, 0px))`, so that row can be scrolled clear of the line. A
+ * short screen stretched to the window's height has `margin-bottom: var(--app-kit-connection-line, 0px)`. A page that
+ * scrolls as a whole gets the room by itself.
+ */
+export const CONNECTION_LINE_HEIGHT = '--app-kit-connection-line';
+
+/**
  * The update line's place: pinned along the bottom edge of the window, over the page, at any scroll and on every screen,
  * clear of the iPhone's home bar, above the app's own bars and never on paper. Its background is the page's own, so
  * rows scrolling under it never show through.
@@ -46,6 +55,31 @@ const pinned = (theme: Theme) =>
     '@media print': { display: 'none' },
   }) as const;
 
+/** The lines the page has room for below its last row now, each by the variable that holds its height. */
+const rooms = new Set<string>();
+/** The body's own bottom padding, without the lines' room: as the app wrote it on the element, and as it came out. */
+let ownPadding = { written: '', drawn: '0px' };
+/** The bottom padding `setRoom` last wrote on the body, as the browser gives it back. */
+let roomWritten = '';
+/** Whether the body's bottom padding still holds the lines' room, which the app's writing its own padding replaces. */
+const roomStands = () => rooms.size > 0 && document.body.style.paddingBottom === roomWritten;
+
+/**
+ * Gives the page room below its last row for the line whose height `height` holds, or takes it away. Every line adds to
+ * the body's one bottom padding through here, since they come and go in any order, and a padding the app wrote meanwhile
+ * is the one the room is added to.
+ */
+function setRoom(height: string, given: boolean) {
+  const { body } = document;
+  const fresh = !roomStands();
+  if (rooms.has(height) === given && (!fresh || rooms.size === 0)) return;
+  if (fresh) ownPadding = { written: body.style.paddingBottom, drawn: getComputedStyle(body).paddingBottom || '0px' };
+  if (given) rooms.add(height);
+  else rooms.delete(height);
+  body.style.paddingBottom = rooms.size > 0 ? `calc(${[ownPadding.drawn, ...[...rooms].map((name) => `var(${name})`)].join(' + ')})` : ownPadding.written;
+  roomWritten = body.style.paddingBottom;
+}
+
 /**
  * The page gains room below its last row the height of the line, so nothing is out of reach under it, and
  * `UPDATE_LINE_HEIGHT` says that height. The room is added to the body's own bottom padding while the line shows, and
@@ -56,20 +90,15 @@ function useRoomBelow(element: RefObject<HTMLElement | null>) {
     const drawn = element.current;
     if (!drawn) return;
     const root = document.documentElement;
-    const body = document.body;
-    const before = body.style.paddingBottom;
-    const own = getComputedStyle(body).paddingBottom || '0px';
-    const room = () => {
-      root.style.setProperty(UPDATE_LINE_HEIGHT, `${drawn.getBoundingClientRect().height}px`);
-      body.style.paddingBottom = `calc(${own} + var(${UPDATE_LINE_HEIGHT}))`;
-    };
+    const room = () => root.style.setProperty(UPDATE_LINE_HEIGHT, `${drawn.getBoundingClientRect().height}px`);
     room();
+    setRoom(UPDATE_LINE_HEIGHT, true);
     const watch = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(room);
     watch?.observe(drawn);
     return () => {
       watch?.disconnect();
       root.style.removeProperty(UPDATE_LINE_HEIGHT);
-      body.style.paddingBottom = before;
+      setRoom(UPDATE_LINE_HEIGHT, false);
     };
   }, [element]);
 }
@@ -176,14 +205,73 @@ export function unreachableMessage(online: boolean): string {
   return online ? 'Cannot reach the server. This page reconnects by itself.' : 'You are offline. This page reconnects by itself.';
 }
 
-/** A line while the server cannot be reached, gone once it answers again. Its reason follows the device's connection. */
+/** The connection line's kept height, 0 before it has shown. */
+const keptHeight = () => parseFloat(document.documentElement.style.getPropertyValue(CONNECTION_LINE_HEIGHT)) || 0;
+
+/**
+ * Gives the page the connection line's room, unless the page is exactly the window's height, which the room would make
+ * scroll as a whole. Height alone decides, since nothing else says for sure how a screen is built: a screen that height
+ * makes the room itself from `CONNECTION_LINE_HEIGHT`, inside its scrolling box or below a short screen stretched to it,
+ * which is then the window's height and the line's.
+ */
+function fitConnectionRoom() {
+  const root = document.documentElement;
+  const drawn = Math.max(root.getBoundingClientRect().height, root.scrollHeight > window.innerHeight ? root.scrollHeight : 0);
+  const own = drawn - (rooms.has(CONNECTION_LINE_HEIGHT) && roomStands() ? keptHeight() : 0);
+  const makesItsOwn = [window.innerHeight, window.innerHeight + keptHeight()].some((height) => Math.abs(own - height) <= 1);
+  setRoom(CONNECTION_LINE_HEIGHT, !makesItsOwn);
+}
+
+let fitsEachScreen = false;
+/**
+ * Keeps room for a connection line this tall until the page loads again. The room stays once the line goes, since taking
+ * it away would shorten a page scrolled to its end, and the browser would move it under the finger. It follows the app
+ * from screen to screen, so it is looked at again as the page's size changes, in the next frame, since changing a size
+ * while the browser reports sizes is an error there.
+ */
+function keepConnectionRoom(height: number) {
+  if (height > keptHeight()) document.documentElement.style.setProperty(CONNECTION_LINE_HEIGHT, `${height}px`);
+  if (keptHeight() === 0) return;
+  fitConnectionRoom();
+  if (fitsEachScreen || typeof ResizeObserver === 'undefined') return;
+  fitsEachScreen = true;
+  const watch = new ResizeObserver(() => void requestAnimationFrame(fitConnectionRoom));
+  watch.observe(document.documentElement);
+  watch.observe(document.body);
+}
+
+/**
+ * A line while the server cannot be reached, gone once it answers again. Its reason follows the device's connection. It is
+ * pinned along the bottom of the window, over the page, right above the update line while that shows, so nothing on the
+ * page moves as it comes and goes, wherever the app places it.
+ */
 export function ConnectionLine() {
-  const reachable = useServerReachable();
+  return useServerReachable() ? null : <DrawnConnectionLine />;
+}
+
+/** Above the update line, which keeps the window's edge and the home bar's room, so its button never moves. */
+const aboveUpdateLine = {
+  bottom: `var(${UPDATE_LINE_HEIGHT}, 0px)`,
+  paddingBottom: `calc(4px + max(0px, env(safe-area-inset-bottom, 0px) - var(${UPDATE_LINE_HEIGHT}, 0px)))`,
+} as const;
+
+function DrawnConnectionLine() {
   const online = useDeviceOnline();
-  if (reachable) return null;
-  return (
-    <Box role="status" sx={line}>
+  const element = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const drawn = element.current;
+    if (!drawn) return;
+    const room = () => keepConnectionRoom(drawn.getBoundingClientRect().height);
+    room();
+    const watch = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(room);
+    // Its padding too, which takes in the home bar's room once the update line goes.
+    watch?.observe(drawn, { box: 'border-box' });
+    return () => watch?.disconnect();
+  }, []);
+  return createPortal(
+    <Box ref={element} role="status" data-app-kit-connection-line="" sx={[line, pinned, aboveUpdateLine]}>
       {unreachableMessage(online)}
-    </Box>
+    </Box>,
+    document.body,
   );
 }

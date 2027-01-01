@@ -133,8 +133,9 @@ test("the kit's own pieces draw under a theme whose colors are CSS variables", (
   expect(screen.getByRole('button', { name: 'Reload' })).toBeTruthy();
   expect(screen.getByRole('link', { name: 'Dentist on Tuesday' })).toBeTruthy();
   expect(screen.getAllByRole('status').map((s) => s.getAttribute('aria-label') ?? s.textContent)).toEqual([
-    'Cannot reach the server. This page reconnects by itself.',
     'Release to refresh',
+    // Last, since it is drawn into the page's body.
+    'Cannot reach the server. This page reconnects by itself.',
   ]);
 });
 

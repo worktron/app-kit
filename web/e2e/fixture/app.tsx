@@ -252,19 +252,41 @@ function LongEnd() {
 
 /**
  * A screen exactly the window's height less the update line, its own bar on top and a box scrolling inside, as some apps
- * are built: the box ends above the line, and the window itself never scrolls.
+ * are built: the box ends above the line, and the window itself never scrolls. The box keeps room below its last row for
+ * the connection line, which is drawn over it.
  */
 function Framed() {
   const appDrawn = useAppDrawn();
   useLayoutEffect(() => appDrawn(), [appDrawn]);
   useTitle('Framed');
+  // Asks the server whenever the page comes back in front, as an app's screens do, so the screen hears that it is down.
+  useEffect(() => onPageReturn(() => void request('/api/items').catch(() => {})), []);
   return (
     <div style={{ height: 'calc(100dvh - var(--app-kit-update-line, 0px))', display: 'flex', flexDirection: 'column' }}>
       <header style={{ padding: 12 }}>The framed screen</header>
-      <div data-scrolling-box="" style={{ flex: 1, overflow: 'auto' }}>
+      <ConnectionLine />
+      <div data-scrolling-box="" style={{ flex: 1, overflow: 'auto', paddingBottom: 'var(--app-kit-connection-line, 0px)' }}>
         <div style={{ height: '200vh' }} aria-hidden="true" />
         <p data-last-row="" style={{ margin: 0 }}>The last row of the box</p>
       </div>
+    </div>
+  );
+}
+
+/**
+ * A short screen stretched to the window's height, its last row along the bottom edge and no box scrolling inside, with
+ * the connection line's room below it.
+ */
+function Stretched() {
+  const appDrawn = useAppDrawn();
+  useLayoutEffect(() => appDrawn(), [appDrawn]);
+  useTitle('Stretched');
+  useEffect(() => onPageReturn(() => void request('/api/items').catch(() => {})), []);
+  return (
+    <div style={{ minHeight: '100dvh', marginBottom: 'var(--app-kit-connection-line, 0px)', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+      <header style={{ padding: 12 }}>The stretched screen</header>
+      <ConnectionLine />
+      <p data-last-row="" style={{ margin: 0 }}>The last row of the screen</p>
     </div>
   );
 }
@@ -291,6 +313,7 @@ function App({ itemsOf }: { itemsOf: (answer: Answer) => Item[] }) {
   if (path === DESKTOP_SIGN_IN_PATH) return person ? <HandOver /> : <DrawnSignIn />;
   if (path === '/sign-in') return <SignInPage navigate={navigate} />;
   if (path === '/framed') return <Framed />;
+  if (path === '/stretched') return <Stretched />;
   if (!known) {
     return (
       <NavigateProvider navigate={navigate}>

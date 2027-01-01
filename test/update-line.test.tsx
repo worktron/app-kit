@@ -391,6 +391,20 @@ test('while the line shows, the page has room below its last row the height of t
   }
 });
 
+test('a bottom padding the app gives the page while the line shows is the one left when the line goes', () => {
+  inTheApp();
+  document.body.style.paddingBottom = '12px';
+  try {
+    render(<UpdateLine appName="Atlas" scheme="com.example.app" />);
+    act(() => release('available'));
+    document.body.style.paddingBottom = '20px';
+    act(() => release(null));
+    expect(document.body.style.paddingBottom).toBe('20px');
+  } finally {
+    document.body.style.paddingBottom = '';
+  }
+});
+
 test('the gate will not compile without updateLine, so an app moving to this version says how it wants the line', () => {
   // Typecheck holds this: the line below is an error, which @ts-expect-error requires, so the setting being optional
   // would fail typecheck here.

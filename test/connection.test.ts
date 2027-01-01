@@ -1,5 +1,5 @@
 import { afterEach, expect, jest, mock, spyOn, test } from 'bun:test';
-import { act, cleanup, render } from '@testing-library/react';
+import { act, cleanup, render, screen } from '@testing-library/react';
 import { createElement } from 'react';
 import { configureConnection, isProxyFailure, markReachable, markUnreachable, onReconnect, PROBE_MS, resetConnection, SERVER_ANSWER_WAIT_MS, serverReachable } from '../web/connection';
 import { ConnectionLine, unreachableMessage } from '../web/lines';
@@ -123,12 +123,13 @@ test('the connection line changes its reason as the device goes offline and come
   };
   try {
     markUnreachable();
-    const { container } = render(createElement(ConnectionLine));
-    expect(container.textContent).toBe(unreachableMessage(false));
+    render(createElement(ConnectionLine));
+    const said = () => screen.getByRole('status').textContent;
+    expect(said()).toBe(unreachableMessage(false));
     await goes(true);
-    expect(container.textContent).toBe(unreachableMessage(true));
+    expect(said()).toBe(unreachableMessage(true));
     await goes(false);
-    expect(container.textContent).toBe(unreachableMessage(false));
+    expect(said()).toBe(unreachableMessage(false));
     expect(serverReachable()).toBe(false);
   } finally {
     delete (navigator as { onLine?: unknown }).onLine;

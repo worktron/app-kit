@@ -270,6 +270,196 @@ test('the server-unreachable line comes and goes by itself', async ({ page }) =>
   await expect(page.getByRole('link', { name: 'Dentist on Tuesday' })).toBeVisible();
 });
 
+/** Where everything the fixture's screen draws is in the window, by what it is, to compare before and after a line comes or goes. */
+const places = (page: Page) =>
+  page.evaluate(() => {
+    const all = [...document.querySelectorAll('#root header, #root [data-bar-name], #root header button, #root h1, #root li, #root a, #root p, #root [data-scrolling-box]')];
+    return all
+      .filter((element) => !element.closest('[role="status"]'))
+      .map((element) => {
+        const { x, y, width, height } = element.getBoundingClientRect();
+        return { what: `${element.tagName} ${element.textContent?.slice(0, 40)}`, x, y, width, height };
+      });
+  });
+
+/** Moves to another of the app's screens with no page load, as Back does. */
+const moveTo = (page: Page, path: string) =>
+  page.evaluate((to) => {
+    history.pushState(null, '', to);
+    dispatchEvent(new PopStateEvent('popstate'));
+  }, path);
+
+/** How far the window itself can scroll. */
+const windowScrolls = (page: Page) => page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight);
+
+const connectionLine = (page: Page) => page.getByRole('status').filter({ hasText: 'Cannot reach the server.' });
+
+/**
+ * Takes the server away and has the page find out, as when a person comes back to it from another window. The page is
+ * never hidden here, since a hidden page with an update waiting reloads by itself.
+ */
+async function loseServer(page: Page, server: Server) {
+  server.down = true;
+  await showPage(page);
+  await expect(connectionLine(page)).toBeVisible();
+}
+
+/** Brings the server back and has the page find out at its next look. */
+async function regainServer(page: Page, server: Server) {
+  server.down = false;
+  await page.clock.fastForward(6_000);
+  await expect(connectionLine(page)).toHaveCount(0);
+}
+
+test('losing the connection and getting it back moves nothing on the page, at its top or its end', async ({ page }, testInfo) => {
+  // A phone's width, where the words take the most of the screen.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.clock.install();
+  const server = await serve(page);
+  await page.goto('/?long');
+  await signInByCode(page, 'ana@example.com');
+  await expect(page.getByRole('link', { name: 'Dentist on Tuesday' })).toBeVisible();
+
+  const atTheTop = await places(page);
+  expect(atTheTop.map((place) => place.what)).toEqual(expect.arrayContaining(['H1 The app at /?long', 'A Renew the passport', 'P The last row of the page']));
+  await loseServer(page, server);
+  await page.screenshot({ path: testInfo.outputPath('connection-line.png'), animations: 'disabled' });
+  expect(await places(page), 'nothing moved as the line appeared').toEqual(atTheTop);
+  const line = (await connectionLine(page).boundingBox())!;
+  expect(line.y + line.height, 'the line holds the bottom of the window').toBeCloseTo(844, 0);
+
+  // Scrolled to the end, the last row clears the line, and stays where it is as the line goes.
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  const atTheEnd = await places(page);
+  const last = (await page.locator('[data-last-row]').boundingBox())!;
+  expect(last.y + last.height, 'the last row ends above the line').toBeLessThanOrEqual(line.y + 0.5);
+  await page.screenshot({ path: testInfo.outputPath('connection-line-end.png'), animations: 'disabled' });
+  await regainServer(page, server);
+  expect(await places(page), 'nothing moved as the line went').toEqual(atTheEnd);
+  // A second time, from the end.
+  await loseServer(page, server);
+  expect(await places(page), 'nothing moved as the line came back').toEqual(atTheEnd);
+  await regainServer(page, server);
+
+  // Moved on to a screen exactly the window's height with a box scrolling inside, with no page load: the room kept on the
+  // long screen goes, so the window itself never scrolls.
+  await moveTo(page, '/framed');
+  await expect(page.getByText('The framed screen')).toBeVisible();
+  await page.clock.runFor(1_000);
+  await expect.poll(() => windowScrolls(page)).toBeLessThanOrEqual(0);
+
+  // Opened there: nothing moves either.
+  await page.goto('/framed');
+  await expect(page.getByText('The framed screen')).toBeVisible();
+  const toTheEnd = () => page.locator('[data-scrolling-box]').evaluate((box) => (box.scrollTop = box.scrollHeight));
+  await toTheEnd();
+  const framed = await places(page);
+  await loseServer(page, server);
+  expect(await places(page), 'nothing moved on the framed screen as the line appeared').toEqual(framed);
+  expect(await windowScrolls(page)).toBeLessThanOrEqual(0);
+  await toTheEnd();
+  const lastInBox = (await page.locator('[data-last-row]').boundingBox())!;
+  expect(lastInBox.y + lastInBox.height, 'the last row of the box ends above the line').toBeLessThanOrEqual((await connectionLine(page).boundingBox())!.y + 0.5);
+  await page.screenshot({ path: testInfo.outputPath('connection-line-framed.png'), animations: 'disabled' });
+  const framedEnd = await places(page);
+  await regainServer(page, server);
+  expect(await places(page), 'nothing moved on the framed screen as the line went').toEqual(framedEnd);
+  expect(await windowScrolls(page)).toBeLessThanOrEqual(0);
+});
+
+test('the last row of a short screen stretched to the window, or of a page whose own bottom padding changed, scrolls clear of the connection line', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.clock.install();
+  const server = await serve(page);
+  await page.goto('/?long');
+  await signInByCode(page, 'ana@example.com');
+  await expect(page.getByRole('link', { name: 'Dentist on Tuesday' })).toBeVisible();
+  /** Scrolled to its end, how far the last row ends above the line. */
+  const clearance = async () => {
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    const last = (await page.locator('[data-last-row]').boundingBox())!;
+    return (await connectionLine(page).boundingBox())!.y - (last.y + last.height);
+  };
+  await loseServer(page, server);
+  const first = await clearance();
+  expect(first).toBeGreaterThanOrEqual(-0.5);
+
+  // The app gives the body another bottom padding of its own, in place of the one the room was added to.
+  await regainServer(page, server);
+  await page.evaluate(() => (document.body.style.paddingBottom = '40px'));
+  await loseServer(page, server);
+  expect(await clearance(), 'the room is added to the new padding').toBeCloseTo(first + 40, 0);
+
+  // The short screen, opened there: nothing moves as the line comes and goes, and its last row can be scrolled clear.
+  await regainServer(page, server);
+  await page.goto('/stretched');
+  await expect(page.getByText('The stretched screen')).toBeVisible();
+  const before = await places(page);
+  await loseServer(page, server);
+  expect(await places(page), 'nothing moved as the line appeared').toEqual(before);
+  expect(await clearance(), 'the last row ends where the line starts, with the room given once').toBeCloseTo(0, 0);
+  const atTheEnd = await places(page);
+  await regainServer(page, server);
+  expect(await places(page), 'nothing moved as the line went').toEqual(atTheEnd);
+});
+
+test('with an update waiting too, the connection line sits right above its line, which does not move, and both stay clear of the home bar', async ({ page, context }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  // An iPhone's home bar, 34 points.
+  const cdp = await context.newCDPSession(page);
+  await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { bottom: 34 } });
+  await page.clock.install();
+  const server = await serve(page);
+  await page.goto('/?long');
+  await signInByCode(page, 'ana@example.com');
+  await expect(page.getByRole('link', { name: 'Dentist on Tuesday' })).toBeVisible();
+  /** Where a line is, and where its words end. */
+  const drawn = (text: string) =>
+    page.getByRole('status').filter({ hasText: text }).evaluate((element) => {
+      const { top, bottom } = element.getBoundingClientRect();
+      const words = document.createRange();
+      words.selectNodeContents(element);
+      return { top, bottom, words: words.getBoundingClientRect().bottom };
+    });
+
+  // Alone, the connection line reaches the bottom edge, its words above the home bar.
+  await loseServer(page, server);
+  const alone = await drawn('Cannot reach the server.');
+  expect(alone.bottom).toBeCloseTo(844, 0);
+  expect(alone.words).toBeLessThanOrEqual(844 - 34 + 0.5);
+  await regainServer(page, server);
+
+  const newer = await serveNewerBuild(page);
+  await page.clock.fastForward('01:01');
+  await hidePage(page);
+  await showPage(page);
+  await expect(page.getByRole('status').filter({ hasText: 'has changed since this page loaded' })).toBeVisible();
+  const update = await drawn('has changed since this page loaded');
+  expect(update.words, "the update line's words end above the home bar").toBeLessThanOrEqual(844 - 34 + 0.5);
+  const before = await places(page);
+
+  await loseServer(page, server);
+  expect(await places(page), 'nothing moved as the connection line joined the update line').toEqual(before);
+  expect(await drawn('has changed since this page loaded')).toEqual(update);
+  const both = await drawn('Cannot reach the server.');
+  expect(both.bottom, 'the connection line ends where the update line starts').toBeCloseTo(update.top, 0);
+  expect(both.bottom - both.words, 'the home bar is left to the update line').toBeLessThan(10);
+  // Scrolled to the end, the last row clears both.
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  const last = (await page.locator('[data-last-row]').boundingBox())!;
+  expect(last.y + last.height).toBeLessThanOrEqual(both.top + 0.5);
+  await page.screenshot({ path: testInfo.outputPath('connection-and-update-lines.png'), animations: 'disabled' });
+  const atTheEnd = await places(page);
+  await regainServer(page, server);
+  expect(await places(page), 'nothing moved as the connection line went').toEqual(atTheEnd);
+
+  // Never on paper.
+  await loseServer(page, server);
+  await page.emulateMedia({ media: 'print' });
+  await expect(connectionLine(page)).toBeHidden();
+  await newer.stop();
+});
+
 /** The shelf screen's server: its answer, set by the test, or held until the test lets it go. */
 async function serveShelf(page: Page) {
   const shelf: { answer: unknown; asked: number; held: (() => void) | null } = { answer: { items: ['Milk'] }, asked: 0, held: null };
