@@ -114,4 +114,26 @@ for (const [name, launch] of [
         await clerk.close();
       }
     });
+
+    test('a write, and a read, sent with keepalive as a page the worker controls reloads reach the server', async () => {
+      const site = await builtSite(DIST, 'offline.html');
+      try {
+        const page = await context.newPage();
+        await visit(page, site.origin);
+        // The worker takes a page over as it loads, never while it is open.
+        await page.reload();
+        await expect(page.getByTestId('opened')).toHaveText('from the server');
+        expect(await page.evaluate(() => navigator.serviceWorker.controller?.scriptURL)).toBe(`${site.origin}/offline-worker.js`);
+        // Each in a reload of its own: of two sent together, Chromium loses only the first.
+        for (const method of ['DELETE', 'GET']) {
+          await page.evaluate((method) => {
+            window.addEventListener('pagehide', () => void fetch(`/api/left/${method}`, { method, keepalive: true }));
+          }, method);
+          await page.reload();
+          await expect.poll(() => site.asked).toContain(`/api/left/${method}`);
+        }
+      } finally {
+        await site.close();
+      }
+    });
   });

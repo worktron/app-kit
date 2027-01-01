@@ -87,6 +87,25 @@
   /** @param {Request} request */
   const copyFirst = async (request) => (await kept(request.url)) ?? fetch(request);
 
+  // What the worker may answer, as the browser matches it without asking the worker. Everything else goes straight to the
+  // network: Chromium loses a request sent with `keepalive` as its page leaves, a beacon too, when it has to ask a worker
+  // first, even one that would leave the request alone. Wider than the fetch listener below, which still decides, never
+  // narrower. Clerk's pattern names any host, since a part left out is taken from this worker's own address.
+  const MAY_ANSWER = [
+    { requestMode: 'navigate' },
+    { urlPattern: `${BUILT_FILES}*` },
+    { urlPattern: { protocol: '*', hostname: '*', port: '*', pathname: `${CLERK_SCRIPTS}*` } },
+  ];
+  const PAST_THE_WORKER = { condition: { not: { or: MAY_ANSWER.map((condition) => ({ ...condition, requestMethod: 'GET' })) } }, source: 'network' };
+
+  worker.addEventListener('install', (event) => {
+    // Not in TypeScript's own types yet, nor in every browser: without it every request is asked about, as before.
+    const install = /** @type {ExtendableEvent & { addRoutes?: (rules: object) => Promise<void> }} */ (event);
+    if (!install.addRoutes) return;
+    // A browser that refuses the rule still gets the worker: a rejection left in waitUntil would fail the install.
+    install.waitUntil(install.addRoutes(PAST_THE_WORKER).catch((error) => console.warn(`${LOG_PREFIX} could not send requests past the worker`, error)));
+  });
+
   worker.addEventListener('fetch', (event) => {
     const { request } = event;
     // A part of a file, as a player asks for sound, cannot be answered with the whole one.

@@ -57,9 +57,40 @@ function worker(kept: Record<string, Record<string, string>>, network: Record<st
 const load = { mode: 'navigate' };
 const copy = { [NEW]: { [`${ORIGIN}/`]: 'the kept page', [CLERK]: 'the kept script', [`${ORIGIN}/assets/index-new.js`]: 'the kept code' } };
 
-test('it listens only for requests, so it never swaps code under an open page', () => {
-  expect([...worker({}).listeners.keys()]).toEqual(['fetch']);
+test('it listens only for its install and for requests, so it never swaps code under an open page', () => {
+  expect([...worker({}).listeners.keys()]).toEqual(['install', 'fetch']);
   expect(source.replace(/^\s*\/\/.*$/gm, '')).not.toMatch(/skipWaiting|clients\.claim/);
+});
+
+/** Runs the install, with a browser's addRoutes or none, and gives what the install waits on. */
+function install(addRoutes?: (rule: unknown) => Promise<void>) {
+  const waits: Promise<unknown>[] = [];
+  worker({}).listeners.get('install')!({ addRoutes, waitUntil: (wait: Promise<unknown>) => waits.push(wait) });
+  return Promise.all(waits);
+}
+
+test('as it installs, it sends every request it may not answer past itself, so one sent as its page leaves is not lost', async () => {
+  const rules: unknown[] = [];
+  await install(async (rule) => void rules.push(rule));
+  expect(rules).toEqual([
+    {
+      condition: {
+        not: {
+          or: [
+            { requestMode: 'navigate', requestMethod: 'GET' },
+            { urlPattern: '/assets/*', requestMethod: 'GET' },
+            { urlPattern: { protocol: '*', hostname: '*', port: '*', pathname: '/npm/@clerk/*' }, requestMethod: 'GET' },
+          ],
+        },
+      },
+      source: 'network',
+    },
+  ]);
+});
+
+test('it installs in a browser that refuses the rule, and in one that has no such rules', async () => {
+  await install(() => Promise.reject(new TypeError('refused')));
+  await install();
 });
 
 test("it answers only page loads of the app's addresses, built files and Clerk's scripts, and leaves the rest to the browser", () => {
