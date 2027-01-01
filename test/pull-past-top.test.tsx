@@ -173,17 +173,17 @@ for (const where of ['window', 'box'] as const) {
     expect(opened).not.toHaveBeenCalled();
   });
 
-  test(`on the ${where}'s scroll, a drag that starts in a dialog, a menu or a list scrolled inside the page never opens`, async () => {
+  test(`on the ${where}'s scroll, a drag that starts in a dialog, a menu, a list scrolled inside the page or something zoomed in never opens`, async () => {
     const opened = mock(() => {});
     render(
       <Page
         where={where}
         act={opened}
-        extra={'<div role="dialog"><p id="in-dialog">A sheet</p></div><div role="menu"><p id="in-menu">An item</p></div><div id="list"><p id="in-list">A row in a list</p></div>'}
+        extra={'<div role="dialog"><p id="in-dialog">A sheet</p></div><div role="menu"><p id="in-menu">An item</p></div><div id="list"><p id="in-list">A row in a list</p></div><div data-zoomed><p id="in-zoomed">A picture</p></div>'}
       />,
     );
     Object.defineProperty(document.querySelector('#list')!, 'scrollTop', { value: 40, configurable: true });
-    for (const id of ['#in-dialog', '#in-menu', '#in-list']) {
+    for (const id of ['#in-dialog', '#in-menu', '#in-list', '#in-zoomed']) {
       const target = document.querySelector(id)!;
       expect(pullPastTopTakes(target)).toBe(false);
       drag(target, 150);

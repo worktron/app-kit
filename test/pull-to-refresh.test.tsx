@@ -222,10 +222,12 @@ test('the mark shows while pulling and says when letting go would refresh', () =
 });
 
 test('no pull starts in a field, a menu, a dialog or a scrolled element, nor with the page scrolled', () => {
-  const holder = page('<input id="field"><div role="menu"><p id="item">Item</p></div><div id="list"><p id="inner">In a list</p></div>');
+  const holder = page('<input id="field"><div role="menu"><p id="item">Item</p></div><div id="list"><p id="inner">In a list</p></div><div data-zoomed><p id="zoomed">Zoomed in</p></div>');
   expect(pullMayStart(holder.querySelector('#row'))).toBe(true);
   expect(pullMayStart(holder.querySelector('#field'))).toBe(false);
   expect(pullMayStart(holder.querySelector('#item'))).toBe(false);
+  // A picture zoomed in moves under the finger (web/PinchZoom.tsx).
+  expect(pullMayStart(holder.querySelector('#zoomed'))).toBe(false);
   const list = holder.querySelector<HTMLElement>('#list')!;
   Object.defineProperty(list, 'scrollTop', { value: 40, configurable: true });
   expect(pullMayStart(holder.querySelector('#inner'))).toBe(false);

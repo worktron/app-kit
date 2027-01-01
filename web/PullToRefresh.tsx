@@ -27,7 +27,8 @@ const MAX_PULL = 96;
 /** How far the finger moves before its direction is told. */
 const DIRECTION_PX = 8;
 
-const NOT_PULLED_IN = '.MuiModal-root, [role="dialog"], [role="menu"], input, textarea, select, [contenteditable="true"]';
+// Something zoomed in (PinchZoom.tsx) moves under the finger instead.
+const NOT_PULLED_IN = '.MuiModal-root, [role="dialog"], [role="menu"], [data-zoomed], input, textarea, select, [contenteditable="true"]';
 
 /**
  * Whether a touch on `target` may start a pull: the page at its top, nothing under the finger scrolled or open, and no

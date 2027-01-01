@@ -13,6 +13,7 @@ export { isAndroidApp, isInstalledApp, isIphoneApp, isTauriApp } from './install
 export { useOfflineCopy, openedFromCopy, FROM_COPY_ATTRIBUTE } from './offline/page';
 export { startWebPush, turnOffWebPush, turnOnWebPush, webPushState, WORKER_ADDRESS, type WebPushOptions, type WebPushState, type WebPushSubscription } from './push/page';
 export { PullToRefresh, PULL_DISTANCE, type PullToRefreshProps } from './PullToRefresh';
+export { PinchZoom, type PinchZoomProps } from './PinchZoom';
 export { usePullPastTop, pullPastTopTakes, PULL_PAST, type PullPastTopOptions } from './pull-past-top';
 export { reloadOnFailedLoad } from './preload';
 export { pageLeaving } from './leaving';

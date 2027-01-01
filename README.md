@@ -53,6 +53,7 @@ Each app keeps itself current as it is worked on. `bun scripts/owed.ts <app chec
 | Fields that never zoom | `fieldsNeverZoom`, `FIELD_FONT_SIZE`, `rem` | A text field's size is 16 pixels or the Text Size's size, whichever is larger, so iPhone Safari never zooms into it at a small Text Size and it still grows at a large one. `rem(px)` writes a pixel size as one that follows Text Size. See below. |
 | Pull to refresh | `PullToRefresh`, `isInstalledApp`, `isIphoneApp` | In an installed app, the iPhone app or a web app opened from the home screen, a pull down from the top of the page reloads it, or runs the app's own refresh and looks for a newer deploy. Never over typed text or while the server does not answer, and never from a field, a menu, a dialog, a scrolled list or a sideways swipe. See below. |
 | Pull past the top | `usePullPastTop`, `pullPastTopTakes`, `PULL_PAST` | A pull down past the top of a page opens what sits closed above it, such as a conversation's earlier messages, on the page's own scroll or a box's. While it would open something, pull to refresh stands aside. See below. |
+| Zoom on one thing | `PinchZoom` | A picture, a playing video or anything else with a size of its own zooms by itself, as a photo does in Photos: a pinch, a double tap or double click, and a drag while zoomed, with fingers, a trackpad or a mouse. The page around it never zooms, and a video inside plays on. See below. |
 | The first frame | `firstPaint`, from `app-kit/web/first-paint` | A Vite plugin that paints the page in the app's colors, light or dark or the app's own choice, with the phone's bar to match, before any of the app's code loads. See below. |
 | The first draw after the fonts | `waitForFonts` | Holds the first draw until the app's faces are in, at most a second and a half, so no text swaps from a fallback face. See below. |
 | Sign-in gate | `SignInGate`, `useSignIn`, `useSignOut`, `usePerson`, `useAppDrawn` | One steady placeholder until the provider knows who is signed in and, with `waitForFirstDraw`, until the app has drawn its first data. The app's sign-in screen at whatever address was asked for, so sign-in lands there. Sign-in and sign-out with no page load beyond the provider's own trip to Google, but for Clerk's renewal of its cookie in WebKit (below), one load under the placeholder. Continue as the account last used on this device, or Use a different account, which asks Google for its list, and the same with Microsoft, remembering which of the two the account used (Microsoft beside Google, below). The person's own Sign out forgets the account, so the next sign-in screen offers Google plainly; a session the server ends keeps it, so signing back in is one tap. With `signUp`, an emailed code to an address with no account makes the account once the code is checked; without, the address is told it has none (`noAccountFor`). Given a null provider, it draws the app with no sign-in. Given `iphoneSignIn`, it runs iPhone Google sign-in's steps itself, the wordmark alone from the tap to the app's screen (iPhone sign-in, below). With `open`, it draws the app for people who are not signed in too, before the provider loads for a browser signed out last time, and the app puts its own sign-in screen at its own address (An app open to people who are not signed in, below). |
@@ -763,6 +764,32 @@ const past = usePullPastTop({ on: hasEarlier && !earlierOpen, act: openEarlier }
 - Without `scroller` it watches the page's own scroll. A page that scrolls inside a box of its own passes the box's ref, `scroller: body`, and give the box `overscroll-behavior-y: contain` so iOS draws its stretch there; until the box is drawn nothing is watched.
 - In a Safari tab on an iPhone, Safari's own pull to refresh takes a pull past the top of the page's own scroll after about 40 points, and the page hears no more of it, so there the pull opens nothing: on the page's own scroll it is for an installed app, the iPhone app or a web app opened from the home screen. A box's scroll pulls in a Safari tab too.
 - While a pull would open something, the kit's `PullToRefresh` stands aside, and reloads again once nothing is left. An app with its own pull to reload calls `pullPastTopTakes(event.target)` as its pull starts and stands aside while it answers true.
+
+### Zoom on one thing
+
+`PinchZoom` goes around one element, fits it whole in its parent and zooms it alone, as metamax's photos do. The parent needs a width and a height.
+
+```tsx
+import { PinchZoom } from 'app-kit/web';
+
+const [size, setSize] = useState({ width: 0, height: 0 });
+const measure = () => setSize({ width: video.current.videoWidth, height: video.current.videoHeight });
+<Box sx={{ position: 'absolute', inset: 0 }}>
+  <PinchZoom width={size.width} height={size.height} onTap={() => setButtonsShown((shown) => !shown)}>
+    <video ref={video} muted playsInline onLoadedMetadata={measure} onResize={measure} />
+  </PinchZoom>
+</Box>
+```
+
+- `width` and `height` are the content's own size: a picture's `naturalWidth` and `naturalHeight` from its `onLoad`, a video's `videoWidth` and `videoHeight`. Pass 0 until it is known: the content has the whole box until then. When either changes, or the box does, as when a phone turns, the zoom stays as far in as it was, with the same part in the middle.
+- The element inside is never mounted again by a zoom, a new size or a new box, so a playing video plays on. Keep the `PinchZoom` itself in one place in the app's tree: moved to another parent, React mounts it, and the video, anew.
+- Fingers: two pinch about the point between them, one moves it while zoomed and it glides on when let go, and a double tap zooms in to 2.5 times where it lands, or back out. A pinch reaches 5 times. Fingers that land on a button drawn over it are not counted.
+- At fitted one finger scrolls the page as anywhere else. Where the page should never move, as with a video over the whole screen, give the parent `touchAction: 'none'`, which holds for everything in it.
+- A computer: a trackpad's pinch, in Chrome, Firefox and Safari, or Control with a wheel, zooms about the pointer; two fingers or a mouse's drag move it while zoomed; a double click zooms in and out. At fitted a plain scroll is the page's.
+- `onTap` is a single tap by a finger, such as for hiding the buttons over a video: no drag, no pinch, no press and hold, and not the first half of a double tap, so it comes 300 milliseconds after the finger came down. A mouse's click is not one.
+- Its box carries `data-zoomed` while zoomed in. The kit's `PullToRefresh` and `usePullPastTop` leave a touch there alone, and an app's own swipe back does by looking for `event.target.closest('[data-zoomed]')`.
+- Put buttons beside the `PinchZoom`, over it, not inside: what is inside zooms.
+- With reduced motion set on the device, it jumps to where it would have moved.
 
 ### Trackpad or Mouse in a React Flow drawing
 

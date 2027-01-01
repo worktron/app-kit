@@ -28,8 +28,8 @@ const LOCK = 8;
 /** Frames the page holds still before a released pull acts. */
 const REST_FRAMES = 3;
 
-/** Where a drag never pulls the page: a dialog, a sheet or a menu over it. */
-const NOT_PULLED = '.MuiModal-root, [role="dialog"], [role="menu"]';
+/** Where a drag never pulls the page: a dialog, a sheet or a menu over it, or something zoomed in (PinchZoom.tsx). */
+const NOT_PULLED = '.MuiModal-root, [role="dialog"], [role="menu"], [data-zoomed]';
 
 /**
  * Whether `target` is in an element matching `selector`, or in an element scrolled from its top, below `stop`: the
