@@ -1,18 +1,21 @@
 import { StrictMode, useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
-import { TextField } from '@mui/material';
+import { Collapse, TextField } from '@mui/material';
 import { createTheme, ThemeProvider } from '@mui/material/styles';
 import { PullToRefresh, SignInGate, fieldsNeverZoom, request } from '../..';
 import { standInSignIn } from '../../../authentication/stand-in';
+import { useUpdate } from '../../../tauri/window';
 
 // The pieces an installed app adds: pull to refresh, a field that never zooms, and a request sent as the page is left.
 // It counts its loads in the tab, for the test to see a reload. With ?leave=<id> it deletes /api/left/<id> as the page
 // is hidden or left, as an app sends what it must not lose, and the fixture's server records it. With ?pull=fails a pull
-// refreshes in place, and the refresh fails.
+// refreshes in place, and the refresh fails. With ?notes it has multi-line fields, one of them folded away, and answers
+// whether the Mac app may restart.
 
 const loads = Number(sessionStorage.getItem('pieces-loads') ?? 0) + 1;
 sessionStorage.setItem('pieces-loads', String(loads));
 const leave = new URLSearchParams(location.search).get('leave');
+const notes = new URLSearchParams(location.search).has('notes');
 const pullFails = new URLSearchParams(location.search).get('pull') === 'fails';
 
 const standIn = standInSignIn({ person: { id: 'person-1', email: 'pat@example.com' } });
@@ -21,6 +24,19 @@ const provider = { ...standIn, useSession: () => ({ ...standIn.useSession(), tok
 
 // The app's own field settings, which the kit's field size merges into.
 const theme = createTheme({ components: { MuiInputBase: { styleOverrides: { root: { letterSpacing: '0.01em' } } } } }, { components: fieldsNeverZoom });
+
+function Notes() {
+  useUpdate({ restartsWhileAway: true });
+  return (
+    <>
+      <TextField label="Plan" multiline minRows={2} placeholder="What comes next" />
+      <TextField label="Diary" multiline rows={2} />
+      <Collapse in={false}>
+        <TextField label="Folded away" multiline minRows={2} />
+      </Collapse>
+    </>
+  );
+}
 
 function Pieces() {
   useEffect(() => {
@@ -41,6 +57,7 @@ function Pieces() {
         Loads <output id="loads">{loads}</output>
       </p>
       <TextField label="Note" />
+      {notes && <Notes />}
       <div id="list" style={{ height: 120, overflow: 'auto', border: '1px solid #ccc' }}>
         <p style={{ height: 1000, margin: 0 }}>In a list</p>
       </div>

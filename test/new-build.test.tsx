@@ -1,5 +1,5 @@
 import { afterEach, expect, mock, spyOn, test, jest } from 'bun:test';
-import { MenuItem, Select } from '@mui/material';
+import { MenuItem, Select, TextField } from '@mui/material';
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { markReachable, markUnreachable, resetConnection } from '../web/connection';
 import { NewBuildLine } from '../web/lines';
@@ -46,6 +46,17 @@ test('a field with text in it holds back the reload that loses it', () => {
   // A number, a date or a phone number is as much typed as text.
   document.body.innerHTML = '<input type="number" value="42"><input type="checkbox" value="on">';
   expect(unsavedInput()).toBe(true);
+});
+
+test("the copy of a multi-line field MUI measures its height with is nobody's text, and a read-only one in reach still is", () => {
+  document.body.innerHTML = '<textarea></textarea><textarea aria-hidden="true" readonly tabindex="-1">x</textarea>';
+  expect(unsavedInput()).toBe(false);
+  document.querySelector('textarea')!.value = 'half a note';
+  expect(unsavedInput()).toBe(true);
+  for (const inReach of ['readonly', 'aria-hidden="true" tabindex="-1"', 'aria-hidden="true" readonly']) {
+    document.body.innerHTML = `<textarea ${inReach}>half a note</textarea>`;
+    expect(unsavedInput()).toBe(true);
+  }
 });
 
 test('a field whose words the app keeps elsewhere holds nothing back, marked on it or on what is around it', () => {
@@ -220,6 +231,25 @@ test('a hidden page with a newer build reloads by itself, but never over typed t
     delete (window.location as { reload?: unknown }).reload;
     delete (document as { visibilityState?: unknown }).visibilityState;
   }
+});
+
+test('a hidden page with an empty multi-line field loads the newer build, and one with a word in the field does not', async () => {
+  await withNewerBuildServed(async (reload) => {
+    const { result } = renderHook(() => useNewBuild());
+    lookForNewBuild();
+    await waitFor(() => expect(result.current).toBe(true));
+    render(<TextField label="Plan" multiline minRows={2} />);
+    const field = screen.getByLabelText('Plan') as HTMLTextAreaElement;
+    // MUI's copy, which it measures with, holds a letter.
+    expect((field.nextElementSibling as HTMLTextAreaElement).value).toBe('x');
+    fireEvent.change(field, { target: { value: 'water' } });
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(reload).not.toHaveBeenCalled();
+    fireEvent.change(field, { target: { value: '' } });
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
 });
 
 test('an app whose view a reload would lose turns the reload by itself off, and keeps the line', async () => {

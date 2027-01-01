@@ -205,9 +205,15 @@ export function useNewBuild({ reloadsItself = true }: { reloadsItself?: boolean 
   return newBuild && !signInProblem;
 }
 
-/** Fields a person types into: every input but those that are clicked or chosen, every textarea, and editable text. */
+/**
+ * The copy MUI's multi-line field keeps of itself to measure its height with, out of the person's sight and reach. It
+ * holds the placeholder or a letter while the field itself is empty.
+ */
+const MEASURING_COPY = 'textarea[aria-hidden="true"][readonly][tabindex="-1"]';
+
+/** Fields a person types into: every input but those that are clicked or chosen, every textarea but a measuring copy, and editable text. */
 const NOT_TYPED = ['checkbox', 'radio', 'hidden', 'button', 'submit', 'reset', 'image', 'file', 'range', 'color'];
-const TEXT_FIELDS = `textarea, input${NOT_TYPED.map((t) => `:not([type="${t}"])`).join('')}, [contenteditable="true"]`;
+const TEXT_FIELDS = `textarea:not(${MEASURING_COPY}), input${NOT_TYPED.map((t) => `:not([type="${t}"])`).join('')}, [contenteditable="true"]`;
 
 /**
  * The input MUI's Select keeps beside its menu, out of the person's sight and reach. It always holds the value chosen, so

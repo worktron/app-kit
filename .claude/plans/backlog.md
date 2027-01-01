@@ -2095,21 +2095,6 @@ Done when: a test shows `while (state.asked < 1) await Promise.resolve()` is ref
 Needs: none.
 Touches: `testing/clock-waits.js`, `test/clock-waits.test.ts`, `test/fixtures/clock-waits.json`.
 
-## unsaved-input-hidden-textarea · Fault: an empty multi-line MUI field counts as text typed, so the page never reloads or restarts by itself
-Written by: matter/mac-app-print-buttons
-
-Fault: `unsavedInput` (web/new-build.ts) reads every `textarea` on the page. MUI's `TextField multiline`, with or without `rows`, draws a second, hidden textarea to measure its height (`<textarea aria-hidden="true" readonly tabindex="-1">`), whose value is the placeholder, or "x", while the real field is empty. So a screen that shows an empty multi-line field, even one inside a closed `Collapse`, counts as holding something typed. `__APP_KIT_MAY_RESTART__()` answers "entered", the Mac app never restarts into its update by itself while that screen is open, and a page with `reloadsItself` on never reloads by itself there. The hidden input of MUI's Select is already left out (`MENU_VALUES`); this one is not.
-
-How often: every time, on every such screen. Seen in matter on v0.119.0 with MUI 9.5.0, in WebKit, on its screens that keep a form with such a field on the page; main has the same lines at v0.119.2.
-
-Ruled out: the real field, which is empty, and the other fields of those forms, which were empty or marked. Marking the form with `data-kept-elsewhere` makes the answer "yes", which is how matter gets round it, only while the form says what it opened with.
-
-To reproduce: render `<TextField multiline minRows={2} value="" />` from @mui/material 9 on a page with `restartsWhileAway: true`, touch nothing, and call `window.__APP_KIT_MAY_RESTART__()`. It answers "entered".
-
-Goal: an empty multi-line MUI field holds nothing, and one with words in it still does.
-
-Done when: a browser test over a real MUI multi-line field, in Chromium and WebKit, answers "yes" while it is empty and "entered" once it holds a word, and the first half fails on the code as it is. An `aria-hidden`, read-only textarea the person cannot reach is left out of `TEXT_FIELDS`.
-
 ## simulators-in-use-missed · Fault: the idle check shuts down a Simulator that a check is using
 Written by: together-game/catch-cannonballs
 
