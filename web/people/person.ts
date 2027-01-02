@@ -29,8 +29,11 @@ export type Buyable = { name: string; as: string[] }
 /** What the app sells, as far as a run needs it: which taps buy something, and what was bought. */
 export type Buying<Truth> = {
   things: (truth: Truth) => Buyable[]
-  /** What pressing the thing with this label would buy, each as it is shown; none when it buys nothing. */
-  tapped: (label: string, truth: Truth) => { name: string; as: string }[]
+  /**
+   * What pressing the thing with this label would buy, each as it is shown; none when it buys nothing. `part` is the name of
+   * the part of the page it is in, the aria-label of the nearest section that has one: two parts can have the same button.
+   */
+  tapped: (label: string, truth: Truth, part?: string) => { name: string; as: string }[]
   /** What is bought or on its way there, such as what a cart holds: its name on their screen, which can change, and the product, which can't. */
   got: (truth: Truth) => { name: string; as: string }[]
 }
@@ -55,7 +58,7 @@ export type PersonSetup<Truth = unknown> = {
   prepare?: (context: BrowserContext, device: Device) => Promise<void>
   /** The made-up page to show in place of one on another site, or null for a plain one naming the site. */
   outside?: (url: URL, device: Device) => Promise<string | null>
-  /** What is really so in the app right now, for the record. */
+  /** What is really so in the app right now, for the record: asked before each act, and as each picture is taken. */
   truth: () => Promise<Truth>
   /** Has them say whether they would really buy each thing before they do. */
   buying?: Buying<Truth>
@@ -171,10 +174,10 @@ const placeAt = (url: string) => {
 }
 
 /**
- * What a tap at this place would press, or with no place the Enter key, by its name to a screen reader, else its words.
- * Enter in a form's box presses the form's own button. Runs in the page.
+ * What a tap at this place would press, or with no place the Enter key, by its name to a screen reader, else its words, and
+ * the name of the part of the page it is in. Enter in a form's box presses the form's own button. Runs in the page.
  */
-function labelOf(at: { x: number; y: number } | null): string {
+function labelOf(at: { x: number; y: number } | null): { label: string; part?: string } {
   const on = at ? document.elementFromPoint(at.x, at.y) : document.activeElement
   let pressed = on?.closest<HTMLElement>('a, button, input[type="submit"], input[type="button"], input[type="image"], [role="button"], [role="menuitem"]')
   if (!at && !pressed && on instanceof HTMLInputElement && on.form) {
@@ -182,14 +185,33 @@ function labelOf(at: { x: number; y: number } | null): string {
     pressed = [...document.querySelectorAll<HTMLButtonElement | HTMLInputElement>('button, input')].find((one) => one.form === form && (one.type === 'submit' || one.type === 'image'))
   }
   const words = pressed instanceof HTMLInputElement ? pressed.value || pressed.alt : pressed?.innerText
-  return (pressed?.getAttribute('aria-label') ?? words ?? '').replace(/\s+/g, ' ').trim()
+  return { label: (pressed?.getAttribute('aria-label') ?? words ?? '').replace(/\s+/g, ' ').trim(), part: pressed?.closest('section[aria-label]')?.getAttribute('aria-label') ?? undefined }
+}
+
+/** Whether the first holds every word of the other, in order and together. */
+function holds(text: string, name: string): boolean {
+  // A name cut off on the screen ends in part of a word.
+  const [whole, part] = [text, name].map((words) => ` ${words.replace(/\S*(\.\.\.|…)$/, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `)
+  return part!.trim() !== '' && whole!.includes(part!)
 }
 
 /** Whether two names are of the same thing: the same words, or one holding the other whole, since a person shortens what they read. */
-export function sameThing(one: string, other: string): boolean {
-  // A name cut off on the screen ends in part of a word.
-  const [a, b] = [one, other].map((name) => ` ${name.replace(/\S*(\.\.\.|…)$/, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `)
-  return a!.trim() !== '' && b!.trim() !== '' && (a!.includes(b!) || b!.includes(a!))
+export const sameThing = (one: string, other: string): boolean => holds(one, other) || holds(other, one)
+
+/** Every piece of text on the screen as it is scrolled now, without what a list that scrolls by itself has out of sight. Runs in the page. */
+function wordsInView(): string[] {
+  const inView: string[] = []
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const parent = node.parentElement
+    if (!node.textContent?.trim() || !parent) continue
+    const range = document.createRange()
+    range.selectNodeContents(node)
+    // By each of its lines, since the middle of a name on two lines can be beside them both.
+    const seen = [...range.getClientRects()].some((line) => document.elementsFromPoint(line.left + line.width / 2, line.top + line.height / 2).includes(parent))
+    if (seen) inView.push(node.textContent)
+  }
+  return inView
 }
 
 /** Where on the screen the words are, one place per thing they would tap. Runs in the page. */
@@ -275,7 +297,7 @@ export class SimulatedPerson<Truth = unknown> {
   private readonly decided = new Map<string, Map<string, Decision['buy']>>()
   /** What was bought before they began. */
   private had: { name: string; as: string }[] | null = null
-  /** What was bought with no word from them, which they are asked about before anything else. */
+  /** What was bought with no word from them and they have seen since, or must answer for before they end: asked about before anything else. */
   private owed: string[] = []
   /** What their last refused tap would have bought. */
   private asked: { name: string; as: string }[] = []
@@ -461,7 +483,7 @@ export class SimulatedPerson<Truth = unknown> {
     this.buys = []
     this.tapped = ''
     try {
-      act = this.checked(input)
+      act = this.checked(input, before)
       if (act.do === 'decide') return { told: this.decide(at, act.things, before) }
       if (act.do === 'report') {
         this.reported = true
@@ -505,38 +527,54 @@ export class SimulatedPerson<Truth = unknown> {
   private async look(): Promise<{ seen: Partial<RecordLine>; told: string[] }> {
     const pictures = await this.pictures()
     const words = await this.page.evaluate(() => document.body.innerText).catch(() => '')
-    const later = await this.setup.truth()
     const arrival = this.setup.arrives?.(words) ?? null
     const news = [...this.arrived.splice(0), ...(arrival !== null && arrival !== this.lastArrival ? [arrival] : [])]
     this.lastArrival = arrival
-    this.owed = (this.setup.buying?.got(later) ?? [])
-      .filter(({ name, as }) => !this.had!.some((one) => one.name === name || one.as === as) && ![...this.decided.keys(), ...this.answered].some((known) => sameThing(known, name)))
-      .map(({ name }) => name)
+    const unasked = this.unasked(pictures.later)
+    // Asked about a thing they have not laid eyes on, they could only say "not yet", which says nothing of the app.
+    const inView = unasked.length > 0 ? await this.looking(() => this.page.evaluate(wordsInView)).catch((): string[] => []) : []
+    this.owed = unasked.filter(({ name, as }) => inView.some((text) => holds(text, name) || holds(text, as))).map(({ name }) => name)
     return {
-      seen: { device: this.device, pictures: pictures.names, onApp: new URL(this.page.url()).origin === new URL(this.setup.address).origin, refusedRequests: this.refusedRequests.splice(0), atOnce: pictures.atOnce, later },
+      seen: { device: this.device, pictures: pictures.names, onApp: new URL(this.page.url()).origin === new URL(this.setup.address).origin, refusedRequests: this.refusedRequests.splice(0), atOnce: pictures.atOnce, later: pictures.later },
       // By its whole path: told only a name, an agent looked for it beside the command it had run, and played on without ever seeing the app.
       told: [`Picture of your ${this.device}: ${join(this.setup.pictures, pictures.names[0]!)}`, ...pictures.names.slice(1).map((name) => `A few seconds later it had changed: ${join(this.setup.pictures, name)}`), ...news],
     }
   }
 
+  /** What is bought now that they neither had when they began nor have said a word about. */
+  private unasked(truth: Truth): { name: string; as: string }[] {
+    return (this.setup.buying?.got(truth) ?? []).filter(({ name, as }) => !this.had!.some((one) => one.name === name || one.as === as) && ![...this.decided.keys(), ...this.answered].some((known) => sameThing(known, name)))
+  }
+
   /** Notes what they would really buy, each thing as it is shown now, and takes no picture, since nothing changed. */
   private decide(at: string, things: Decision[], truth: Truth): string {
     const shown = this.setup.buying?.things(truth) ?? []
+    const unasked = this.unasked(truth)
     const settled = new Set<string>()
     const decisions = things.map((decision): Decided => {
       const found = shown.find(({ name }) => name.toLowerCase() === decision.thing.toLowerCase()) ?? shown.find(({ name, as }) => [name, ...as].some((known) => sameThing(known, decision.thing)))
-      const owed = this.owed.find((name) => name === found?.name) ?? this.owed.find((name) => sameThing(name, decision.thing))
+      // One they were not asked about yet goes by a name like it only where no row does, whose own answer this is otherwise.
+      const owed =
+        this.owed.find((name) => name === found?.name) ??
+        this.owed.find((name) => sameThing(name, decision.thing)) ??
+        unasked.find(({ name }) => (found ? name === found.name : sameThing(name, decision.thing)))?.name
       const asked = this.asked.find(({ name }) => name === found?.name) ?? this.asked.find(({ name }) => sameThing(name, decision.thing))
       const name = asked?.name ?? owed ?? found?.name ?? null
       // What the refused tap would have bought first, since that is what they are looking at.
       const as = [...new Set([...(asked ? [asked.as] : []), ...(found?.as ?? [])])]
       // An answer is about one product: the one it names, else what the refused tap would have bought, else the row's own.
       const named = found && found.name.toLowerCase() !== decision.thing.toLowerCase() ? found.as.filter((product) => sameThing(product, decision.thing)) : []
-      const about = named.length === 1 ? named : asked ? [asked.as] : as.slice(0, 1)
+      // On a row with none of its own, a yes is about whichever they then choose of those it offers now, until they say otherwise of the row.
+      const ofTheRow = named.length !== 1 && !asked && as[0] === ''
+      const about = named.length === 1 ? named : asked ? [asked.as] : ofTheRow && decision.buy === 'yes' ? as : as.slice(0, 1)
       const answers = this.decided.get(name ?? decision.thing) ?? new Map<string, Decision['buy']>()
+      if (ofTheRow && decision.buy !== 'yes') answers.clear()
       for (const product of about) answers.set(product, decision.buy)
       this.decided.set(name ?? decision.thing, answers)
-      if (owed !== undefined) settled.add(owed)
+      if (owed !== undefined) {
+        settled.add(owed)
+        this.answered.add(owed)
+      }
       this.answered.add(decision.thing)
       return { ...decision, name, as, late: owed !== undefined }
     })
@@ -555,14 +593,14 @@ export class SimulatedPerson<Truth = unknown> {
   }
 
   private standing(): string[] {
-    if (this.task > this.setup.tasks.length) return []
     if (this.owed.length > 0) return [askWhether(this.owed)]
+    if (this.task > this.setup.tasks.length) return []
     if (this.left <= 0) return ['You have spent as long on this task as you would. Your next act must be "finish" or "give up".']
     return [`You would try ${this.left} more ${this.left === 1 ? 'thing' : 'things'} on this task before giving up.`]
   }
 
   /** The act, or the reason it can't be done, which costs the person nothing. */
-  private checked(input: unknown): Act {
+  private checked(input: unknown, truth: Truth): Act {
     const read = readAct(input, { buying: this.setup.buying !== undefined })
     if ('wrong' in read) throw new Refused(`that is not an act: ${read.wrong}.`)
     const { act } = read
@@ -572,15 +610,20 @@ export class SimulatedPerson<Truth = unknown> {
       return act
     }
     if (this.task === 0) throw new Refused('your first act is { "do": "start" }.')
+    // What has left the cart since, or goes by another name now, could never be answered for.
+    const bought = this.setup.buying?.got(truth) ?? []
+    this.owed = this.owed.filter((owed) => bought.some(({ name }) => name === owed))
     if (this.owed.length > 0 && act.do !== 'decide') throw new Refused(askWhether(this.owed))
     if (act.do === 'report') {
       if (this.task <= tasks) throw new Refused('your tasks are not over yet.')
       if (this.reported) throw new Refused('you have handed that in already. Reply with your report in words.')
       const missing = act.problems.find(({ picture }) => !existsSync(join(this.setup.pictures, picture)))
       if (missing) throw new Refused(`you have no picture called ${missing.picture}.`)
+      this.askBeforeEnding(truth)
       return act
     }
-    if (this.task > tasks) throw new Refused(this.reported ? 'there are no more tasks. Reply with your report in words.' : 'there are no more tasks. Your next act is a "report".')
+    // What the report is held back for can still be answered.
+    if (this.task > tasks && !(act.do === 'decide' && this.owed.length > 0)) throw new Refused(this.reported ? 'there are no more tasks. Reply with your report in words.' : 'there are no more tasks. Your next act is a "report".')
     if (act.do === 'decide') return act
     if ((act.do === 'finish' || act.do === 'give up') && this.spent === 0 && (!this.heard || JSON.stringify(input) === this.lastEnding)) {
       throw new Refused(`this task is new, and you have done nothing in it yet. ${this.words}\nIf you mean to end this one too, say so again, in words about this task.`)
@@ -589,7 +632,14 @@ export class SimulatedPerson<Truth = unknown> {
     if (act.do === 'switch' && (!this.seats.has(act.device) || act.device === this.device)) throw new Refused(this.seats.has(act.device) ? `you are already on your ${act.device}.` : `you have no ${act.device} with you.`)
     if (this.spent > 0 && (act.lastTap === undefined || act.sure === undefined || act.confusion === undefined)) throw new Refused('say what you think your last act did: "lastTap", "sure" and "confusion" are missing.')
     if (this.left <= 0 && ON_THE_APP.has(act.do)) throw new Refused('you have spent as long on this task as you would. Finish it or give up.')
+    if (act.do === 'finish' || act.do === 'give up') this.askBeforeEnding(truth)
     return act
+  }
+
+  /** Refuses an end that nothing else stands in the way of, while anything is bought that they have said no word about, seen or not. */
+  private askBeforeEnding(truth: Truth) {
+    this.owed = this.unasked(truth).map(({ name }) => name)
+    if (this.owed.length > 0) throw new Refused(askWhether(this.owed))
   }
 
   private async perform(act: Exclude<Act, { do: 'start' | 'finish' | 'give up' | 'decide' | 'report' }>, truth: Truth) {
@@ -689,8 +739,8 @@ export class SimulatedPerson<Truth = unknown> {
 
   /** The words of what a tap at this place, or Enter, is about to press, refused while it would buy what they have not said yes to. */
   private async toPress(at: { x: number; y: number } | null, truth: Truth): Promise<string> {
-    const label = await this.looking(() => this.page.evaluate(labelOf, at))
-    const buys = this.setup.buying?.tapped(label, truth) ?? []
+    const { label, part } = await this.looking(() => this.page.evaluate(labelOf, at))
+    const buys = this.setup.buying?.tapped(label, truth, part) ?? []
     const answer = ({ name, as }: { name: string; as: string }) => this.decided.get(name)?.get(as)
     this.asked = buys.filter((one) => answer(one) !== 'yes')
     const undecided = this.asked.filter((one) => answer(one) === undefined)
@@ -745,10 +795,11 @@ export class SimulatedPerson<Truth = unknown> {
   }
 
   /**
-   * The screen as it is, with the typing line drawn steady, so its blink is not taken for a change. A picture begun as another
-   * page takes this one's place can never come, so it is given up after a few seconds and taken again.
+   * The screen as it is, with the typing line drawn steady, so its blink is not taken for a change, and what is really so,
+   * asked for as the picture is begun and not once it is done: what lands in between would make either look wrong. A picture
+   * begun as another page takes this one's place can never come, so it is given up after a few seconds and both are asked for again.
    */
-  private shoot = () => this.looking(() => this.page.screenshot({ timeout: 5000, caret: 'initial', style: '* { caret-animation: manual !important }' }))
+  private shoot = () => this.looking(() => Promise.all([this.page.screenshot({ timeout: 5000, caret: 'initial', style: '* { caret-animation: manual !important }' }), this.setup.truth()]))
 
   /** Does something that only looks at the page, and again when the page moved on underneath it. Never for what changes the app. */
   private async looking<Result>(look: () => Promise<Result>): Promise<Result> {
@@ -764,21 +815,20 @@ export class SimulatedPerson<Truth = unknown> {
     }
   }
 
-  /** The screen a moment after the act and, when it has changed, a few seconds later, and what was really so at the first. */
-  private async pictures(): Promise<{ names: string[]; atOnce: unknown }> {
-    const [soon, later] = this.setup.pictureAfter ?? [800, 5000]
+  /** The screen a moment after the act and, when it has changed, a few seconds later, and what was really so at each. */
+  private async pictures(): Promise<{ names: string[]; atOnce: Truth; later: Truth }> {
+    const [soon, afterwards] = this.setup.pictureAfter ?? [800, 5000]
     this.count += 1
     const name = String(this.count).padStart(3, '0')
     await this.page.waitForLoadState('domcontentloaded')
     await Bun.sleep(soon)
-    const first = await this.shoot()
+    const [first, atOnce] = await this.shoot()
     writeFileSync(join(this.setup.pictures, `${name}.png`), first)
-    const atOnce = await this.setup.truth()
-    await Bun.sleep(later - soon)
-    const second = await this.shoot()
-    if (second.equals(first)) return { names: [`${name}.png`], atOnce }
+    await Bun.sleep(afterwards - soon)
+    const [second, later] = await this.shoot()
+    if (second.equals(first)) return { names: [`${name}.png`], atOnce, later }
     writeFileSync(join(this.setup.pictures, `${name}-later.png`), second)
-    return { names: [`${name}.png`, `${name}-later.png`], atOnce }
+    return { names: [`${name}.png`, `${name}-later.png`], atOnce, later }
   }
 }
 
