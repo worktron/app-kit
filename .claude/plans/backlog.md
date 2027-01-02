@@ -2016,23 +2016,6 @@ Reproduce: an emulator on `system-images;android-28;default;arm64-v8a` with test
 
 Done when: the oldest web view the kit takes is decided and written in the README; on it the start page shows its words and goes on to the site, or, when Tauri's own scripts cannot run there, the app says in words that the phone's web view needs an update; and a test holds the start page's script to what that web view can parse.
 
-## error-for-log-drops-cause · Fault: errorForLog leaves out why an error that is not from the database happened
-Written by: lifeform/failed-query-in-log
-
-Goal: a server's log line made with `errorForLog` says why a call failed, not only that it did.
-
-What happens, seen on app-kit 0.116.0 and still so on main on 2026-12-31: for an error no database query caused, `errorForLog` returns `error.stack` alone (`server/error-for-log/index.ts`), and a stack does not hold the error's `cause`. `console.error('failed:', error)` printed the cause too. So an app that moves its lines to `errorForLog` loses it. Claude's SDK is the common case: its error says only "Connection error." and the reason (the name was not found, the connection was refused, a certificate was wrong) is in the cause. Lifeform moved 47 lines on 2026-12-31 (f5aafa7), and its log now says "Connection error." and where, with no reason.
-
-How to reproduce: `errorForLog(new Error('Connection error.', { cause: new Error('getaddrinfo ENOTFOUND api.anthropic.com') }))` has "Connection error." and no "ENOTFOUND". It happens every time.
-
-Ruled out: a database error is not affected, since `failedQuery` reads the whole chain and prints the code. `failedQuery(error) ?? error` keeps the cause, but only as a console argument of its own, not inside a text.
-
-How: when no query is in the chain, print each cause after the stack, as `failedQuery` already walks it (at most 10 deep).
-
-Done when: a test finds the cause's words in what `errorForLog` returns for an error with a cause, at two levels deep; the tests that hold a query's values out still pass, one of them for an error whose cause is a failed query; and CHANGES.md tells apps that took `errorForLog` to take this version.
-
-Touches: `server/error-for-log/`, `CHANGES.md`.
-
 ## reload-alarms-close-tab · Fault: the hand-run check of an extension's alarms stops before its first reload
 Written by: app-kit/tests-never-wait-on-clock
 

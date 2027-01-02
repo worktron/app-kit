@@ -165,9 +165,32 @@ test('with no answer from the server, nothing after the first quote is trusted',
 test('any other error is its stack, and what is thrown that is no error is itself', () => {
   const error = new Error('the mail server refused');
   expect(errorForLog(error)).toBe(error.stack!);
-  const coded = Object.assign(new Error('not found', { cause: error }), { code: 'ENOENT' });
+  const coded = Object.assign(new Error('not found'), { code: 'ENOENT' });
   expect(errorForLog(coded)).toBe(coded.stack!);
   expect(errorForLog('no answer')).toBe('no answer');
+});
+
+test('an error with causes says each of them after its stack, two levels deep', () => {
+  const refused = new Error('getaddrinfo ENOTFOUND api.example.com');
+  const unsent = new Error('the request was not sent', { cause: refused });
+  const error = new Error('Connection error.', { cause: unsent });
+  expect(errorForLog(error)).toBe(`${error.stack}\ncaused by: ${unsent.stack}\ncaused by: ${refused.stack}`);
+  expect(errorForLog(error)).toContain('ENOTFOUND');
+});
+
+test('a cause that is only text is said too, and one that is neither text nor an error is not', () => {
+  const told = new Error('not sent', { cause: 'the mail server refused' });
+  expect(errorForLog(told)).toBe(`${told.stack}\ncaused by: the mail server refused`);
+  const held = new Error('not sent', { cause: { body: 'dinner' } });
+  expect(errorForLog(held)).toBe(held.stack!);
+});
+
+test('a failed query two causes deep is the query without its values, and the errors around it say nothing', () => {
+  const refused = unanswered('select $1', { code: '57014', message: 'Failed query: select $1\nparams: dinner' });
+  const unsaved = new Error(`not saved: ${refused.message}`, { cause: refused });
+  const line = errorForLog(new Error(`no digest: ${unsaved.message}`, { cause: unsaved }));
+  expect(line.split('\n').slice(0, 2)).toEqual(['a database query failed (57014)', 'select $1']);
+  expect(line).not.toMatch(/dinner|caused by|not saved|no digest/);
 });
 
 test('failedQuery gives the same line for a query error and nothing for any other', () => {
@@ -179,6 +202,7 @@ test('failedQuery gives the same line for a query error and nothing for any othe
 
 test('causes that go round in a circle end', () => {
   const error = new Error('one');
-  error.cause = new Error('two', { cause: error });
-  expect(errorForLog(error)).toBe(error.stack!);
+  const other = new Error('two', { cause: error });
+  error.cause = other;
+  expect(errorForLog(error)).toBe(`${error.stack}\ncaused by: ${other.stack}`);
 });

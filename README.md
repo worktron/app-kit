@@ -3836,7 +3836,7 @@ listen(app, { onStop: async () => { await stopTriage(); await db.close(); } });
 
 ### An error in the log
 
-`app-kit/server/error-for-log`: `errorForLog(error)` is an error as a server's log prints it. For most errors that is the stack. An error a database query caused is printed without the values the query was given, which are what people typed: Drizzle's message lists them, and the database's own sentence can quote one ("invalid input syntax for type integer: …"). The line has the database's code, the constraint or column it broke, the query, and the stack's lines:
+`app-kit/server/error-for-log`: `errorForLog(error)` is an error as a server's log prints it. For most errors that is the stack, then `caused by: ` and the stack of each of its causes, since an error such as a model's "Connection error." gives the reason only there. An error a database query caused is printed without the values the query was given, which are what people typed: Drizzle's message lists them, and the database's own sentence can quote one ("invalid input syntax for type integer: …"). The line has the database's code, the constraint or column it broke, the query, and the stack's lines:
 
 ```
 POST /api/notes failed: a database query failed (23505, notes_email_key)
@@ -3854,6 +3854,7 @@ await saveDigest(db).catch((error) => console.error(`[digest] not saved: ${error
 
 - **Never beside the error itself.** `console.error('not saved:', error)`, `error.message` and `error.stack` all print the values.
 - **An error made from another** keeps it as its cause, `new Error('could not save', { cause: error })`, and is then printed the same way. One that only copies its words is an ordinary error, words and all.
+- **A cause that is neither an error nor text**, such as an answer's body, is left out, since it may hold what a person typed. Put the reason in the error's own message.
 - **To keep an error's other fields**, such as a provider's reasons, print `failedQuery(error) ?? error`: `failedQuery` gives the same line for a query's error and undefined for any other.
 - **Quoted text and numbers in the query's own text** are printed as `…`, since `sql.raw` may have put a value there. A word there without quotes is printed: Postgres reads it as a name, never a value, so pass every value beside the query.
 - **Where** is mostly the request or the job the line names, since the stack of a query Drizzle ran holds Drizzle's files and rarely the app's.

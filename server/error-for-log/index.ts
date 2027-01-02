@@ -6,12 +6,21 @@
  */
 
 /**
- * An error as a server's log prints it: its stack, or, for one that a database query caused, however deep in its causes,
- * `a database query failed (<code>, <constraint or column>)`, the query without its values and the stack's lines. What
- * an error wrapped around the database's says is left out too, since such an error often quotes the one it wraps.
+ * An error as a server's log prints it: its stack and, after `caused by: `, that of each of its causes, or, for one that a
+ * database query caused, however deep in its causes, `a database query failed (<code>, <constraint or column>)`, the
+ * query without its values and the stack's lines. What an error wrapped around the database's says is left out too, since
+ * such an error often quotes the one it wraps.
  */
 export function errorForLog(error: unknown): string {
-  return failedQuery(error) ?? (error instanceof Error ? (error.stack ?? error.message) : String(error));
+  const query = failedQuery(error);
+  if (query !== undefined) return query;
+  const chain = chainOf(error);
+  if (chain.length === 0) return String(error);
+  const said = chain.map((each) => each.stack ?? each.message);
+  // A cause can be anything. Text is a reason someone wrote; any other object may hold what a person typed.
+  const last = chain.at(-1)!.cause;
+  if (typeof last === 'string' && last) said.push(last);
+  return said.join('\ncaused by: ');
 }
 
 /**
@@ -19,8 +28,7 @@ export function errorForLog(error: unknown): string {
  * other errors in a form of its own: `console.error('no ticket:', failedQuery(error) ?? error)`.
  */
 export function failedQuery(error: unknown): string | undefined {
-  const chain: Error[] = [];
-  for (let each: unknown = error; each instanceof Error && chain.length < 10; each = each.cause) chain.push(each);
+  const chain = chainOf(error);
   // Both drivers' server errors say how severe they are, which nothing else here does.
   const refusals = chain.filter((each) => textIn(each, 'severity'));
   const queries = chain.filter((each) => textIn(each, 'query') !== undefined && ('params' in each || 'parameters' in each));
@@ -40,6 +48,13 @@ export function failedQuery(error: unknown): string | undefined {
     // With no code, where the cause was thrown is all there is to say what went wrong.
     ...(code === undefined ? chain.flatMap(framesOf) : framesOf(chain[0]!)),
   ].join('\n');
+}
+
+/** An error and its causes, the outermost first: at most 10, and each once, since causes can go round in a circle. */
+function chainOf(error: unknown): Error[] {
+  const chain: Error[] = [];
+  for (let each = error; each instanceof Error && chain.length < 10 && !chain.includes(each); each = each.cause) chain.push(each);
+  return chain;
 }
 
 /** Postgres's code for a query it could not read, as when a value put into its text has an apostrophe. */
