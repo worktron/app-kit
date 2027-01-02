@@ -77,7 +77,7 @@ test('a name under an open sheet, or with part of it covered or out of sight, ha
   const { told } = played.covered;
   expect(told['under the sheet']).toMatch(DONE);
   // A shade that lets the page through hides nothing, and a name the app cuts short is seen as far as it can be.
-  expect(told['the sheet closed']).toContain(asked('Tofu', 'Barley soup with herbs and cream', 'Buckwheat noodles from the north'));
+  expect(told['the sheet closed']).toContain(asked('Tofu', 'Barley soup with herbs and cream', 'Buckwheat noodles from the north', 'Olives'));
 });
 
 test('a yes to a row with no product covers what it offers then, until they say otherwise', () => {

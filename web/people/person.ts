@@ -199,47 +199,34 @@ function holds(text: string, name: string): boolean {
 export const sameThing = (one: string, other: string): boolean => holds(one, other) || holds(other, one)
 
 /**
- * Every piece of text whose own box is whole on the screen as it is scrolled now, with nothing of a solid color over it, such
- * as an open sheet. One the app cuts short, with "…" or after so many lines, goes by the box it is cut to, since no one could
- * see more of it. Runs in the page.
+ * Every piece of text that shows whole on the screen as it is scrolled now, with nothing of a solid color over it, such as an
+ * open sheet. One the app cuts short, with "…" or after so many lines, is whole once what it shows is, since no one could see
+ * more of it. Runs in the page.
  */
-async function wordsInView(): Promise<string[]> {
-  const texts: { words: string; parent: Element; box: Element; lines: DOMRect[] }[] = []
+function wordsInView(): string[] {
+  const inView: string[] = []
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const parent = node.parentElement
     if (!node.textContent?.trim() || !parent) continue
-    let box: Element | null = parent
-    while (box && getComputedStyle(box).textOverflow !== 'ellipsis' && getComputedStyle(box).webkitLineClamp === 'none') box = box.parentElement
+    let cut: Element | null = parent
+    while (cut && getComputedStyle(cut).textOverflow !== 'ellipsis' && getComputedStyle(cut).webkitLineClamp === 'none') cut = cut.parentElement
+    const edge = cut?.getBoundingClientRect() ?? { left: -Infinity, right: Infinity, top: -Infinity, bottom: Infinity }
     const range = document.createRange()
     range.selectNodeContents(node)
-    texts.push({ words: node.textContent, parent, box: box ?? parent, lines: [...range.getClientRects()] })
+    const lines = [...range.getClientRects()]
+      .map((line) => ({ left: Math.max(line.left, edge.left), right: Math.min(line.right, edge.right), y: line.top + line.height / 2 }))
+      .filter(({ left, right, y }) => right - left > 2 && y > edge.top && y < edge.bottom)
+    // What is at a place leaves out whatever is past the edge of the window, or of a list or frame it is in.
+    const shows = (x: number, y: number) => {
+      const there = document.elementsFromPoint(x, y)
+      const own = there.findIndex((element) => element === parent || element === cut)
+      // A color that lets what is under it through is written with how much, as rgba(...) or after a "/".
+      return own !== -1 && there.slice(0, own).every((over) => /^rgba|\/|^transparent$/.test(getComputedStyle(over).backgroundColor))
+    }
+    if (lines.length > 0 && lines.every(({ left, right, y }) => [left + 1, (left + right) / 2, right - 1].every((x) => shows(x, y)))) inView.push(node.textContent)
   }
-  if (texts.length === 0) return []
-  // The browser's own answer to how much of a box shows, past the edge of every list and frame it is in.
-  const whole = await new Promise<Set<Element>>((answer) => {
-    const observer = new IntersectionObserver((entries) => {
-      observer.disconnect()
-      answer(new Set(entries.filter(({ intersectionRatio }) => intersectionRatio > 0.99).map(({ target }) => target)))
-    })
-    for (const box of new Set(texts.map((text) => text.box))) observer.observe(box)
-  })
-  const shows = (x: number, y: number, { parent, box }: { parent: Element; box: Element }) => {
-    const there = document.elementsFromPoint(x, y)
-    const own = there.findIndex((element) => element === parent || element === box)
-    // A color that lets what is under it through is written with how much, as rgba(...) or after a "/".
-    return own !== -1 && there.slice(0, own).every((over) => /^rgba|\/|^transparent$/.test(getComputedStyle(over).backgroundColor))
-  }
-  return texts
-    .filter((text) => {
-      if (!whole.has(text.box)) return false
-      const edge = text.box.getBoundingClientRect()
-      const lines = text.lines
-        .map((line) => ({ left: Math.max(line.left, edge.left), right: Math.min(line.right, edge.right), y: line.top + line.height / 2 }))
-        .filter(({ left, right, y }) => right - left > 2 && y > edge.top && y < edge.bottom)
-      return lines.length > 0 && lines.every(({ left, right, y }) => [left + 1, (left + right) / 2, right - 1].every((x) => shows(x, y, text)))
-    })
-    .map(({ words }) => words)
+  return inView
 }
 
 /** Where on the screen the words are, one place per thing they would tap. Runs in the page. */
