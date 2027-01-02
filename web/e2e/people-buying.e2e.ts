@@ -12,7 +12,7 @@ import type { RecordLine } from '../people/person.ts';
 test.describe.configure({ timeout: 0 });
 
 type Played = { told: Record<string, string>; lines: RecordLine[] };
-let played: { parts: Played; seen: Played; offers: Played; pictures: Played };
+let played: { parts: Played; seen: Played; covered: Played; offers: Played; pictures: Played };
 test.beforeAll(() => {
   const folder = realpathSync(mkdtempSync(join(tmpdir(), 'people-buying-')));
   const { status, stdout, stderr } = spawnSync('bun', [join(import.meta.dirname, 'people-buying-child.ts'), folder], { encoding: 'utf8' });
@@ -72,6 +72,13 @@ test('what was bought without a word is asked about once it is in view, or befor
   ]);
 });
 
+test('a name under an open sheet, or with a line of it out of sight, has not been in view', () => {
+  const { told } = played.covered;
+  expect(told['under the sheet']).toMatch(DONE);
+  // A shade that lets the page through hides nothing.
+  expect(told['the sheet closed']).toContain(asked('Tofu'));
+});
+
 test('a yes to a row with no product covers what it offers then, until they say otherwise', () => {
   const { told } = played.offers;
   expect(told['after a not yet']).toBe(refusedFor('Rolls'));
@@ -85,9 +92,17 @@ test('a yes to a row with no product covers what it offers then, until they say 
   expect(told['blue still']).toBe(refusedFor('Penne'));
   expect(told['red still']).toMatch(DONE);
   // A no to one of those offered is about that one, and the yes to the row stands for the others.
-  expect(told.black).toMatch(DONE);
-  expect(told.mint).toContain('that would buy Tea, to which you said "no"');
-  expect(told['red after mint']).toMatch(DONE);
+  expect(told.mint).toMatch(DONE);
+  expect(told.black).toContain('that would buy Tea, to which you said "no"');
+  expect(told['red after black']).toMatch(DONE);
+  // Words that fit two of those offered are about those two, and never about the third.
+  expect(told['black after no mint']).toMatch(DONE);
+  expect(told['iced mint']).toContain('that would buy Tea, to which you said "no"');
+  expect(told['iced mint after all']).toMatch(DONE);
+  expect(told['black never named']).toBe(refusedFor('Tea'));
+  // Bought under a yes to its row, by a name that is not the row's.
+  expect(told.farfalle).toMatch(DONE);
+  expect(told['farfalle in the cart']).toMatch(DONE);
   expect(told['the latest counts']).toMatch(DONE);
 });
 

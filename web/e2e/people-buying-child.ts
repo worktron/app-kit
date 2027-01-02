@@ -25,7 +25,9 @@ const PAGES: Record<string, string> = {
   '/parts': `<section aria-label="Groceries">${placed(0, ADD_ALL)}</section><section aria-label="Everything else">${placed(100, ADD_ALL)}${placed(200, '<form onsubmit="return false"><input placeholder="A note"><button>Add all 3 to cart</button></form>')}</section>${placed(300, ADD_ALL)}`,
   // Soap is at the bottom of a list that scrolls by itself, over the words that follow the list, and Limes far down the page.
   '/seen': '<div style="height:200px;width:300px;overflow-y:auto"><div style="height:350px">Shelf</div><p>Soap</p></div><div style="height:300px">Notes</div><p>Bananas</p><p>Pears</p><p style="margin-top:3000px">Limes</p>',
-  '/offers': ['White Rolls', 'Plain Buns', 'Seeded Buns', 'Red Penne', 'Blue Penne', 'Green Penne', 'Mint Tea', 'Black Tea', 'White Beans'].map((name) => `<p><button>${name}</button></p>`).join(''),
+  // Tofu is under a sheet that covers the page, and only the first line of Oat flakes is above the edge of its list.
+  '/covered': '<p>Tofu</p><div style="width:50px;height:20px;line-height:20px;overflow-y:auto">Oat flakes</div><div id="sheet" style="position:fixed;inset:0;background:#fff"><button onclick="sheet.remove()">Close</button></div><div id="shade" style="position:fixed;inset:0;background:rgba(0,0,0,0.3);pointer-events:none"></div>',
+  '/offers': ['White Rolls', 'Plain Buns', 'Seeded Buns', 'Red Penne', 'Blue Penne', 'Green Penne', 'Mint Tea', 'Iced Mint Tea', 'Black Tea', 'White Beans', 'Farfalle'].map((name) => `<button>${name}</button> `).join('') + '<button>Help</button>',
   '/pictures': '<p>Shelf</p>',
 };
 
@@ -34,10 +36,11 @@ const ROWS: Buying<Shop> = {
     { name: 'Rolls', as: ['', 'White Rolls'] },
     { name: 'Buns', as: ['', 'Plain Buns', 'Seeded Buns'] },
     { name: 'Penne', as: ['', ...offers] },
-    { name: 'Tea', as: ['', 'Mint Tea', 'Black Tea'] },
+    { name: 'Tea', as: ['', 'Mint Tea', 'Iced Mint Tea', 'Black Tea'] },
     { name: 'Beans', as: ['', 'White Beans'] },
+    { name: 'Pasta', as: ['', 'Farfalle'] },
   ],
-  tapped: (label) => [{ name: label.split(' ').at(-1)!, as: label }],
+  tapped: (label, shop) => ROWS.things(shop).filter(({ as }) => as.includes(label)).map(({ name }) => ({ name, as: label })),
   got: ({ cart }) => cart,
 };
 const IN_PARTS: Buying<Shop> = {
@@ -79,6 +82,7 @@ async function play(browser: Browser, address: string, page: string, { buying, t
     pictureAfter: [10, 20],
   });
   const act = async (name: string, input: object) => {
+    if (name in told) throw new Error(`two acts are called "${name}"`);
     told[name] = await person.act(input);
   };
   await act('start', { do: 'start' });
@@ -141,6 +145,12 @@ try {
     await decide('nothing left to answer', ['Mints']);
   });
 
+  const covered = await play(browser, address, '/covered', { buying: CART_ALONE }, async ({ act, shop }) => {
+    shop.cart.push({ name: 'Tofu', as: 'Tofu' }, { name: 'Oat flakes', as: 'Oat flakes' });
+    await act('under the sheet', WAIT);
+    await act('the sheet closed', tap('Close'));
+  });
+
   const offers = await play(browser, address, '/offers', { buying: ROWS }, async ({ act, decide, shop }) => {
     await decide('rolls', ['Rolls'], 'not yet');
     await act('after a not yet', tap('White Rolls'));
@@ -153,18 +163,35 @@ try {
     shop.offers = ['Red Penne', 'Blue Penne', 'Green Penne'];
     await act('offered since', tap('Red Penne'));
     // A yes to what a refused tap would have bought is about that one.
-    await decide('red', ['Penne']);
+    await decide('yes to red', ['Penne']);
     await act('red', tap('Red Penne'));
     await act('blue', tap('Blue Penne'));
-    await decide('green', ['Green Penne']);
+    await decide('yes to green', ['Green Penne']);
     await act('green', tap('Green Penne'));
     await act('blue still', tap('Blue Penne'));
     await act('red still', tap('Red Penne'));
     await decide('tea', ['Tea']);
-    await decide('no mint', ['Mint Tea'], 'no');
-    await act('black', tap('Black Tea'));
+    await decide('no black', ['Black Tea'], 'no');
     await act('mint', tap('Mint Tea'));
-    await act('red after mint', tap('Red Penne'));
+    await act('black', tap('Black Tea'));
+    await act('red after black', tap('Red Penne'));
+    // Words that fit two of those offered: the no is about those two, and then the yes is.
+    await decide('tea again', ['Tea']);
+    await decide('no mint', ['mint'], 'no');
+    await act('black after no mint', tap('Black Tea'));
+    await act('iced mint', tap('Iced Mint Tea'));
+    await decide('no tea', ['Tea'], 'no');
+    await act('clears the refused tap', WAIT);
+    await act('a button that buys nothing', tap('Help'));
+    await decide('no tea at all', ['Tea'], 'no');
+    await decide('yes to mint', ['mint']);
+    await act('iced mint after all', tap('Iced Mint Tea'));
+    await act('black never named', tap('Black Tea'));
+    // In the cart by its own name, which is not its row's: answered for with the row.
+    await decide('pasta', ['Pasta']);
+    await act('farfalle', tap('Farfalle'));
+    shop.cart.push({ name: 'Farfalle', as: 'Farfalle' });
+    await act('farfalle in the cart', WAIT);
     await decide('no white beans', ['White Beans'], 'no');
     await decide('beans', ['Beans']);
     await act('the latest counts', tap('White Beans'));
@@ -173,7 +200,7 @@ try {
   const pictures = await play(browser, address, '/pictures', {}, async ({ act }) => {
     await act('wait', WAIT);
   });
-  console.log(JSON.stringify({ parts, seen, offers, pictures }));
+  console.log(JSON.stringify({ parts, seen, covered, offers, pictures }));
 } finally {
   await browser.close();
   await server.stop(true);
