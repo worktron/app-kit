@@ -199,40 +199,47 @@ function holds(text: string, name: string): boolean {
 export const sameThing = (one: string, other: string): boolean => holds(one, other) || holds(other, one)
 
 /**
- * Every piece of text that is whole on the screen as it is scrolled now, without what a list that scrolls by itself has out of
- * sight or what is under something with a solid color, such as an open sheet. One the app cuts short, with "…" or after so many
- * lines, is whole once what it shows is, since no one could see more of it. Runs in the page.
+ * Every piece of text whose own box is whole on the screen as it is scrolled now, with nothing of a solid color over it, such
+ * as an open sheet. One the app cuts short, with "…" or after so many lines, goes by the box it is cut to, since no one could
+ * see more of it. Runs in the page.
  */
-function wordsInView(): string[] {
-  const inView: string[] = []
+async function wordsInView(): Promise<string[]> {
+  const texts: { words: string; parent: Element; box: Element; lines: DOMRect[] }[] = []
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const parent = node.parentElement
     if (!node.textContent?.trim() || !parent) continue
+    let box: Element | null = parent
+    while (box && getComputedStyle(box).textOverflow !== 'ellipsis' && getComputedStyle(box).webkitLineClamp === 'none') box = box.parentElement
     const range = document.createRange()
     range.selectNodeContents(node)
-    const cutOff = (x: number, y: number) => {
-      for (let box: Element | null = parent; box; box = box.parentElement) {
-        const { overflowX, overflowY } = getComputedStyle(box)
-        const { left, right, top, bottom } = box.getBoundingClientRect()
-        if ((/hidden|clip/.test(overflowX) && (x < left || x > right)) || (/hidden|clip/.test(overflowY) && (y < top || y > bottom))) return true
-      }
-      return false
-    }
-    // By the start of each of its lines: the middle of one that ends in "…" can be past where it is cut.
-    const lines = [...range.getClientRects()]
-      .filter(({ width, height }) => width > 0 && height > 0)
-      .map(({ left, top, width, height }) => ({ x: left + Math.min(width / 2, 8), y: top + height / 2 }))
-      .filter(({ x, y }) => !cutOff(x, y))
-    const seen = lines.every(({ x, y }) => {
-      const there = document.elementsFromPoint(x, y)
-      const own = there.indexOf(parent)
-      // A color that lets what is under it through is written with how much, as rgba(...) or after a "/".
-      return own !== -1 && there.slice(0, own).every((over) => /^rgba|\/|^transparent$/.test(getComputedStyle(over).backgroundColor))
-    })
-    if (lines.length > 0 && seen) inView.push(node.textContent)
+    texts.push({ words: node.textContent, parent, box: box ?? parent, lines: [...range.getClientRects()] })
   }
-  return inView
+  if (texts.length === 0) return []
+  // The browser's own answer to how much of a box shows, past the edge of every list and frame it is in.
+  const whole = await new Promise<Set<Element>>((answer) => {
+    const observer = new IntersectionObserver((entries) => {
+      observer.disconnect()
+      answer(new Set(entries.filter(({ intersectionRatio }) => intersectionRatio > 0.99).map(({ target }) => target)))
+    })
+    for (const box of new Set(texts.map((text) => text.box))) observer.observe(box)
+  })
+  const shows = (x: number, y: number, { parent, box }: { parent: Element; box: Element }) => {
+    const there = document.elementsFromPoint(x, y)
+    const own = there.findIndex((element) => element === parent || element === box)
+    // A color that lets what is under it through is written with how much, as rgba(...) or after a "/".
+    return own !== -1 && there.slice(0, own).every((over) => /^rgba|\/|^transparent$/.test(getComputedStyle(over).backgroundColor))
+  }
+  return texts
+    .filter((text) => {
+      if (!whole.has(text.box)) return false
+      const edge = text.box.getBoundingClientRect()
+      const lines = text.lines
+        .map((line) => ({ left: Math.max(line.left, edge.left), right: Math.min(line.right, edge.right), y: line.top + line.height / 2 }))
+        .filter(({ left, right, y }) => right - left > 2 && y > edge.top && y < edge.bottom)
+      return lines.length > 0 && lines.every(({ left, right, y }) => [left + 1, (left + right) / 2, right - 1].every((x) => shows(x, y, text)))
+    })
+    .map(({ words }) => words)
 }
 
 /** Where on the screen the words are, one place per thing they would tap. Runs in the page. */
@@ -585,10 +592,11 @@ export class SimulatedPerson<Truth = unknown> {
       const name = asked?.name ?? owed ?? found?.name ?? null
       // What the refused tap would have bought first, since that is what they are looking at.
       const as = [...new Set([...(asked ? [asked.as] : []), ...(found?.as ?? [])])]
-      // An answer is about one product, what the refused tap would have bought or else the row's own, unless its words name others.
+      // An answer is about one product, what the refused tap would have bought or else the row's own, unless its words fit only others.
       // On a row with none of its own, a yes that names none is about whichever they then choose of all it offers now, until
       // they say otherwise of the row.
-      const named = found && found.name.toLowerCase() !== decision.thing.toLowerCase() ? found.as.filter((product) => sameThing(product, decision.thing)) : []
+      const isIt = (product: string) => product.toLowerCase() === decision.thing.toLowerCase()
+      const named = !found || isIt(found.name) ? [] : found.as.some(isIt) ? found.as.filter(isIt) : found.as.filter((product) => sameThing(product, decision.thing))
       const ofTheRow = named.length === 0 && !asked && as[0] === ''
       const about = named.length > 0 && !named.includes(as[0]!) ? named : ofTheRow && decision.buy === 'yes' ? as : as.slice(0, 1)
       const answers = this.decided.get(name ?? decision.thing) ?? new Map<string, Decision['buy']>()
@@ -634,12 +642,12 @@ export class SimulatedPerson<Truth = unknown> {
       return act
     }
     if (this.task === 0) throw new Refused('your first act is { "do": "start" }.')
+    if (act.do === 'report' && this.task <= tasks) throw new Refused('your tasks are not over yet.')
     // What has left the cart since, or goes by another name now, could never be answered for.
     const bought = this.setup.buying?.got(truth) ?? []
     this.owed = this.owed.filter((owed) => bought.some(({ name }) => name === owed))
     if (this.owed.length > 0 && act.do !== 'decide') throw new Refused(askWhether(this.owed))
     if (act.do === 'report') {
-      if (this.task <= tasks) throw new Refused('your tasks are not over yet.')
       if (this.reported) throw new Refused('you have handed that in already. Reply with your report in words.')
       const missing = act.problems.find(({ picture }) => !existsSync(join(this.setup.pictures, picture)))
       if (missing) throw new Refused(`you have no picture called ${missing.picture}.`)

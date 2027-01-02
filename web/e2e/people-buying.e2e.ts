@@ -42,6 +42,7 @@ test('what was bought without a word is asked about once it is in view, or befor
   expect(told['after that report']).toMatch(DONE);
   expect(told['down the page']).toContain(asked('Limes'));
   expect(told['before they answer']).toBe(refusedFor('Limes'));
+  expect(told['report too early, with a question open']).toBe('Nothing was done: your tasks are not over yet.');
   expect(told['back up']).toMatch(DONE);
   expect(told['down the list']).toContain(asked('Soap'));
   // What has left the cart since, or goes by another name now, holds nobody up.
@@ -72,7 +73,7 @@ test('what was bought without a word is asked about once it is in view, or befor
   ]);
 });
 
-test('a name under an open sheet, or with a line of it out of sight, has not been in view', () => {
+test('a name under an open sheet, or with part of it covered or out of sight, has not been in view', () => {
   const { told } = played.covered;
   expect(told['under the sheet']).toMatch(DONE);
   // A shade that lets the page through hides nothing, and a name the app cuts short is seen as far as it can be.
@@ -101,6 +102,8 @@ test('a yes to a row with no product covers what it offers then, until they say 
   expect(told['iced mint after all']).toMatch(DONE);
   expect(told['black never named']).toBe(refusedFor('Tea'));
   expect(told['black still not named']).toBe(refusedFor('Tea'));
+  expect(told['mint still refused']).toContain('that would buy Tea, to which you said "no"');
+  expect(told['the iced one']).toMatch(DONE);
   // Bought under a yes to its row, by a name that is not the row's.
   expect(told.farfalle).toMatch(DONE);
   expect(told['farfalle in the cart']).toMatch(DONE);

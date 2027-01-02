@@ -26,8 +26,9 @@ const PAGES: Record<string, string> = {
   // Soap is at the bottom of a list that scrolls by itself, over the words that follow the list, and Limes far down the page.
   '/seen': '<div style="height:200px;width:300px;overflow-y:auto"><div style="height:350px">Shelf</div><p>Soap</p></div><div style="height:300px">Notes</div><p>Bananas</p><p>Pears</p><p style="margin-top:3000px">Limes</p>',
   // Tofu is under a sheet that covers the page, and only the first line of Oat flakes is above the edge of its list. The
-  // app itself cuts the two names after it short, one after two lines and one with "…".
-  '/covered': '<p>Tofu</p><div style="width:50px;height:20px;line-height:20px;overflow-y:auto">Oat flakes</div><div style="width:60px;height:40px;line-height:20px;overflow:hidden">Barley soup with herbs and cream</div><div style="width:60px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Buckwheat noodles from the north</div><div id="sheet" style="position:fixed;inset:0;background:#fff"><button onclick="sheet.remove()">Close</button></div><div id="shade" style="position:fixed;inset:0;background:rgba(0,0,0,0.3);pointer-events:none"></div>',
+  // app itself cuts the two names after it short, one after two lines and one with "…". All but the start of Chickpeas is covered, and
+  // all but the start of Dried figs is past the side of its list.
+  '/covered': '<p><span>Tofu</span></p><div style="height:20px;width:50px;overflow:hidden"><div style="height:20px;line-height:20px;overflow-y:auto"><p style="margin:0">Oat flakes</p></div></div><div style="width:60px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden">Barley soup with herbs and cream</div><div style="width:60px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"><a>Buckwheat noodles from the north</a></div><div style="position:relative;width:200px"><span>Chickpeas in salted water</span><div style="position:absolute;top:0;left:40px;width:160px;height:20px;background:#fff"></div></div><div style="width:60px;overflow-x:auto;white-space:nowrap"><span>Dried figs from the south</span></div><div id="sheet" style="position:fixed;inset:0;background:#fff"><button onclick="sheet.remove()">Close</button></div><div id="shade" style="position:fixed;inset:0;background:rgba(0,0,0,0.3);pointer-events:none"></div>',
   '/offers': ['White Rolls', 'Plain Buns', 'Seeded Buns', 'Red Penne', 'Blue Penne', 'Green Penne', 'Mint Tea', 'Iced Mint Tea', 'Black Tea', 'White Beans', 'Farfalle'].map((name) => `<button>${name}</button> `).join('') + '<button>Help</button>',
   '/pictures': '<p>Shelf</p>',
 };
@@ -112,6 +113,7 @@ try {
     await act('after that report', WAIT);
     await act('down the page', { do: 'scroll', to: 'bottom', ...THOUGHT });
     await act('before they answer', WAIT);
+    await act('report too early, with a question open', REPORT);
     await decide('limes', ['Limes']);
     await act('back up', { do: 'scroll', to: 'top', ...THOUGHT });
     await act('down the list', { do: 'scroll', to: 'bottom', point: at(50, 100), ...THOUGHT });
@@ -147,7 +149,7 @@ try {
   });
 
   const covered = await play(browser, address, '/covered', { buying: CART_ALONE }, async ({ act, shop }) => {
-    shop.cart.push({ name: 'Tofu', as: 'Tofu' }, ...['Oat flakes', 'Barley soup with herbs and cream', 'Buckwheat noodles from the north'].map((name) => ({ name, as: name })));
+    shop.cart.push({ name: 'Tofu', as: 'Tofu' }, ...['Oat flakes', 'Barley soup with herbs and cream', 'Buckwheat noodles from the north', 'Chickpeas in salted water', 'Dried figs from the south'].map((name) => ({ name, as: name })));
     await act('under the sheet', WAIT);
     await act('the sheet closed', tap('Close'));
   });
@@ -191,6 +193,13 @@ try {
     // Said after that refused tap, and still of the two it names alone.
     await decide('mint once more', ['mint']);
     await act('black still not named', tap('Black Tea'));
+    // A product's whole name is that product, though the one just refused has a name within it.
+    await decide('not the iced one', ['Iced Mint Tea'], 'no');
+    await decide('no tea to begin again', ['Mint Tea'], 'no');
+    await act('mint refused', tap('Mint Tea'));
+    await decide('yes to the iced one', ['Iced Mint Tea']);
+    await act('mint still refused', tap('Mint Tea'));
+    await act('the iced one', tap('Iced Mint Tea'));
     // In the cart by its own name, which is not its row's: answered for with the row.
     await decide('pasta', ['Pasta']);
     await act('farfalle', tap('Farfalle'));
