@@ -1,4 +1,4 @@
-import { noAccountFor, type Outcome } from '../../web/sign-in/provider';
+import { noAccountFor, SIGN_IN_UNREACHABLE, type Outcome } from '../../web/sign-in/provider';
 
 /** Clerk's emailed codes are six digits. */
 export const CODE_LENGTH = 6;
@@ -43,6 +43,25 @@ export function errorCode(error: unknown): string | undefined {
   return errors?.[0]?.code ?? code;
 }
 
+/**
+ * Clerk's own reason for a refusal, for the console: its error code, the HTTP status and its words, as its API errors
+ * carry them, or as a sign-in's first factor does, which holds the one error itself.
+ */
+export function clerkReason(error: unknown): string {
+  const refusal = (typeof error === 'object' && error !== null ? error : {}) as {
+    status?: unknown;
+    code?: unknown;
+    message?: unknown;
+    longMessage?: unknown;
+    errors?: { code?: unknown; message?: unknown; longMessage?: unknown }[];
+  };
+  const first = refusal.errors?.[0] ?? refusal;
+  const code = typeof first?.code === 'string' ? first.code : 'no code';
+  const status = typeof refusal.status === 'number' ? `HTTP ${refusal.status}` : 'no HTTP status';
+  const words = [first?.longMessage, first?.message, refusal.message].find((each) => typeof each === 'string') ?? String(error);
+  return `${code} (${status}): ${words}`;
+}
+
 /** What to tell the person, in words that say what to do next. */
 export function messageFor(error: unknown, email: string): string {
   switch (errorCode(error)) {
@@ -67,17 +86,34 @@ export function messageFor(error: unknown, email: string): string {
 }
 
 /**
+ * Runs a step, and answers for a Clerk call that throws rather than handing back its error, so a sign-in screen always
+ * has an answer to draw. With no connection Clerk's `create` hands back no error and its `sendCode` then throws, since
+ * no sign-in was started. A throw that carries Clerk's API errors was answered, so it keeps the words for that error.
+ */
+async function answering(step: string, email: string, run: () => Promise<Outcome>): Promise<Outcome> {
+  try {
+    return await run();
+  } catch (error) {
+    console.warn(`[app-kit clerk] ${step}: ${clerkReason(error)}`);
+    const answered = Boolean((error as { errors?: unknown[] } | null | undefined)?.errors?.length);
+    return { ok: false, message: answered ? messageFor(error, email) : SIGN_IN_UNREACHABLE };
+  }
+}
+
+/**
  * Starts a sign-in for the address and emails it a code. With `signUp`, Clerk's sign-in goes on to the code whether
  * the address has an account or not, and only the checked code says which, so nobody learns from this step who has one.
  * The code goes out on the sign-in just started: given the address again, Clerk would start a second sign-in without
  * `signUpIfMissing`, which tells an address with no account that it has none.
  */
 export async function sendEmailCode(signIn: EmailCodeSignIn, email: string, options: { signUp?: boolean } = {}): Promise<Outcome> {
-  const created = await signIn.create(options.signUp ? { identifier: email, signUpIfMissing: true } : { identifier: email });
-  if (created.error) return { ok: false, message: messageFor(created.error, email) };
-  const sent = await signIn.emailCode.sendCode();
-  if (sent.error) return { ok: false, message: messageFor(sent.error, email) };
-  return { ok: true };
+  return answering('the emailed code was not sent', email, async () => {
+    const created = await signIn.create(options.signUp ? { identifier: email, signUpIfMissing: true } : { identifier: email });
+    if (created.error) return { ok: false, message: messageFor(created.error, email) };
+    const sent = await signIn.emailCode.sendCode();
+    if (sent.error) return { ok: false, message: messageFor(sent.error, email) };
+    return { ok: true };
+  });
 }
 
 /**
@@ -91,13 +127,15 @@ export async function checkEmailCode(
   signUp?: EmailCodeSignUp,
   log: (line: string) => void = console.log,
 ): Promise<Outcome> {
-  const verified = await signIn.emailCode.verifyCode({ code });
-  if (verified.error && signUp && errorCode(verified.error) === TRANSFER_TO_SIGN_UP) return makeAccount(signUp, email, log);
-  if (verified.error) return { ok: false, message: messageFor(verified.error, email) };
-  if (signIn.status !== 'complete') return { ok: false, message: messageFor(undefined, email) };
-  const finalized = await signIn.finalize();
-  if (finalized.error) return { ok: false, message: messageFor(finalized.error, email) };
-  return { ok: true };
+  return answering('the emailed code was not checked', email, async () => {
+    const verified = await signIn.emailCode.verifyCode({ code });
+    if (verified.error && signUp && errorCode(verified.error) === TRANSFER_TO_SIGN_UP) return await makeAccount(signUp, email, log);
+    if (verified.error) return { ok: false, message: messageFor(verified.error, email) };
+    if (signIn.status !== 'complete') return { ok: false, message: messageFor(undefined, email) };
+    const finalized = await signIn.finalize();
+    if (finalized.error) return { ok: false, message: messageFor(finalized.error, email) };
+    return { ok: true };
+  });
 }
 
 /** Makes the account the checked code was for, and makes its session the active one. */

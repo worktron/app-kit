@@ -1,6 +1,6 @@
 import type { NoAccount, Outcome, SignInWith } from '../../web/sign-in/provider';
 import { RETURN_PARAM } from '../../web/sign-in/remembered';
-import { errorCode, googleAccountParams, messageFor } from './email-code';
+import { clerkReason, errorCode, googleAccountParams, messageFor } from './email-code';
 
 /**
  * Clerk's classic sign-in as the start of Google or Microsoft uses it. Its creation takes the account to sign in as,
@@ -56,25 +56,6 @@ export async function startProvider(
 
 /** Sends the page to Google: `startProvider` for Google. */
 export const startGoogle = (signIn: GoogleStartSignIn, start: ProviderStart): Promise<Outcome> => startProvider(signIn, 'google', start);
-
-/**
- * Clerk's own reason for a refusal, for the console: its error code, the HTTP status and its words, as its API errors
- * carry them, or as a sign-in's first factor does, which holds the one error itself.
- */
-export function clerkReason(error: unknown): string {
-  const refusal = (typeof error === 'object' && error !== null ? error : {}) as {
-    status?: unknown;
-    code?: unknown;
-    message?: unknown;
-    longMessage?: unknown;
-    errors?: { code?: unknown; message?: unknown; longMessage?: unknown }[];
-  };
-  const first = refusal.errors?.[0] ?? refusal;
-  const code = typeof first?.code === 'string' ? first.code : 'no code';
-  const status = typeof refusal.status === 'number' ? `HTTP ${refusal.status}` : 'no HTTP status';
-  const words = [first?.longMessage, first?.message, refusal.message].find((each) => typeof each === 'string') ?? String(error);
-  return `${code} (${status}): ${words}`;
-}
 
 /** How Clerk asks to move the page: to a path, with its own way of loading an address, which fires its unload event. */
 export type ClerkMove = (to: string, metadata?: { windowNavigate?: (to: URL | string) => void }) => void;

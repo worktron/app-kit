@@ -17,6 +17,9 @@ export type Outcome = { ok: true } | { ok: false; message: string };
 /** What a desktop app's window says when the sign-in its browser handed it does not work. */
 export const TICKET_FAILED = 'Signing in from the browser did not finish. Try again.';
 
+/** What the person is told when an emailed-code step got no answer from the sign-in provider, as with no connection. */
+export const SIGN_IN_UNREACHABLE = 'Sign-in could not be reached. Check your connection and try again.';
+
 /** What the person is told when an address has no account and the app makes none. */
 export const noAccountFor = (email: string) => `There is no account for ${email}.`;
 

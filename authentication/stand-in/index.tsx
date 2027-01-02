@@ -1,5 +1,5 @@
 import { useEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
-import { noAccountFor, TICKET_FAILED, type GoogleReturnProps, type NoAccount, type Outcome, type ProviderSession, type SignedInPerson, type SignInProvider } from '../../web/sign-in/provider';
+import { noAccountFor, SIGN_IN_UNREACHABLE, TICKET_FAILED, type GoogleReturnProps, type NoAccount, type Outcome, type ProviderSession, type SignedInPerson, type SignInProvider } from '../../web/sign-in/provider';
 import type { KeyValueStore } from '../../web/storage';
 import { STAND_IN_CODE } from './code.js';
 
@@ -69,6 +69,11 @@ export interface StandInOptions {
    */
   signOutFails?: 'refused' | 'no-answer';
   /**
+   * Every emailed code fails to send, or every check of one fails, as when the provider cannot be reached: the step
+   * answers `SIGN_IN_UNREACHABLE` and nobody is signed in.
+   */
+  emailCodeFails?: 'send' | 'check';
+  /**
    * Every return from Google or Microsoft is refused because the person has no account, as by a Clerk instance that
    * takes no new ones: with the address, or with null, as when the provider does not say it.
    */
@@ -85,6 +90,7 @@ export function standInSignIn({
   renewsAfterSignIn = false,
   leaveForRenewal = () => window.location.reload(),
   signOutFails,
+  emailCodeFails,
   noAccount,
 }: StandInOptions = {}): StandInSignIn {
   const stored = store?.getItem(PERSON_KEY);
@@ -142,6 +148,7 @@ export function standInSignIn({
     microsoft: async (options: { callbackPath: string; account: string | null }) => trip(calls.microsoft, options),
     sendEmailCode: async (email: string, options?: { signUp?: boolean }): Promise<Outcome> => {
       calls.sendEmailCode.push(email);
+      if (emailCodeFails === 'send') return { ok: false, message: SIGN_IN_UNREACHABLE };
       signingUp.delete(email);
       if (known && !known.has(email)) {
         if (!options?.signUp) return { ok: false, message: noAccountFor(email) };
@@ -151,6 +158,7 @@ export function standInSignIn({
     },
     checkEmailCode: async (code: string, email: string): Promise<Outcome> => {
       calls.checkEmailCode.push(code);
+      if (emailCodeFails === 'check') return { ok: false, message: SIGN_IN_UNREACHABLE };
       if (code !== STAND_IN_CODE) return { ok: false, message: WRONG_CODE };
       if (known && !known.has(email)) {
         if (!signingUp.delete(email)) return { ok: false, message: noAccountFor(email) };

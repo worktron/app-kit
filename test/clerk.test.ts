@@ -1,9 +1,9 @@
-import { afterEach, describe, expect, spyOn, test } from 'bun:test';
-import { checkEmailCode, cleanCode, googleAccountParams, messageFor, sendEmailCode, SIGN_UP_UNFINISHED, type EmailCodeSignIn, type EmailCodeSignUp } from '../authentication/clerk/email-code';
-import { clerkMove, clerkReason, finishGoogleReturn, noAccountIn, startGoogle, startProvider, unfinishedReason, whileGoogleReturns, type GoogleStartSignIn, type RedirectClerk } from '../authentication/clerk/google';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { checkEmailCode, cleanCode, clerkReason, googleAccountParams, messageFor, sendEmailCode, SIGN_UP_UNFINISHED, type EmailCodeSignIn, type EmailCodeSignUp } from '../authentication/clerk/email-code';
+import { clerkMove, finishGoogleReturn, noAccountIn, startGoogle, startProvider, unfinishedReason, whileGoogleReturns, type GoogleStartSignIn, type RedirectClerk } from '../authentication/clerk/google';
 import { signOutOfClerk } from '../authentication/clerk/sign-out';
 import { signInWithTicket, type TicketSignIn } from '../authentication/clerk/ticket';
-import { TICKET_FAILED } from '../web/sign-in/provider';
+import { SIGN_IN_UNREACHABLE, TICKET_FAILED } from '../web/sign-in/provider';
 import refusals from './fixtures/clerk-refused-return.json';
 import { firstFactorError, signInFrom, thrownError } from './clerk-errors';
 import recorded from './fixtures/clerk-sign-up.json';
@@ -80,6 +80,46 @@ test('a right code makes the session active, a wrong one leaves it alone', async
   await sendEmailCode(wrong.signIn, 'a@example.com');
   expect((await checkEmailCode(wrong.signIn, '000000', 'a@example.com')).ok).toBe(false);
   expect(wrong.calls).not.toContain('finalize');
+});
+
+describe('a Clerk call that throws instead of handing back its error', () => {
+  const offline = new TypeError('Failed to fetch');
+  const unreachable = { ok: false as const, message: SIGN_IN_UNREACHABLE };
+  let warned: ReturnType<typeof spyOn<Console, 'warn'>>;
+  beforeEach(() => {
+    warned = spyOn(console, 'warn').mockImplementation(() => {});
+  });
+  afterEach(() => warned.mockRestore());
+  const rejects = () => Promise.reject(offline);
+
+  test('sending answers that sign-in could not be reached, whichever call threw, and the console says why', async () => {
+    const atCreate = fakeSignIn().signIn;
+    atCreate.create = rejects;
+    expect(await sendEmailCode(atCreate, 'a@example.com')).toEqual(unreachable);
+    const atSend = fakeSignIn().signIn;
+    atSend.emailCode.sendCode = rejects;
+    expect(await sendEmailCode(atSend, 'a@example.com')).toEqual(unreachable);
+    expect(warned.mock.calls).toEqual(Array(2).fill(['[app-kit clerk] the emailed code was not sent: no code (no HTTP status): Failed to fetch']));
+  });
+
+  test('checking answers so too, for the code, the session and a new account', async () => {
+    const atVerify = fakeSignIn().signIn;
+    atVerify.emailCode.verifyCode = rejects;
+    expect(await checkEmailCode(atVerify, '481207', 'a@example.com')).toEqual(unreachable);
+    const atFinalize = fakeSignIn().signIn;
+    atFinalize.finalize = rejects;
+    expect(await checkEmailCode(atFinalize, '481207', 'a@example.com')).toEqual(unreachable);
+    const newAccount = fakeSignIn({ verifyCode: apiError('sign_up_if_missing_transfer') }).signIn;
+    const signUp: EmailCodeSignUp = { status: null, missingFields: [], create: rejects, finalize: rejects };
+    expect(await checkEmailCode(newAccount, '481207', 'a@example.com', signUp)).toEqual(unreachable);
+    expect(warned.mock.calls).toEqual(Array(3).fill(['[app-kit clerk] the emailed code was not checked: no code (no HTTP status): Failed to fetch']));
+  });
+
+  test("one that carries Clerk's own answer keeps the words for it", async () => {
+    const { signIn } = fakeSignIn();
+    signIn.emailCode.verifyCode = () => Promise.reject(apiError('verification_expired'));
+    expect(await checkEmailCode(signIn, '481207', 'a@example.com')).toEqual({ ok: false, message: 'That code has expired. Send a new one.' });
+  });
 });
 
 test('Google is told the account to sign in as, or asked for its list', () => {

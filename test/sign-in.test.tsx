@@ -21,7 +21,7 @@ import {
 } from '../web/sign-in/SignInGate';
 import { googleCallback, lastAccount, lastAccountWith, lastSignedIn, rememberAccount, rememberAccountWith, rememberReturn, rememberSignedIn, takeReturn } from '../web/sign-in/remembered';
 import { STAND_IN_CODE, standInSignIn, type StandInSignIn } from '../authentication/stand-in';
-import { noAccountFor } from '../web/sign-in/provider';
+import { noAccountFor, SIGN_IN_UNREACHABLE } from '../web/sign-in/provider';
 
 const realFetch = globalThis.fetch;
 
@@ -517,6 +517,42 @@ describe('a sign-out that does not work', () => {
     expect(provider.calls.signOut).toBe(1);
     expect(drawn).not.toContain('Sign in');
   });
+});
+
+test.each(['send', 'check'] as const)('told to fail the %s step of an emailed code, the stand-in has the sign-in screen say sign-in could not be reached', async (step) => {
+  const provider = standInSignIn({ emailCodeFails: step });
+  function Screen() {
+    const signIn = useSignIn();
+    const [message, setMessage] = useState<string>();
+    const [busy, setBusy] = useState(false);
+    return (
+      <main>
+        <h1>Sign in</h1>
+        {message && <p role="alert">{message}</p>}
+        <button
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            let outcome = await signIn.sendEmailCode('ana@example.com');
+            if (outcome.ok) outcome = await signIn.checkEmailCode(STAND_IN_CODE, 'ana@example.com');
+            if (!outcome.ok) setMessage(outcome.message);
+            setBusy(false);
+          }}
+        >
+          Email code
+        </button>
+      </main>
+    );
+  }
+  render(
+    <SignInGate updateLine="own" provider={provider} placeholder={<div role="progressbar" />} signedOut={<Screen />}>
+      <App />
+    </SignInGate>,
+  );
+  await press('Email code');
+  expect(screen.getByRole('alert').textContent).toBe(SIGN_IN_UNREACHABLE);
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Email code' }).disabled).toBe(false);
+  expect(provider.calls.checkEmailCode).toEqual(step === 'check' ? [STAND_IN_CODE] : []);
 });
 
 describe('sign-up by emailed code', () => {
