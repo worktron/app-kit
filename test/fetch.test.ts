@@ -217,6 +217,39 @@ test('no answer at all marks the server unreachable, and its next answer marks i
   expect(serverReachable()).toBe(true);
 });
 
+test("another origin's 502, 503 or 504, failed connection or answer cut off partway says nothing of the app's own server", async () => {
+  answer({ status: 200, body: '{}' });
+  await request('/api/tasks');
+  for (const status of [502, 503, 504]) {
+    answer({ status, body: '' });
+    expect(await request('https://other.example/x').catch((e: unknown) => e)).toMatchObject({ name: 'ApiError', status });
+    expect(serverReachable()).toBe(true);
+  }
+  // No answer left: the connection fails.
+  expect(await request('https://other.example/x').catch((e: unknown) => e)).toMatchObject({ name: 'ApiError', status: 0 });
+  expect(serverReachable()).toBe(true);
+  cutOff(200, new TypeError('network error'));
+  expect(await request('https://other.example/x').catch((e: unknown) => e)).toMatchObject({ name: 'ApiError', status: 0 });
+  expect(serverReachable()).toBe(true);
+});
+
+test("while the app's own server cannot be reached, another origin's answer never says it is back, and its own does", async () => {
+  let loadedAgain = 0;
+  onReconnect(() => loadedAgain++);
+  const own = `${window.location.origin}/api/tasks`;
+  answer({ status: 503, body: '' });
+  await request(own).catch(() => undefined);
+  expect(serverReachable()).toBe(false);
+  answer({ status: 200, body: '{}' });
+  await request('https://other.example/x');
+  expect(serverReachable()).toBe(false);
+  expect(loadedAgain).toBe(0);
+  answer({ status: 200, body: '{}' });
+  await request(own);
+  expect(serverReachable()).toBe(true);
+  expect(loadedAgain).toBe(1);
+});
+
 test('no connection to ask for a token over is a server that cannot be reached, and the app loads again once it is back', async () => {
   let online = false;
   setCurrentSession(session({ token: () => (online ? Promise.resolve('new-token') : Promise.reject(new NoConnectionError())) }));

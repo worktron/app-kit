@@ -70,22 +70,23 @@ function fetchWith(path: string, init: RequestInit, token: string | null | undef
 }
 
 /**
- * Marks the server unreachable, for the line that says so, and gives the error the request fails with. While the page is
- * being left it marks nothing: the browser cancels the page's requests then, which says nothing of the server. A page that
- * stays after all hears of a server that is down from the next request that fails.
+ * Marks the server unreachable, for the line that says so, and gives the error the request fails with. A request to
+ * another origin marks nothing, since it never asked the app's own server. Nor does one while the page is being left: the
+ * browser cancels the page's requests then, which says nothing of the server. A page that stays after all hears of a
+ * server that is down from the next request that fails.
  */
-function unreachable(): ApiError {
-  if (!pageLeaving()) markUnreachable();
+function unreachable(own: boolean): ApiError {
+  if (own && !pageLeaving()) markUnreachable();
   return new ApiError('The server could not be reached.', 0, null);
 }
 
 /**
  * What a request with no answer, or one cut off partway, fails with. One the app cancelled fails with the reason the app
  * gave, whatever the browser made of it, and says nothing of the server; any other marks the server unreachable, unless
- * the page is being left.
+ * it went to another origin (`own` is false) or the page is being left.
  */
-function noAnswer(init: RequestInit): unknown {
-  return init.signal?.aborted ? init.signal.reason : unreachable();
+function noAnswer(init: RequestInit, own: boolean): unknown {
+  return init.signal?.aborted ? init.signal.reason : unreachable(own);
 }
 
 async function send(path: string, init: RequestInit, fresh: boolean): Promise<{ res: Response; token: string | null; own: boolean }> {
@@ -94,7 +95,8 @@ async function send(path: string, init: RequestInit, fresh: boolean): Promise<{ 
   const asking =
     asked instanceof Promise
       ? await asked.catch((error: unknown) => {
-          throw error instanceof NoConnectionError ? noAnswer(init) : error;
+          // A token is asked for only when the request is to the page's own origin.
+          throw error instanceof NoConnectionError ? noAnswer(init, true) : error;
         })
       : asked;
   // Read again as the fetch starts, since the page's base address may have changed while the token was asked for.
@@ -104,7 +106,7 @@ async function send(path: string, init: RequestInit, fresh: boolean): Promise<{ 
   try {
     return { res: await response, token, own };
   } catch {
-    throw noAnswer(init);
+    throw noAnswer(init, own);
   }
 }
 
@@ -123,7 +125,8 @@ export function writing(): boolean {
  * that cannot be reached, or a proxy saying it is down, shows the server-unreachable line until it is back.
  *
  * The token goes only to the page's own origin. A request to any other goes without it, with the headers it was given,
- * and a 401 from there is an error that leaves the session alone.
+ * and a 401 from there is an error that leaves the session alone. Nor does any answer from there, or none, say whether
+ * the app's own server can be reached: the line neither shows nor goes for it.
  *
  * A request marked `keepalive`, as one sent while the page is being left, starts at once, with the token the provider
  * holds now: see tokenFor.
@@ -143,20 +146,20 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
 
 async function ask<T>(path: string, init: RequestInit): Promise<T> {
   const first = await send(path, init, false);
-  let res = first.res;
+  let { res, own } = first;
   // Another origin's answer says nothing about the session.
   const session = first.own ? currentSession() : null;
   // Asked once more only when a token went, or might have: a request sent with none because nobody is signed in, as in
   // an open sign-in gate, would only be sent again without one. A keepalive request went with whatever token was held,
   // so a fresh one may still answer.
-  if (res.status === 401 && session && (first.token || init.keepalive)) res = (await send(path, init, true)).res;
-  if (isProxyFailure(res.status)) markUnreachable();
+  if (res.status === 401 && session && (first.token || init.keepalive)) ({ res, own } = await send(path, init, true));
+  if (own && isProxyFailure(res.status)) markUnreachable();
   const text = await res.text().catch(() => {
-    throw noAnswer(init);
+    throw noAnswer(init, own);
   });
   // Back only once the whole answer is here: said at its headers, an answer cut off each time would have the app load
   // again, and be cut off again, with no wait between.
-  if (!isProxyFailure(res.status)) markReachable();
+  if (own && !isProxyFailure(res.status)) markReachable();
   const body = parseBody(text);
 
   if (res.status === 401) {
