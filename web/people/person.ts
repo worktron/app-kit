@@ -200,7 +200,8 @@ export const sameThing = (one: string, other: string): boolean => holds(one, oth
 
 /**
  * Every piece of text that is whole on the screen as it is scrolled now, without what a list that scrolls by itself has out of
- * sight or what is under something with a solid color, such as an open sheet. Runs in the page.
+ * sight or what is under something with a solid color, such as an open sheet. One the app cuts short, with "…" or after so many
+ * lines, is whole once what it shows is, since no one could see more of it. Runs in the page.
  */
 function wordsInView(): string[] {
   const inView: string[] = []
@@ -210,10 +211,21 @@ function wordsInView(): string[] {
     if (!node.textContent?.trim() || !parent) continue
     const range = document.createRange()
     range.selectNodeContents(node)
-    // By each of its lines, since the middle of a name on two lines can be beside them both.
-    const lines = [...range.getClientRects()].filter(({ width, height }) => width > 0 && height > 0)
-    const seen = lines.every((line) => {
-      const there = document.elementsFromPoint(line.left + line.width / 2, line.top + line.height / 2)
+    const cutOff = (x: number, y: number) => {
+      for (let box: Element | null = parent; box; box = box.parentElement) {
+        const { overflowX, overflowY } = getComputedStyle(box)
+        const { left, right, top, bottom } = box.getBoundingClientRect()
+        if ((/hidden|clip/.test(overflowX) && (x < left || x > right)) || (/hidden|clip/.test(overflowY) && (y < top || y > bottom))) return true
+      }
+      return false
+    }
+    // By the start of each of its lines: the middle of one that ends in "…" can be past where it is cut.
+    const lines = [...range.getClientRects()]
+      .filter(({ width, height }) => width > 0 && height > 0)
+      .map(({ left, top, width, height }) => ({ x: left + Math.min(width / 2, 8), y: top + height / 2 }))
+      .filter(({ x, y }) => !cutOff(x, y))
+    const seen = lines.every(({ x, y }) => {
+      const there = document.elementsFromPoint(x, y)
       const own = there.indexOf(parent)
       // A color that lets what is under it through is written with how much, as rgba(...) or after a "/".
       return own !== -1 && there.slice(0, own).every((over) => /^rgba|\/|^transparent$/.test(getComputedStyle(over).backgroundColor))
@@ -553,7 +565,7 @@ export class SimulatedPerson<Truth = unknown> {
   /** What is bought now that they neither had when they began nor have said a word about, by its name or as the product of a row that goes by another. */
   private unasked(truth: Truth): { name: string; as: string }[] {
     return (this.setup.buying?.got(truth) ?? []).filter(
-      ({ name, as }) => !this.had!.some((one) => one.name === name || one.as === as) && ![...this.decided.keys(), ...this.answered].some((known) => sameThing(known, name)) && ![...this.decided.values()].some((answers) => answers.has(as)),
+      ({ name, as }) => !this.had!.some((one) => one.name === name || one.as === as) && ![...this.decided.keys(), ...this.answered].some((known) => sameThing(known, name)) && ![...this.decided.values()].some((answers) => as !== '' && answers.has(as)),
     )
   }
 
@@ -573,13 +585,12 @@ export class SimulatedPerson<Truth = unknown> {
       const name = asked?.name ?? owed ?? found?.name ?? null
       // What the refused tap would have bought first, since that is what they are looking at.
       const as = [...new Set([...(asked ? [asked.as] : []), ...(found?.as ?? [])])]
-      // An answer is about one product: the one it names, else what the refused tap would have bought, else the row's own.
+      // An answer is about one product, what the refused tap would have bought or else the row's own, unless its words name others.
+      // On a row with none of its own, a yes that names none is about whichever they then choose of all it offers now, until
+      // they say otherwise of the row.
       const named = found && found.name.toLowerCase() !== decision.thing.toLowerCase() ? found.as.filter((product) => sameThing(product, decision.thing)) : []
-      // On a row with none of its own, words that fit several it offers are about those, and a yes to the row is about whichever
-      // they then choose of all it offers now, until they say otherwise of the row.
-      const noneOfItsOwn = !asked && as[0] === ''
-      const ofTheRow = noneOfItsOwn && named.length === 0
-      const about = named.length === 1 || (noneOfItsOwn && !ofTheRow) ? named : asked ? [asked.as] : ofTheRow && decision.buy === 'yes' ? as : as.slice(0, 1)
+      const ofTheRow = named.length === 0 && !asked && as[0] === ''
+      const about = named.length > 0 && !named.includes(as[0]!) ? named : ofTheRow && decision.buy === 'yes' ? as : as.slice(0, 1)
       const answers = this.decided.get(name ?? decision.thing) ?? new Map<string, Decision['buy']>()
       if (ofTheRow && decision.buy !== 'yes') answers.clear()
       for (const product of about) answers.set(product, decision.buy)
