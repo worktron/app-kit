@@ -215,8 +215,8 @@ function wordsInView(): string[] {
     const range = document.createRange()
     range.selectNodeContents(node)
     const lines = [...range.getClientRects()]
-      .map((line) => ({ left: Math.max(line.left, edge.left), right: Math.min(line.right, edge.right), y: line.top + line.height / 2 }))
-      .filter(({ left, right, y }) => right - left > 2 && y > edge.top && y < edge.bottom)
+      .map((line) => ({ left: Math.max(line.left, edge.left), right: Math.min(line.right, edge.right), top: line.top, height: line.height }))
+      .filter(({ left, right, top, height }) => right - left > 2 && top + height / 2 > edge.top && top + height / 2 < edge.bottom)
     // What is at a place leaves out whatever is past the edge of the window, or of a list or frame it is in.
     const shows = (x: number, y: number) => {
       const there = document.elementsFromPoint(x, y)
@@ -224,7 +224,9 @@ function wordsInView(): string[] {
       // A color that lets what is under it through is written with how much, as rgba(...) or after a "/".
       return own !== -1 && there.slice(0, own).every((over) => /^rgba|\/|^transparent$/.test(getComputedStyle(over).backgroundColor))
     }
-    if (lines.length > 0 && lines.every(({ left, right, y }) => [left + 1, (left + right) / 2, right - 1].every((x) => shows(x, y)))) inView.push(node.textContent)
+    // At both ends and the middle of each line, and near the top and the bottom of its letters, which fill about the middle half of it.
+    const whole = lines.every(({ left, right, top, height }) => [left + 1, (left + right) / 2, right - 1].every((x) => shows(x, top + height / 4) && shows(x, top + (height * 3) / 4)))
+    if (lines.length > 0 && whole) inView.push(node.textContent)
   }
   return inView
 }
