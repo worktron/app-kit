@@ -264,6 +264,18 @@ test("a 1Password reference is read as it is, and a failure names the reference 
   }
 });
 
+test('a result says when it printed more than it keeps, and keeps more when asked', async () => {
+  const whole = await runCommand(['printf', 'first middle last']);
+  expect(whole).toEqual({ code: 0, out: 'first middle last', stdout: 'first middle last', stderr: '', timedOut: false });
+  expect(await runCommand(['printf', 'first middle last'], { keepOutput: 17 })).toEqual(whole);
+  expect(await runCommand(['printf', 'first middle last'], { keepOutput: 4 })).toEqual({ ...whole, out: 'last', stdout: 'last', cut: true });
+  const long = ['sh', '-c', 'echo first; head -c 1500000 /dev/zero | tr "\\0" x'];
+  const cut = await runCommand(long);
+  expect([cut.cut, cut.out.length, cut.out.startsWith('first')]).toEqual([true, 1_000_000, false]);
+  const kept = await runCommand(long, { keepOutput: 2_000_000 });
+  expect([kept.cut, kept.out.length, kept.out.startsWith('first')]).toEqual([undefined, 1_500_006, true]);
+});
+
 test("a program's output and its errors come back apart as well as together, and stream apart, so a warning is never parsed as output", async () => {
   const streamed = { stdout: '', stderr: '' };
   const result = await runCommand(['sh', '-c', 'echo 12 /a; echo "du: /b: Permission denied" >&2; echo 34 /c'], {

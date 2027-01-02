@@ -20,6 +20,7 @@
  * counted again from every look that finds a program using it, and shuts it down once they pass with nothing using it.
  * A program using it is a running xcodebuild, xcrun, simctl, devicectl, axe or idb whose arguments name its udid, its
  * name, or simctl's `booted`; only those programs count, so a shell loop or a grep that names it does not keep it up.
+ * A list of the Mac's programs that could not be read whole shuts nothing down.
  * While Xcode's Device Hub (the Simulator app before Xcode 27) is open, every one counts as in use, since agents never
  * open it and an open one means a person is looking. `keep` moves its time, and a run that finds one booted uses it
  * without taking it over, so a failed run never shuts down a Simulator it did not boot; its app's start moves the time
@@ -85,6 +86,11 @@ export const DELETE_LIMIT_MS = 30_000;
 export const CREATE_LIMIT_MS = 30_000;
 /** How long the idle check's shut-down may take, held under the lock: past it, the look stops and tries at the next. */
 export const SHUTDOWN_LIMIT_MS = 30_000;
+/**
+ * The most characters of ps's listing of every program that is read: one of a Mac with many agent sessions passed
+ * 1,280,000, and macOS lets a single command line reach about 1,000,000. A longer one counts as unread.
+ */
+export const LISTING_LIMIT = 64_000_000;
 /** How often the background job runs the idle check, in milliseconds: a time it holds is met by the next look. */
 export const IDLE_EVERY_MS = 60_000;
 
@@ -711,12 +717,13 @@ export function parseProcesses(programs: string, commands: string): Process[] {
   });
 }
 
-/** The Mac's processes, or why ps could not list them. */
+/** The Mac's processes, or why they could not be read whole: a program missing from a cut listing would read as not running. */
 async function macProcesses(run: Run): Promise<Process[] | string> {
   // Programs and command lines are two columns of their own, since either can hold spaces.
-  const programs = await run(['ps', '-axww', '-o', 'pid=,comm=']);
-  const commands = programs.code === 0 ? await run(['ps', '-axww', '-o', 'pid=,command=']) : programs;
+  const programs = await run(['ps', '-axww', '-o', 'pid=,comm='], { keepOutput: LISTING_LIMIT });
+  const commands = programs.code === 0 ? await run(['ps', '-axww', '-o', 'pid=,command='], { keepOutput: LISTING_LIMIT }) : programs;
   if (commands.code !== 0) return `could not list the Mac's processes (${commands.out.trim().split('\n').at(-1) ?? `exit ${commands.code}`})`;
+  if (programs.cut || commands.cut) return `could not read the whole list of the Mac's processes (over ${LISTING_LIMIT} characters)`;
   return parseProcesses(programs.out, commands.out);
 }
 

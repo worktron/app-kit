@@ -19,6 +19,8 @@ export type RunOptions = {
   inputFile?: string;
   /** How long it may run before its process group is stopped, in milliseconds; no limit when left out. */
   timeoutMs?: number;
+  /** The most characters of its output the result keeps, in each of its three texts; the last 1,000,000 when left out. */
+  keepOutput?: number;
   /**
    * Each piece of its output and errors as it comes, with which of the two it came on. Return a new time limit, in
    * milliseconds from now, to replace the one running: the upload says when its build is done, and the upload's own
@@ -35,7 +37,8 @@ export type RunOptions = {
 
 /**
  * How a program ended: its exit code (-1 when stopped), the end of its output and errors together as they came (`out`),
- * and the end of each apart, for a caller that parses the output and must not read a warning as part of it.
+ * and the end of each apart, for a caller that parses the output and must not read a warning as part of it. Each holds
+ * the whole of it unless `cut` is there.
  */
 export type RunResult = {
   code: number;
@@ -43,13 +46,15 @@ export type RunResult = {
   stdout: string;
   stderr: string;
   timedOut: boolean;
+  /** Present when it printed more than the result keeps, so the start is missing: a caller that reads a list must not take it for the whole. */
+  cut?: true;
   /** Present when the program was stopped (its time limit or `stop`) and was still running at the forced signal. */
   forced?: true;
 };
 
 export type Run = (command: string[], options?: RunOptions) => Promise<RunResult>;
 
-/** The most of a program's output a result keeps, in each of its three texts: the end, which holds the error. */
+/** The most of a program's output a result keeps unless its caller asks for more, in each of its three texts: the end, which holds the error. */
 const KEPT_OUTPUT = 1_000_000;
 /** How long a stopped process group has between the polite signal and the forced one. */
 const GRACE_MS = 5_000;
@@ -98,6 +103,8 @@ export function stopRunningNow(graceMs: number): void {
 export const runCommand: Run = ([program = '', ...args], options = {}) =>
   new Promise((resolve) => {
     const kept = { out: '', stdout: '', stderr: '' };
+    const most = options.keepOutput ?? KEPT_OUTPUT;
+    let cut = false;
     let timedOut = false;
     let stopping = false;
     let forced = false;
@@ -142,8 +149,10 @@ export const runCommand: Run = ([program = '', ...args], options = {}) =>
     };
     limit(options.timeoutMs);
     const take = (stream: 'stdout' | 'stderr') => (chunk: string) => {
-      kept.out = (kept.out + chunk).slice(-KEPT_OUTPUT);
-      kept[stream] = (kept[stream] + chunk).slice(-KEPT_OUTPUT);
+      // `out` holds both streams, so it is the first of the three to pass the limit.
+      if (kept.out.length + chunk.length > most) cut = true;
+      kept.out = (kept.out + chunk).slice(-most);
+      kept[stream] = (kept[stream] + chunk).slice(-most);
       const next = options.output?.(chunk, stream);
       if (typeof next === 'number' && !stopping) limit(next);
     };
@@ -186,7 +195,7 @@ export const runCommand: Run = ([program = '', ...args], options = {}) =>
           return false;
         }
       };
-      const finish = () => resolve({ code: timedOut ? -1 : (code ?? -1), ...kept, timedOut, ...(forced ? { forced: true as const } : {}) });
+      const finish = () => resolve({ code: timedOut ? -1 : (code ?? -1), ...kept, timedOut, ...(cut ? { cut: true as const } : {}), ...(forced ? { forced: true as const } : {}) });
       if (!groupLeft()) {
         if (grace) clearTimeout(grace);
         finish();

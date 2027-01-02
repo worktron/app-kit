@@ -30,6 +30,7 @@ import {
   usedBy,
   watchSimulator,
 } from '../tauri/iphone-simulator/lifetime.ts';
+import { runCommand, type RunOptions } from '../command-line/run.ts';
 import { ok, scratch, standInRunner } from './testflight-stand-in.ts';
 
 const T0 = Date.UTC(2026, 10, 2, 14, 0);
@@ -822,6 +823,40 @@ describe('shutting down idle Simulators booted some other way', () => {
     await looks(m, 20);
     expect(m.shutdowns()).toEqual([]);
     expect(log()).toContain("idle check: could not list the Mac's processes (ps: not permitted); nothing shut down");
+  });
+
+  /** ps's listings printed by a real program through the real runner, which is what cuts a long one; `limits` changes what it keeps. */
+  function readForReal(m: ReturnType<typeof mac>, commands: string, limits: RunOptions = {}) {
+    const standIn = m.lifetime.run!;
+    writeFileSync(join(place.folder, 'comm='), programsOf(commands));
+    writeFileSync(join(place.folder, 'command='), commands);
+    m.lifetime.run = (command, options) =>
+      command[0] === 'ps' ? runCommand(['cat', join(place.folder, command.at(-1)!.replace('pid=,', ''))], { ...options, ...limits }) : standIn(command, options);
+  }
+  /** A listing of over 2,000,000 characters whose first line is the xcodebuild that names the Simulator. */
+  const LONG = (() => {
+    const first = `41207 /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild test -scheme Sample -destination id=${HAND}\n`;
+    const agents = Array.from({ length: 1000 }, (_, i) => `${50_000 + i} /opt/homebrew/bin/claude ${'x'.repeat(2000)}\n`);
+    return `${first}${agents.join('')}`;
+  })();
+
+  test('a program on the first line of a listing of 2,000,000 characters keeps its Simulator up', async () => {
+    expect(LONG.length).toBeGreaterThan(2_000_000);
+    const m = mac({ [HAND]: { name: HAND_NAME, booted: true } });
+    readForReal(m, LONG);
+    await looks(m, 12);
+    expect(m.shutdowns()).toEqual([]);
+    expect(readIdle(folder, HAND)).toMatchObject({ until: T0 + 22 * MINUTE, usedBy: 'xcodebuild (41207)' });
+  });
+
+  test('a listing that was cut shuts nothing down, and says so', async () => {
+    const m = mac({ [HAND]: { name: HAND_NAME, booted: true } });
+    m.simctl.processes = BUSY;
+    await shutDownIdle(m.lifetime);
+    readForReal(m, LONG, { keepOutput: 1_000_000 });
+    await looks(m, 12);
+    expect(m.shutdowns()).toEqual([]);
+    expect(log()).toContain("idle check: could not read the whole list of the Mac's processes");
   });
 
   test('a Simulator someone else shut down is forgotten, and one booted again later starts a new 10 minutes', async () => {
