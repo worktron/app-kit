@@ -1306,6 +1306,22 @@ The same work, folded in from ask-model-first-model when it was dropped (2026-12
 >
 > Fix to weigh: pick the `modelUsage` entry with the most output tokens, or the one matching the requested model's family, and fall back to `request.model`; a unit test with a two-model envelope.
 
+The same work, folded in from ask-model-names-answering-model when it was dropped (2027-01-02):
+
+> ## ask-model-names-answering-model · Fault: ask-model's sign-in path reports a helper model as the model that answered
+> Written by: mythic/inbox-patient-context
+>
+> Goal: an answer from ask-model's sign-in path names the model that wrote it, so its log and spending record are right.
+> Done when: a run asked for Opus whose usage lists Haiku first reports Opus, held by a test in test/ask-model.test.ts.
+>
+> `signInAnswerOf` in `server/ask-model/sign-in.ts` (v0.102.0, line 112) sets the answer's `model` to `Object.keys(envelope.modelUsage ?? {})[0]`. Claude Code's result envelope lists every model the run used in `modelUsage`, and a run asked for Opus also calls Haiku for its own small jobs, which can come first. So an answer Opus wrote is reported, logged and budgeted as Haiku's.
+>
+> Seen once, in mythic's inbox-patient-context thread (17 December 2026), writing short charts with `demo/scripts/ask.ts` through `askModel` on the sign-in path with model Opus: the run's record named Haiku as the model. Ruled out: the request asked for Opus, and the answer's length and cost matched an Opus run. Not checked: how often Haiku is listed first; the envelope's key order is Claude Code's, not documented.
+>
+> Reproduce: run any `askModel` call on the sign-in path with an Opus model and print `envelope.modelUsage` and the returned `model`.
+>
+> Fix direction: take the model the request asked for when it is among `modelUsage`'s keys, else the key with the most output tokens; a test in `test/ask-model.test.ts` with an envelope listing Haiku before Opus.
+
 ## kit-features-name-built · Fault: the check for the name before the code reads only index.html as committed, so Timescale reads as lacking a name it draws
 
 Written by: timescale/app-kit-catch-up
@@ -1341,20 +1357,6 @@ The same program run a minute later with the displays awake placed the display a
 Seen once; the count is that one run. Ruled out: a leftover process (pgrep found none), another recording run (no window-recording or window-watch process). Not known: whether the display would have stayed until the next wake, or what a real recording run (which throws the same error from HiddenDisplay.init) does.
 
 Reproduce: let every display sleep, then run anything that calls `HiddenDisplay(window:scale:)`, and list CGGetOnlineDisplayList after it exits.
-
-## ask-model-names-answering-model · Fault: ask-model's sign-in path reports a helper model as the model that answered
-Written by: mythic/inbox-patient-context
-
-Goal: an answer from ask-model's sign-in path names the model that wrote it, so its log and spending record are right.
-Done when: a run asked for Opus whose usage lists Haiku first reports Opus, held by a test in test/ask-model.test.ts.
-
-`signInAnswerOf` in `server/ask-model/sign-in.ts` (v0.102.0, line 112) sets the answer's `model` to `Object.keys(envelope.modelUsage ?? {})[0]`. Claude Code's result envelope lists every model the run used in `modelUsage`, and a run asked for Opus also calls Haiku for its own small jobs, which can come first. So an answer Opus wrote is reported, logged and budgeted as Haiku's.
-
-Seen once, in mythic's inbox-patient-context thread (17 December 2026), writing short charts with `demo/scripts/ask.ts` through `askModel` on the sign-in path with model Opus: the run's record named Haiku as the model. Ruled out: the request asked for Opus, and the answer's length and cost matched an Opus run. Not checked: how often Haiku is listed first; the envelope's key order is Claude Code's, not documented.
-
-Reproduce: run any `askModel` call on the sign-in path with an Opus model and print `envelope.modelUsage` and the returned `model`.
-
-Fix direction: take the model the request asked for when it is among `modelUsage`'s keys, else the key with the most output tokens; a test in `test/ask-model.test.ts` with an envelope listing Haiku before Opus.
 
 ## apple-tv-check-test-list · `app-kit apple-tv check` runs a list of tests and stops one that hangs
 Written by: lifeform/landing-time
