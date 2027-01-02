@@ -2098,3 +2098,19 @@ The list stays as strict everywhere else: `/-/es/` before checkout, sign-in or a
 Done when: a test in extension/test/amazon-never-sent.test.ts reads a product's page at the recorded shape with each of those words in its name, and every path refused there today is refused with the language in front as well. If Amazon writes no such address, the ticket is dropped.
 
 Touches: extension/worker/amazon-never-sent.js, extension/test/amazon-never-sent.test.ts, extension/test/fixture/kit/amazon-never-sent.js, README.md.
+
+## kept-answer-lines-drop-cause · Fault: the two log lines that say an older answer is used leave out why the lookup failed
+Written by: app-kit/error-for-log-drops-cause
+
+Goal: when the kit goes on with the addresses or the allowlist it read before, its log line says why the new lookup failed.
+
+What fails, on 0.123.2: both lines print `String(error)`, which is the error's name and message and never its cause. `authentication/owner/index.ts` (`invitedCheckByEmail`, "could not read the addresses of user ...") prints `failedQuery(error) ?? String(error)`, and `authentication/clerk/server.ts` ("could not read Clerk's allowlist ...") prints `String(error)`. `errorForLog` prints causes since 0.123.2; these two lines do not go through it.
+
+Reproduce: give `invitedCheckByEmail` a `verifiedEmailsOf` that answers once and then throws `new Error('Connection error.', { cause: new Error('getaddrinfo ENOTFOUND api.example.com') })`, move its `now` on by 120 seconds and ask again. The line ends "Error: Connection error." with no "ENOTFOUND".
+How often: every time the error has a cause; run once on 2027-01-02. The allowlist line was read, not run. Unknown: how often Clerk's own errors carry a cause.
+Ruled out: a failed database query in the addresses line, which is printed with its code and query.
+
+No test fails today: `test/invited.test.ts` "when the addresses cannot be read again, the ones read before are used and logged, and asked again 15 seconds later" holds the line for an error with no cause, as one line with no stack, so printing `errorForLog(error)` there changes what it expects.
+
+Done when: a test of each line finds the cause's words in it, and the test that holds a query's values out of the addresses line still passes.
+Touches: `authentication/owner/index.ts`, `authentication/clerk/server.ts`, their tests.
