@@ -2082,3 +2082,16 @@ No test fails today: `test/invited.test.ts` "when the addresses cannot be read a
 
 Done when: a test of each line finds the cause's words in it, and the test that holds a query's values out of the addresses line still passes.
 Touches: `authentication/owner/index.ts`, `authentication/clerk/server.ts`, their tests.
+
+## public-pages-font-on-windows · Fault: the public pages build stops on Windows, saying a font the build holds is missing
+Written by: yuzu/windows-app
+Goal: this is a fault. An app on app-kit cannot build its privacy and terms pages on a Windows machine.
+
+What fails: `writePublicPages` stops with "app-kit public pages: the build has no font file fraunces-latin-600.woff2. Name a woff2 the app's stylesheet uses.", though Vite had just written that font. `builtFont` in web/public-pages.tsx tests each path from `Bun.Glob.scan` against `(^|/)<name>…\.woff2$`, and on Windows those paths have backslashes, so `assets\fraunces-latin-600-….woff2` never matches. The address it returns, `/${relative('.', path)}`, would have backslashes too.
+
+How often: every run on Windows, 1 of 1 before a workaround. Seen 2027-01-01 on GitHub's windows-2025 machine with v0.120.0 (https://github.com/worktron/yuzu/actions/runs/53233067877). With `(^|/)` changed to `(^|[/\\])` in the installed file, every later run there built the pages. Main still has the line as it was at v0.123.0. Macs and Linux, where every app deploys, are not touched.
+
+To reproduce: on a Windows machine, build an app's page with Vite and run its public pages script. On a Mac: give `named` in `builtFont` the path `assets\fraunces-latin-600-B6Ywmhx1.woff2`, which it refuses.
+
+Done when: `builtFont` finds a font at a path with either slash and answers an address with forward slashes, held by a unit test given a path with backslashes.
+Touches: web/public-pages.tsx, test/public-pages.test.ts.
